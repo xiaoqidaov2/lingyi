@@ -1,0 +1,295 @@
+import { z } from 'zod';
+import type { EvidenceRef, FrameRef, Region, RelPoint } from './common.js';
+import { evidenceRefSchema, sideEffectLevelSchema } from './common.js';
+import type { BudgetPolicy, BudgetSnapshot, StateLedger, VerifyResult } from './run.js';
+import type { Assertion, AssertionResult } from './workflow.js';
+import { assertionSchema, targetAnchorSchema } from './workflow.js';
+
+// Model contract (TRD §3.11, §4.8–§4.9). OpenAI-compatible endpoints only; the
+// profile is identified by a local id, and no vendor or model name appears in
+// code, events, Trace or logs.
+
+/* ------------------------------------------------------------------- tools */
+
+/** PRD §9.2 tool whitelist plus §9.5 evidence retrieval. */
+export const TOOL_NAMES = [
+  'screenshot',
+  'tap',
+  'key',
+  'wait',
+  'queryState',
+  'fetchEvidence',
+  'done',
+] as const;
+
+export const toolNameSchema = z.enum(TOOL_NAMES);
+export type ToolName = z.infer<typeof toolNameSchema>;
+
+/* ----------------------------------------------------------------- profile */
+
+export const MODEL_STRUCTURED_OUTPUTS = ['json_schema', 'tool_call', 'text_only'] as const;
+
+export const modelCapabilitiesSchema = z.strictObject({
+  imageInput: z.boolean(),
+  /** Strict structured output path; `text_only` profiles cannot explore. */
+  structuredOutput: z.enum(MODEL_STRUCTURED_OUTPUTS),
+  /** Endpoint accepts the normalized strict schema (root object, no root unions). */
+  portableSchema: z.boolean(),
+  contextWindowTokens: z.number().int().positive(),
+  maxOutputTokens: z.number().int().positive(),
+  streaming: z.boolean(),
+});
+
+export type ModelCapabilities = z.infer<typeof modelCapabilitiesSchema>;
+
+export const modelPricingSchema = z.strictObject({
+  inputPerMTok: z.number().nonnegative(),
+  outputPerMTok: z.number().nonnegative(),
+  imagePerImage: z.number().nonnegative().optional(),
+  currency: z.literal('USD'),
+});
+
+export type ModelPricing = z.infer<typeof modelPricingSchema>;
+
+/**
+ * A local endpoint profile. `endpointId`, `modelId` and `credentialRef` are
+ * configuration identifiers (TRD §4.10A): they never become event, Trace or log
+ * fields (TRD §3.11) and `credentialRef` is a reference, never a secret.
+ */
+export const modelProfileSchema = z.strictObject({
+  id: z.string().min(1),
+  endpointId: z.string().min(1),
+  modelId: z.string().min(1),
+  credentialRef: z.string().min(1),
+  capabilities: modelCapabilitiesSchema,
+  pricing: modelPricingSchema.optional(),
+});
+
+export type ModelProfile = z.infer<typeof modelProfileSchema>;
+
+/* ------------------------------------------------------------------- usage */
+
+/** Token, image and cost accounting; unknown values are `null`, never faked. */
+export const usageSchema = z.strictObject({
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  imageCount: z.number().int().nonnegative().nullable(),
+  costUsd: z.number().nonnegative().nullable(),
+});
+
+export type Usage = z.infer<typeof usageSchema>;
+
+/* ------------------------------------------------------------- ledger query */
+
+/** Read-only query against the state ledger (`queryState` action). */
+export const querySpecSchema = z.strictObject({
+  fields: z.array(z.string().min(1)).min(1).optional(),
+  includeStale: z.boolean().optional(),
+});
+
+export type QuerySpec = z.infer<typeof querySpecSchema>;
+
+/* ------------------------------------------------------------- AgentAction */
+
+const actionCommon = {
+  expectedPost: z.array(assertionSchema),
+  sideEffect: sideEffectLevelSchema,
+  reason: z.string().min(1),
+};
+
+export const tapActionSchema = z.strictObject({
+  kind: z.literal('tap'),
+  ...actionCommon,
+  target: targetAnchorSchema,
+});
+
+export const keyActionSchema = z.strictObject({
+  kind: z.literal('key'),
+  ...actionCommon,
+  keys: z.array(z.string().min(1)).min(1),
+});
+
+export const waitActionSchema = z.strictObject({
+  kind: z.literal('wait'),
+  ...actionCommon,
+  until: z.array(assertionSchema).min(1),
+  timeoutMs: z.number().int().positive().optional(),
+});
+
+export const queryStateActionSchema = z.strictObject({
+  kind: z.literal('queryState'),
+  ...actionCommon,
+  query: querySpecSchema,
+});
+
+export const screenshotActionSchema = z.strictObject({
+  kind: z.literal('screenshot'),
+  ...actionCommon,
+});
+
+export const fetchEvidenceActionSchema = z.strictObject({
+  kind: z.literal('fetchEvidence'),
+  ...actionCommon,
+  refs: z.array(evidenceRefSchema).min(1),
+});
+
+export const doneActionSchema = z.strictObject({
+  kind: z.literal('done'),
+  ...actionCommon,
+});
+
+/**
+ * Structured action (PRD §5.1-2). Free text never drives execution; this is the
+ * only shape the guard accepts.
+ */
+export const agentActionSchema = z.discriminatedUnion('kind', [
+  tapActionSchema,
+  keyActionSchema,
+  waitActionSchema,
+  queryStateActionSchema,
+  screenshotActionSchema,
+  fetchEvidenceActionSchema,
+  doneActionSchema,
+]);
+
+export type AgentAction = z.infer<typeof agentActionSchema>;
+export type TapAction = z.infer<typeof tapActionSchema>;
+export type KeyAction = z.infer<typeof keyActionSchema>;
+export type WaitAction = z.infer<typeof waitActionSchema>;
+export type QueryStateAction = z.infer<typeof queryStateActionSchema>;
+export type ScreenshotAction = z.infer<typeof screenshotActionSchema>;
+export type FetchEvidenceAction = z.infer<typeof fetchEvidenceActionSchema>;
+export type DoneAction = z.infer<typeof doneActionSchema>;
+
+/* ---------------------------------------------------------------- ActOutput */
+
+export const actOutputSchema = z.strictObject({
+  action: agentActionSchema,
+  /** Raw model text: Trace and diagnostics only, never a business input. */
+  rawText: z.string(),
+  usage: usageSchema,
+  callId: z.string().min(1),
+});
+
+export type ActOutput = z.infer<typeof actOutputSchema>;
+
+/* ------------------------------------------------------------ DecisionPackage */
+
+/** One OCR hit inside the current observation layer. */
+export type OcrHit = {
+  text: string;
+  region: Region;
+  confidence?: number;
+};
+
+/** One resolved anchor inside the current observation layer. */
+export type AnchorHit = {
+  strategy: 'template' | 'ocr' | 'normalized' | 'fixed';
+  label: string;
+  point: RelPoint;
+  confidence?: number;
+};
+
+/** Constraints layer: never compressed, never summarized (TRD §4.9). */
+export type ConstraintsLayer = {
+  systemPolicy: string;
+  dangerousElements: string[];
+  tools: ToolName[];
+  budget: BudgetPolicy;
+  budgetRemaining: BudgetSnapshot;
+};
+
+/** Goal layer: never compressed, only structured. */
+export type GoalLayer = {
+  goalText: string;
+  taskGoalType: string;
+  goalAssertions: Assertion[];
+  /** Confirmed authorizations usable by this run. */
+  authorizations: string[];
+};
+
+/** One Skill section loaded for this decision. */
+export type SkillSection = {
+  skillId: string;
+  version: string;
+  title: string;
+  content: string;
+  truncated: boolean;
+};
+
+/** Skill layer: only relevant sections plus the table of contents. */
+export type SkillLayer = {
+  sections: SkillSection[];
+};
+
+/** Current observation layer: latest frame only. */
+export type ObservationLayer = {
+  frame: FrameRef | null;
+  anchors: AnchorHit[];
+  ocr: OcrHit[];
+  assertions: AssertionResult[];
+  capturedAt: string;
+};
+
+/** One step of the recent trajectory as shown to the model. */
+export type TrajectoryStep = {
+  stepId: string;
+  seq: number;
+  actionKind: ToolName;
+  result: 'success' | 'failed' | 'interrupted' | 'skipped';
+  brief: string;
+  evidence?: EvidenceRef[];
+};
+
+/** Trajectory layer: recent steps plus at most two stage summaries. */
+export type TrajectoryLayer = {
+  steps: TrajectoryStep[];
+  summaries: string[];
+};
+
+/** Six-layer decision package (TRD §4.9). Layers arrive pre-assembled and pre-budgeted. */
+export type DecisionPackage = {
+  constraints: ConstraintsLayer;
+  goal: GoalLayer;
+  skill: SkillLayer;
+  ledger: StateLedger;
+  observation: ObservationLayer;
+  trajectory: TrajectoryLayer;
+};
+
+/* ------------------------------------------------------------- ModelPort IO */
+
+export type CallOptions = {
+  signal: AbortSignal;
+  timeoutMs: number;
+  /** Parse retry budget: at most one retry (TRD §4.8). */
+  parseRetries: 0 | 1;
+};
+
+export type DecisionInput = {
+  package: DecisionPackage;
+  tools: ToolName[];
+  budgetRemaining: BudgetSnapshot;
+  lastResult?: VerifyResult;
+};
+
+/** Stage-narrative summary only; never rewrites constraints, goal or ledger (TRD §4.9). */
+export type SummaryInput = {
+  steps: TrajectoryStep[];
+  previousSummaries: string[];
+  maxTokens: number;
+};
+
+export type SummaryOutput = {
+  text: string;
+  usage: Usage;
+  callId: string;
+  /** True when the caller must fall back to deterministic trimming. */
+  degraded: boolean;
+};
+
+export interface ModelPort {
+  readonly profile: ModelProfile;
+  act(input: DecisionInput, opts: CallOptions): Promise<ActOutput>;
+  summarize(input: SummaryInput, opts: CallOptions): Promise<SummaryOutput>;
+}

@@ -1,0 +1,364 @@
+import { z } from 'zod';
+import type { SkillCandidate } from './candidate.js';
+import { reviewBadgeSchema } from './candidate.js';
+import { contentHashSchema, evidenceRefSchema } from './common.js';
+import { errorCodeSchema } from './errors.js';
+import { gameProfileRefSchema } from './game.js';
+import { semverSchema } from './workflow.js';
+
+/**
+ * Skill 契约（TRD §3.7、§5.8–§5.10）。
+ *
+ * Skill 是模型读取的文本资产：`SKILL.md` 正文 + 清单 + 可选静态资源；首版权限固定
+ * 为 `readOnlyText`，包内脚本一律不执行。版本身份 = 包内容哈希，`<id>/<version>`
+ * 永不覆盖。
+ */
+
+/** 包内相对路径：不允许绝对路径与 `..` 段。 */
+export const packageRelativePathSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) =>
+      !value.startsWith('/') && !value.startsWith('\\') && !value.split(/[\\/]/).includes('..'),
+    'expected a relative path inside the skill package',
+  );
+
+export type PackageRelativePath = z.infer<typeof packageRelativePathSchema>;
+
+/** Skill 资产标识：用作目录名，禁止路径分隔与 `..`。 */
+export const skillIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    (value) => !value.includes('/') && !value.includes('\\') && !value.includes('..'),
+    'skill id must not contain path separators or ..',
+  )
+  .refine((value) => value.trim() === value, 'skill id must not have surrounding whitespace');
+
+export type SkillId = z.infer<typeof skillIdSchema>;
+
+export const skillStatusSchema = z.enum(['candidate', 'published', 'archived']);
+export type SkillStatus = z.infer<typeof skillStatusSchema>;
+
+export const skillAssetSchema = z.strictObject({
+  path: packageRelativePathSchema,
+  sha256: contentHashSchema,
+  kind: z.enum(['text', 'image']),
+});
+export type SkillAsset = z.infer<typeof skillAssetSchema>;
+
+export const skillManifestSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    id: skillIdSchema,
+    name: z.string().min(1),
+    description: z.string().min(1),
+    /** 空数组或 `["*"]` 表示通用。 */
+    applicableGames: z.array(z.string().min(1)),
+    /** 空数组或 `["*"]` 表示通用。 */
+    taskGoalTypes: z.array(z.string().min(1)),
+    tags: z.array(z.string().min(1)),
+    /** 与名称、描述、tags 一并进入词项匹配（TRD §5.10A）。 */
+    keywords: z.array(z.string().min(1)),
+    version: semverSchema,
+    author: z.string().min(1),
+    /** 首版唯一取值。 */
+    permissions: z.literal('readOnlyText'),
+    assets: z.array(skillAssetSchema).optional(),
+  })
+  .refine(
+    (manifest) =>
+      new Set((manifest.assets ?? []).map((asset) => asset.path)).size ===
+      (manifest.assets ?? []).length,
+    { message: 'duplicate asset paths' },
+  );
+
+export type SkillManifest = z.infer<typeof skillManifestSchema>;
+
+export const skillFileEntrySchema = z.strictObject({
+  path: packageRelativePathSchema,
+  sha256: contentHashSchema,
+  bytes: z.number().int().nonnegative(),
+});
+export type SkillFileEntry = z.infer<typeof skillFileEntrySchema>;
+
+/** `CHECKS.json`：文件清单、逐文件 sha256、包校验和（§5.8）。 */
+export const skillChecksSchema = z
+  .strictObject({
+    files: z.array(skillFileEntrySchema).min(1),
+    packageSha256: contentHashSchema,
+  })
+  .refine((checks) => new Set(checks.files.map((file) => file.path)).size === checks.files.length, {
+    message: 'duplicate file paths in CHECKS.json',
+  });
+
+export type SkillChecks = z.infer<typeof skillChecksSchema>;
+
+export const skillPackageSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    manifest: skillManifestSchema,
+    /** `SKILL.md` 正文。 */
+    body: z.string().min(1),
+    checks: skillChecksSchema,
+    /** 版本身份：包内容哈希。 */
+    contentHash: contentHashSchema,
+  })
+  .refine(
+    (skill) => {
+      const packed = new Set(skill.checks.files.map((file) => file.path));
+      return (skill.manifest.assets ?? []).every((asset) => packed.has(asset.path));
+    },
+    { message: 'every manifest asset must be listed in CHECKS.json' },
+  );
+
+export type SkillPackage = z.infer<typeof skillPackageSchema>;
+
+/** `list()` 的摘要条目；`version` 是当前已发布版本。 */
+export const skillSummarySchema = z.strictObject({
+  id: skillIdSchema,
+  name: z.string().min(1),
+  description: z.string().min(1),
+  version: semverSchema,
+  status: skillStatusSchema,
+  applicableGames: z.array(z.string().min(1)),
+  taskGoalTypes: z.array(z.string().min(1)),
+  tags: z.array(z.string().min(1)),
+  keywords: z.array(z.string().min(1)),
+  /** 首版只记录与展示，不参与排序（§5.10）。 */
+  strength: z.number().min(0).max(1),
+  pinned: z.boolean(),
+  contentHash: contentHashSchema,
+  updatedAt: z.iso.datetime(),
+});
+
+export type SkillSummary = z.infer<typeof skillSummarySchema>;
+
+export const skillListQuerySchema = z.strictObject({
+  status: skillStatusSchema.optional(),
+  applicableGame: z.string().min(1).optional(),
+  taskGoalType: z.string().min(1).optional(),
+  text: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+
+export type SkillListQuery = z.infer<typeof skillListQuerySchema>;
+
+/** 相关性查询上下文固定为游戏档案 ID、任务目标类型与用户目标文本（PRD §9.3）。 */
+export const skillQuerySchema = z.strictObject({
+  gameProfileRef: gameProfileRefSchema,
+  taskGoalType: z.string().min(1),
+  userGoalText: z.string(),
+  explicitSkillId: skillIdSchema.optional(),
+});
+
+export type SkillQuery = z.infer<typeof skillQuerySchema>;
+
+export const hardFilterResultSchema = z.enum([
+  'passed',
+  'unpublished',
+  'archived',
+  'permission',
+  'game_mismatch',
+  'task_mismatch',
+]);
+export type HardFilterResult = z.infer<typeof hardFilterResultSchema>;
+
+export const relevanceCandidateSchema = z
+  .strictObject({
+    skillId: skillIdSchema,
+    version: semverSchema,
+    hardFilter: hardFilterResultSchema,
+    gameScore: z.number().min(0).max(1),
+    taskScore: z.number().min(0).max(1),
+    termScore: z.number().min(0).max(1),
+    total: z.number().min(0).max(1),
+    matchedTerms: z.array(z.string().min(1)),
+    userTokenCount: z.number().int().nonnegative(),
+    /** 只记录，不参与总分或平局（PRD §9.3）。 */
+    strengthSnapshot: z.number().min(0).max(1),
+    /** 候选清单哈希，供离线复算（TRD §5.10A）。 */
+    manifestHash: contentHashSchema.optional(),
+  })
+  .refine(
+    (candidate) =>
+      candidate.hardFilter !== 'passed' ||
+      Math.abs(
+        candidate.total - (candidate.gameScore + candidate.taskScore + candidate.termScore),
+      ) < 1e-9,
+    { message: 'total must equal the sum of the three component scores' },
+  )
+  .refine(
+    (candidate) =>
+      candidate.matchedTerms.length === 0 ||
+      candidate.matchedTerms.length <= candidate.userTokenCount,
+    { message: 'matched terms cannot outnumber user tokens' },
+  );
+
+export type RelevanceCandidate = z.infer<typeof relevanceCandidateSchema>;
+
+/**
+ * 相关性选择结果。除 §5.9 的排序字段外，另带查询上下文与规范化用户词项，
+ * 使审计可离线复算（LY-09、TRD §5.10A）。
+ */
+export const relevanceDecisionSchema = z
+  .strictObject({
+    selectedSkillId: skillIdSchema.nullable(),
+    candidates: z.array(relevanceCandidateSchema),
+    threshold: z.literal(0.3),
+    tieBreakPath: z.array(z.string().min(1)),
+    userOverride: z.boolean(),
+    auditId: z.string().min(1),
+    query: skillQuerySchema,
+    /** 排序后的规范化词项。 */
+    userTokens: z.array(z.string().min(1)),
+  })
+  .refine(
+    (decision) =>
+      decision.selectedSkillId === null ||
+      decision.candidates.some(
+        (candidate) =>
+          candidate.skillId === decision.selectedSkillId &&
+          candidate.hardFilter === 'passed' &&
+          candidate.total >= decision.threshold,
+      ),
+    { message: 'selected skill must be a passed candidate at or above the threshold' },
+  )
+  .refine((decision) => !decision.userOverride || decision.selectedSkillId !== null, {
+    message: 'a user override always selects a skill',
+  });
+
+export type RelevanceDecision = z.infer<typeof relevanceDecisionSchema>;
+
+export const publishedRefSchema = z.strictObject({
+  id: z.string().min(1),
+  version: semverSchema,
+  contentHash: contentHashSchema,
+  publishedAt: z.iso.datetime(),
+  previousVersion: semverSchema.optional(),
+});
+
+export type PublishedRef = z.infer<typeof publishedRefSchema>;
+
+/** 导入校验顺序：结构 → 校验和 → 权限 → 兼容性 → 依赖（§5.8）。 */
+export const importStageSchema = z.enum([
+  'structure',
+  'checksum',
+  'permission',
+  'compatibility',
+  'dependency',
+]);
+export type ImportStage = z.infer<typeof importStageSchema>;
+
+export const importCheckSchema = z.strictObject({
+  stage: importStageSchema,
+  passed: z.boolean(),
+  code: errorCodeSchema.optional(),
+  detail: z.string().min(1).optional(),
+});
+export type ImportCheck = z.infer<typeof importCheckSchema>;
+
+export const importResultSchema = z
+  .strictObject({
+    ok: z.boolean(),
+    status: z.enum(['pending_review', 'rejected', 'migration_read_only']),
+    skillId: skillIdSchema.optional(),
+    version: semverSchema.optional(),
+    checks: z.array(importCheckSchema),
+    /** 待审查记录 ID；导入只生成记录，不自动发布。 */
+    recordId: z.string().min(1).optional(),
+    /** 来源展示：校验和只证明文件未损坏，不证明作者可信（PRD §10.2）。 */
+    source: z.string().min(1).optional(),
+    warnings: z.array(z.string().min(1)),
+    badges: z.array(reviewBadgeSchema),
+  })
+  .refine((result) => (result.ok ? result.status !== 'rejected' : result.status === 'rejected'), {
+    message: 'ok results are pending or read-only; failed imports are rejected',
+  })
+  .refine((result) => !result.ok || result.checks.every((check) => check.passed), {
+    message: 'ok imports must pass every check',
+  });
+
+export type ImportResult = z.infer<typeof importResultSchema>;
+
+/** 导入器的输入：单文件包在磁盘上的引用。 */
+export const packageFileSchema = z.strictObject({
+  fileName: z.string().min(1),
+  bytes: z.number().int().nonnegative(),
+  sha256: contentHashSchema.optional(),
+});
+
+export type PackageFile = z.infer<typeof packageFileSchema>;
+
+export const strengthValueSchema = z.number().min(0).max(1);
+export type StrengthValue = z.infer<typeof strengthValueSchema>;
+
+export const strengthEventKindSchema = z.enum([
+  'replay_assertion_passed',
+  'user_accepted',
+  'replay_failed',
+  'decay',
+  'pinned',
+  'unpinned',
+]);
+export type StrengthEventKind = z.infer<typeof strengthEventKindSchema>;
+
+/**
+ * 强度事件。`eventId` 是幂等键：重复提交不改变 strength；`skillVersion` 标明归属
+ * 版本；`pinnedAfter` 记录用户固定状态（首版只记录，不决策）。
+ */
+export const strengthEventSchema = z
+  .strictObject({
+    eventId: z.string().min(1),
+    skillId: skillIdSchema,
+    skillVersion: semverSchema,
+    kind: strengthEventKindSchema,
+    strengthBefore: strengthValueSchema,
+    strengthAfter: strengthValueSchema,
+    pinnedAfter: z.boolean(),
+    at: z.iso.datetime(),
+    evidence: evidenceRefSchema.optional(),
+  })
+  .refine(
+    (event) =>
+      (event.kind !== 'pinned' || event.pinnedAfter) &&
+      (event.kind !== 'unpinned' || !event.pinnedAfter),
+    { message: 'pinned/unpinned events must match pinnedAfter' },
+  );
+
+export type StrengthEvent = z.infer<typeof strengthEventSchema>;
+
+/** 发布/拒绝的人工确认记录；发布必须确认“未经 Golden 验证”等徽标（§5.7）。 */
+export const reviewRecordSchema = z
+  .strictObject({
+    reviewerId: z.string().min(1),
+    decidedAt: z.iso.datetime(),
+    decision: z.enum(['publish', 'reject']),
+    acknowledgedBadges: z.array(reviewBadgeSchema),
+    note: z.string().min(1).optional(),
+  })
+  .refine(
+    (record) =>
+      record.decision !== 'publish' || record.acknowledgedBadges.includes('not_golden_validated'),
+    { message: 'publishing requires acknowledging the not_golden_validated badge' },
+  );
+
+export type ReviewRecord = z.infer<typeof reviewRecordSchema>;
+
+/**
+ * 固定名 `SkillRegistry`（§5.8）。同步接口，语义由 §5.8–§5.10 规定：
+ * 已发布版本不可变、回滚只切版本指针、导入只生成待审查记录。
+ */
+export interface SkillRegistry {
+  list(query: SkillListQuery): SkillSummary[];
+  get(id: string, version?: string): SkillPackage;
+  select(query: SkillQuery): RelevanceDecision;
+  publish(candidate: SkillCandidate, review: ReviewRecord): PublishedRef;
+  rollback(id: string, toVersion: string): PublishedRef;
+  archive(id: string): void;
+  import(pack: PackageFile): ImportResult;
+  export(id: string, version: string): PackageFile;
+  recordStrength(event: StrengthEvent): void;
+}

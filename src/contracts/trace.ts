@@ -1,0 +1,155 @@
+import { z } from 'zod';
+import { frameRefSchema, regionSchema, sideEffectLevelSchema } from './common.js';
+import { envFingerprintSchema } from './device.js';
+import { gameProfileRefSchema } from './game.js';
+import { assertionResultSchema, assertionSchema, workflowRefSchema } from './workflow.js';
+
+/**
+ * Trace 契约（TRD §3.6、§5.5）。
+ *
+ * Trace 是一次运行或录制的完整证据，只追加、不改写；帧以文件存储，Trace 只保存
+ * 引用与校验和。复跑 Trace（`source='replay'`）不进编译器，录制 Trace 不含模型调用。
+ */
+
+export const traceSourceSchema = z.enum(['exploration', 'recording', 'replay', 'probe']);
+export type TraceSource = z.infer<typeof traceSourceSchema>;
+
+export const traceResultSchema = z.enum([
+  'success',
+  'failure',
+  'aborted',
+  'budget_exhausted',
+  'incomplete',
+]);
+export type TraceResult = z.infer<typeof traceResultSchema>;
+
+export const traceGoalSchema = z.strictObject({
+  text: z.string().min(1),
+  taskGoalType: z.string().min(1),
+  goalAssertions: z.array(assertionSchema).min(1),
+});
+export type TraceGoal = z.infer<typeof traceGoalSchema>;
+
+/** 录制的可定位目标；`normalized` 需要坐标，`template` / `ocr` 需要对应标识。 */
+export const recordedTargetSchema = z
+  .strictObject({
+    strategy: z.enum(['normalized', 'template', 'ocr']),
+    x: z.number().min(0).max(1).optional(),
+    y: z.number().min(0).max(1).optional(),
+    templateId: z.string().min(1).optional(),
+    text: z.string().min(1).optional(),
+    region: regionSchema.optional(),
+  })
+  .refine(
+    (target) =>
+      target.strategy !== 'normalized' || (target.x !== undefined && target.y !== undefined),
+    { message: 'normalized targets need x and y' },
+  )
+  .refine((target) => target.strategy !== 'template' || target.templateId !== undefined, {
+    message: 'template targets need templateId',
+  })
+  .refine((target) => target.strategy !== 'ocr' || target.text !== undefined, {
+    message: 'ocr targets need text',
+  });
+
+export type RecordedTarget = z.infer<typeof recordedTargetSchema>;
+
+export const recordedActionSchema = z.strictObject({
+  kind: z.enum(['tap', 'key', 'wait', 'queryState', 'screenshot', 'fetchEvidence', 'done']),
+  target: recordedTargetSchema.optional(),
+  keys: z.array(z.string().min(1)).optional(),
+  until: z.array(assertionSchema).optional(),
+  sideEffect: sideEffectLevelSchema,
+  /** 模型的一句理由，仅探索运行写入，不参与编译。 */
+  reason: z.string().min(1).optional(),
+});
+
+export type RecordedAction = z.infer<typeof recordedActionSchema>;
+
+export const traceStepSchema = z.strictObject({
+  /** 从 1 单调递增，不允许空洞（§3.6）。 */
+  seq: z.number().int().positive(),
+  /** 复跑时关联 `Workflow.stepId`。 */
+  workflowStepId: z.string().min(1).optional(),
+  startedAt: z.iso.datetime(),
+  durationMs: z.number().int().nonnegative(),
+  beforeFrame: frameRefSchema,
+  afterFrame: frameRefSchema.optional(),
+  action: recordedActionSchema,
+  assertionResults: z.array(assertionResultSchema),
+  /** 供 §5.4 建议与诊断；值类型由状态账本决定。 */
+  ledgerDiff: z
+    .record(z.string().min(1), z.strictObject({ from: z.unknown(), to: z.unknown() }))
+    .optional(),
+  status: z.enum(['success', 'failed', 'interrupted', 'skipped']),
+  /** 模型原文引用，仅探索运行。 */
+  modelTextRef: z.string().min(1).optional(),
+});
+
+export type TraceStep = z.infer<typeof traceStepSchema>;
+
+export const modelCallRecordSchema = z.strictObject({
+  callId: z.string().min(1),
+  purpose: z.enum(['act', 'summarize', 'repair', 'evolve']),
+  usage: z.strictObject({
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+  }),
+  cost: z.number().nonnegative().nullable().optional(),
+  at: z.iso.datetime(),
+});
+
+export type ModelCallRecord = z.infer<typeof modelCallRecordSchema>;
+
+export const userMarkSchema = z.strictObject({
+  seq: z.number().int().positive(),
+  mark: z.enum(['success', 'failure', 'dangerous']),
+  note: z.string().min(1).optional(),
+});
+
+export type UserMark = z.infer<typeof userMarkSchema>;
+
+/** 最近 20 次轮换不得删除 `referencePins` 非空的 Trace（PRD §7.1）。 */
+export const traceRetentionSchema = z.strictObject({
+  pinned: z.boolean(),
+  referencePins: z.array(z.string().min(1)),
+});
+
+export type TraceRetention = z.infer<typeof traceRetentionSchema>;
+
+export const traceSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    traceId: z.string().min(1),
+    source: traceSourceSchema,
+    gameProfileRef: gameProfileRefSchema,
+    /** 指向被复跑/被诊断的 Workflow 版本（TRD §5.10A）。 */
+    workflowRef: workflowRefSchema.optional(),
+    /** 录制/复跑时保存的入口断言（TRD §5.10A）。 */
+    entryAssertions: z.array(assertionSchema).optional(),
+    goal: traceGoalSchema.optional(),
+    env: envFingerprintSchema,
+    startedAt: z.iso.datetime(),
+    endedAt: z.iso.datetime().optional(),
+    result: traceResultSchema,
+    steps: z.array(traceStepSchema),
+    /** 录制时为空数组（§3.6）。 */
+    modelCalls: z.array(modelCallRecordSchema),
+    userMarks: z.array(userMarkSchema),
+    retention: traceRetentionSchema,
+  })
+  .refine((trace) => trace.source !== 'recording' || trace.modelCalls.length === 0, {
+    message: 'recording traces must not contain model calls',
+  })
+  .superRefine((trace, ctx) => {
+    trace.steps.forEach((step, index) => {
+      if (step.seq !== index + 1) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `steps[${index}].seq must be ${index + 1} (contiguous from 1)`,
+        });
+      }
+    });
+  });
+
+export type Trace = z.infer<typeof traceSchema>;

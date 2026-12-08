@@ -1,0 +1,557 @@
+import { z } from 'zod';
+import {
+  contentHashSchema,
+  evidenceRefSchema,
+  frameRefSchema,
+  regionSchema,
+  runModeSchema,
+  sideEffectLevelSchema,
+  terminalStateSchema,
+} from './common.js';
+import {
+  captureModeSchema,
+  envFingerprintSchema,
+  foregroundConsentSchema,
+  inputModeSchema,
+} from './device.js';
+import { errorCodeSchema } from './errors.js';
+import { gameProfileRefSchema } from './game.js';
+import { agentActionSchema, usageSchema } from './model.js';
+import { assertionResultSchema, assertionSchema, workflowRefSchema } from './workflow.js';
+
+// Run contract (TRD §3.9, §4.2–§4.7). State machine, events and checkpoints are
+// defined here once; loop, app, GUI, CLI and scheduler import them, never copy.
+
+/* ---------------------------------------------------------------- run state */
+
+export const RUN_STATE_VALUES = [
+  'Idle',
+  'Probing',
+  'Observing',
+  'Deciding',
+  'Guarding',
+  'Acting',
+  'Verifying',
+  'Done',
+  'Failed',
+  'Aborted',
+  'BudgetExhausted',
+  'Paused',
+  'AwaitingAuthorization',
+  'CorrectionPending',
+  'PendingSideEffectConfirmation',
+] as const;
+
+export const runStateSchema = z.enum(RUN_STATE_VALUES);
+export type RunState = z.infer<typeof runStateSchema>;
+
+/* --------------------------------------------------------- pending effect */
+
+/**
+ * A sent (or possibly sent) `irreversible` / `dangerous` input that blocks
+ * retry and resume until confirmed (TRD §4.3, LY-15).
+ */
+export const pendingSideEffectSchema = z.strictObject({
+  stepId: z.string().min(1),
+  actionDigest: z.string().min(1),
+  sideEffect: z.enum(['irreversible', 'dangerous']),
+  /** Only recorded when the send time can be proven. */
+  sentAt: z.iso.datetime().optional(),
+  status: z.enum(['possibly_executed', 'unknown']),
+  confirmation: z.enum(['pending', 'executed', 'not_executed']),
+  recordedAt: z.iso.datetime(),
+});
+
+export type PendingSideEffect = z.infer<typeof pendingSideEffectSchema>;
+
+/* ------------------------------------------------------------- state ledger */
+
+/**
+ * JSON-compatible ledger value. Ledger fields are structured, never free text
+ * (TRD §4.9); unknown fields are written as `'unknown'` by their owner.
+ */
+export type LedgerValue =
+  | string
+  | number
+  | boolean
+  | null
+  | LedgerValue[]
+  | { [key: string]: LedgerValue };
+
+export const ledgerValueSchema: z.ZodType<LedgerValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(ledgerValueSchema),
+    z.record(z.string(), ledgerValueSchema),
+  ]),
+);
+
+export const LEDGER_ENTRY_SOURCES = ['observation', 'assertion', 'runtime', 'user'] as const;
+export const ledgerEntrySourceSchema = z.enum(LEDGER_ENTRY_SOURCES);
+export type LedgerEntrySource = z.infer<typeof ledgerEntrySourceSchema>;
+
+export const LEDGER_CONFIDENCE_VALUES = ['confirmed', 'inferred', 'unknown'] as const;
+export const ledgerConfidenceSchema = z.enum(LEDGER_CONFIDENCE_VALUES);
+export type LedgerConfidence = z.infer<typeof ledgerConfidenceSchema>;
+
+/** One ledger field: value, provenance, evidence, confidence, staleness (TRD §4.9). */
+export const ledgerEntrySchema = z.strictObject({
+  field: z.string().min(1),
+  value: ledgerValueSchema,
+  source: ledgerEntrySourceSchema,
+  stepId: z.string().min(1).optional(),
+  evidence: evidenceRefSchema.optional(),
+  confidence: ledgerConfidenceSchema,
+  stale: z.boolean(),
+  updatedAt: z.iso.datetime(),
+});
+
+export type LedgerEntry = z.infer<typeof ledgerEntrySchema>;
+
+/** Ledger snapshot carried by checkpoints and the decision package. */
+export const stateLedgerSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  entries: z.record(z.string(), ledgerEntrySchema),
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+});
+
+export type StateLedger = z.infer<typeof stateLedgerSchema>;
+
+/** A single observed change between two ledger snapshots (`observe.completed`). */
+export const ledgerDiffSchema = z.strictObject({
+  field: z.string().min(1),
+  /** `null` means the field was absent before the change. */
+  before: ledgerValueSchema,
+  after: ledgerValueSchema,
+});
+
+export type LedgerDiff = z.infer<typeof ledgerDiffSchema>;
+
+/* ------------------------------------------------------------------- guard */
+
+export const GUARD_CHECKS = [
+  'tool_whitelist',
+  'coordinate_bounds',
+  'dangerous_authorization',
+  'budget',
+  'window_state',
+] as const;
+
+export const guardCheckSchema = z.enum(GUARD_CHECKS);
+export type GuardCheck = z.infer<typeof guardCheckSchema>;
+
+/* --------------------------------------------------------------- verify */
+
+/** Outcome of one observation step's post-condition assertions (TRD §4.5). */
+export const verifyResultSchema = z.strictObject({
+  passed: z.boolean(),
+  assertions: z.array(assertionResultSchema),
+  attempt: z.number().int().nonnegative(),
+  /** User correction waiting for the next decision, if any. */
+  correction: z.string().min(1).optional(),
+});
+
+export type VerifyResult = z.infer<typeof verifyResultSchema>;
+
+/* --------------------------------------------------------- authorization */
+
+/**
+ * One-time authorization for an `irreversible` / `dangerous` step (TRD §4.10A).
+ * Bound to run, workflow version, step and action digest; never reusable.
+ */
+export const authorizationRecordSchema = z.strictObject({
+  authId: z.string().min(1),
+  runId: z.string().min(1),
+  stepId: z.string().min(1),
+  actionDigest: z.string().min(1),
+  workflowRef: workflowRefSchema.optional(),
+  targetRegion: regionSchema.optional(),
+  issuedAt: z.iso.datetime(),
+  /** Absent means "valid for this run only". */
+  expiresAt: z.iso.datetime().optional(),
+  status: z.enum(['issued', 'granted', 'refused', 'consumed', 'expired']),
+});
+
+export type AuthorizationRecord = z.infer<typeof authorizationRecordSchema>;
+
+/* ------------------------------------------------------------------ budget */
+
+export const budgetPolicySchema = z.strictObject({
+  maxSteps: z.number().int().positive(),
+  maxDurationMs: z.number().int().positive(),
+  maxTokens: z.number().int().positive(),
+  /** Optional cost cap; inactive while pricing is unknown (TRD §4.7). */
+  maxCost: z
+    .strictObject({
+      amount: z.number().nonnegative(),
+      currency: z.literal('USD'),
+    })
+    .optional(),
+});
+
+export type BudgetPolicy = z.infer<typeof budgetPolicySchema>;
+
+export const BUDGET_EXHAUSTED_BY = ['steps', 'duration', 'tokens', 'cost'] as const;
+
+export const budgetSnapshotSchema = z.strictObject({
+  stepsUsed: z.number().int().nonnegative(),
+  durationMs: z.number().int().nonnegative(),
+  tokensUsed: z.number().int().nonnegative(),
+  /** `null` while pricing is unknown; never faked as 0. */
+  costUsed: z.number().nonnegative().nullable(),
+  exhaustedBy: z.enum(BUDGET_EXHAUSTED_BY).optional(),
+});
+
+export type BudgetSnapshot = z.infer<typeof budgetSnapshotSchema>;
+
+/* ------------------------------------------------------- cancel / correct */
+
+export const cancelStepResultSchema = z.enum([
+  'cancelled_before_input',
+  'wait_ended',
+  'deferred_to_verify_boundary',
+  'interrupted_pending_confirmation',
+]);
+
+export type CancelStepResult = z.infer<typeof cancelStepResultSchema>;
+
+export const correctionSchema = z.strictObject({
+  text: z.string().min(1),
+  /** Fixed semantics: never retracts input already sent (TRD §4.3). */
+  applyAt: z.literal('nextDecision'),
+  refs: z.array(evidenceRefSchema).optional(),
+});
+
+export type Correction = z.infer<typeof correctionSchema>;
+
+/* ------------------------------------------------------------- references */
+
+export const reportRefSchema = z.strictObject({
+  reportId: z.string().min(1),
+  path: z.string().min(1),
+});
+
+export type ReportRef = z.infer<typeof reportRefSchema>;
+
+export const traceRefSchema = z.strictObject({
+  traceId: z.string().min(1),
+  path: z.string().min(1),
+});
+
+export type TraceRef = z.infer<typeof traceRefSchema>;
+
+/* ------------------------------------------------------------- RunRequest */
+
+export const runRequestSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    sessionId: z.string().min(1),
+    mode: runModeSchema,
+    goal: z.strictObject({
+      text: z.string().min(1),
+      taskGoalType: z.string().min(1).optional(),
+    }),
+    /** Required for `rerun`; absent for `explore` / `record`. */
+    workflowRef: workflowRefSchema.optional(),
+    gameProfileRef: gameProfileRefSchema,
+    windowBindingId: z.string().min(1),
+    params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+    goalAssertions: z.array(assertionSchema).min(1),
+    authorizationRefs: z.array(z.string().min(1)),
+    budget: budgetPolicySchema,
+    /** Local profile id only; never a vendor or model name (TRD §3.11). */
+    modelProfileId: z.string().min(1).optional(),
+    foregroundConsent: foregroundConsentSchema.optional(),
+  })
+  .superRefine((request, ctx) => {
+    if (request.mode !== 'record' && request.goal.taskGoalType === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['goal', 'taskGoalType'],
+        message: 'taskGoalType is required for explore and rerun requests',
+      });
+    }
+    if (request.mode === 'rerun' && request.workflowRef === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workflowRef'],
+        message: 'workflowRef is required for rerun requests',
+      });
+    }
+    if (request.mode === 'explore' && request.modelProfileId === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['modelProfileId'],
+        message: 'modelProfileId is required for explore requests',
+      });
+    }
+  });
+
+export type RunRequest = z.infer<typeof runRequestSchema>;
+
+/* ---------------------------------------------------------- RunCheckpoint */
+
+export const runCheckpointSchema = z.strictObject({
+  runId: z.string().min(1),
+  seq: z.number().int().nonnegative(),
+  mode: runModeSchema,
+  schemaVersion: z.number().int().positive(),
+  workflowRef: workflowRefSchema.optional(),
+  workflowState: z.strictObject({
+    stepId: z.string().min(1),
+    attempt: z.number().int().nonnegative(),
+    counters: z.record(z.string(), z.number().int()),
+  }),
+  ledger: stateLedgerSchema,
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+  budget: budgetSnapshotSchema,
+  /** Fingerprint digest; recovery compares it and re-probes on mismatch (§4.6). */
+  envFingerprint: z.string().min(1),
+  traceSeq: z.number().int().nonnegative(),
+  createdAt: z.iso.datetime(),
+});
+
+export type RunCheckpoint = z.infer<typeof runCheckpointSchema>;
+
+/* ------------------------------------------------------------- RunEvent(s) */
+
+export const CONTEXT_LAYERS = [
+  'constraints',
+  'goal',
+  'skill',
+  'ledger',
+  'observation',
+  'trajectory',
+] as const;
+
+export const layerTokensSchema = z.strictObject({
+  constraints: z.number().int().nonnegative(),
+  goal: z.number().int().nonnegative(),
+  skill: z.number().int().nonnegative(),
+  ledger: z.number().int().nonnegative(),
+  observation: z.number().int().nonnegative(),
+  trajectory: z.number().int().nonnegative(),
+});
+
+export type LayerTokens = z.infer<typeof layerTokensSchema>;
+
+/**
+ * Common fields required on every run event (TRD §3.9, NFR-06).
+ * `stepId` is `''` for run-scope events that happen outside a loop step.
+ */
+const baseEventFields = {
+  runId: z.string().min(1),
+  stepId: z.string(),
+  state: runStateSchema,
+  timestamp: z.iso.datetime(),
+  errorCode: errorCodeSchema.optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+};
+
+const MODEL_CALL_PURPOSES = ['act', 'summarize'] as const;
+const MODEL_CALL_OUTCOMES = [
+  'ok',
+  'parse_failed',
+  'timeout',
+  'request_failed',
+  'auth_failed',
+  'capability_unsupported',
+  'aborted',
+] as const;
+
+export const runStartedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('run.started'),
+  mode: runModeSchema,
+  workflowRef: workflowRefSchema.optional(),
+  modelProfileId: z.string().min(1).optional(),
+  budgetPolicy: budgetPolicySchema,
+  envFingerprint: envFingerprintSchema,
+});
+
+export const runStateEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('run.state'),
+  from: runStateSchema,
+  to: runStateSchema,
+  reason: z.string().min(1),
+});
+
+export const probeCompletedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('probe.completed'),
+  inputMode: inputModeSchema,
+  captureMode: captureModeSchema,
+  cacheHit: z.boolean(),
+  evidenceRefs: z.array(evidenceRefSchema),
+});
+
+export const observeCompletedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('observe.completed'),
+  frameRef: frameRefSchema,
+  assertions: z.array(assertionResultSchema),
+  ledgerDiff: z.array(ledgerDiffSchema),
+});
+
+export const decisionReadyEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('decision.ready'),
+  source: z.enum(['model', 'workflow', 'human']),
+  action: agentActionSchema,
+  callId: z.string().min(1).optional(),
+  usage: usageSchema.optional(),
+});
+
+export const guardRejectedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('guard.rejected'),
+  check: guardCheckSchema,
+  code: errorCodeSchema,
+  detail: z.string().min(1).optional(),
+});
+
+export const authorizationRequiredEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('authorization.required'),
+  /** Links the event to the GUI confirmation card and `auth:respond` (TRD §3.9). */
+  authId: z.string().min(1),
+  actionDigest: z.string().min(1),
+  sideEffect: sideEffectLevelSchema,
+  workflowVersion: z.string().min(1).optional(),
+});
+
+export const actionDispatchedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('action.dispatched'),
+  inputMode: inputModeSchema,
+  sideEffect: sideEffectLevelSchema,
+  dispatchMs: z.number().int().nonnegative(),
+});
+
+export const verifyCompletedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('verify.completed'),
+  passed: z.boolean(),
+  assertions: z.array(assertionResultSchema),
+  attempt: z.number().int().nonnegative(),
+});
+
+export const noProgressDetectedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('no_progress.detected'),
+  windowStepCount: z.number().int().nonnegative(),
+  progressFieldsSnapshot: z.record(z.string(), ledgerValueSchema),
+  repeatedActionCount: z.number().int().nonnegative(),
+});
+
+export const sideEffectInterruptedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('side_effect.interrupted'),
+  boundary: z.enum(['A', 'B', 'C']),
+  pendingSideEffect: pendingSideEffectSchema,
+});
+
+export const checkpointWrittenEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('checkpoint.written'),
+  seq: z.number().int().nonnegative(),
+  ledgerHash: contentHashSchema,
+  budget: budgetSnapshotSchema,
+});
+
+export const contextAssembledEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('context.assembled'),
+  layerTokens: layerTokensSchema,
+  totalTokens: z.number().int().nonnegative(),
+  compressed: z.boolean(),
+  degraded: z.boolean(),
+});
+
+export const modelCalledEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('model.called'),
+  purpose: z.enum(MODEL_CALL_PURPOSES),
+  callId: z.string().min(1),
+  latencyMs: z.number().int().nonnegative(),
+  usage: usageSchema,
+  outcome: z.enum(MODEL_CALL_OUTCOMES),
+});
+
+export const budgetUpdatedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('budget.updated'),
+  stepsUsed: z.number().int().nonnegative(),
+  durationMs: z.number().int().nonnegative(),
+  tokensUsed: z.number().int().nonnegative(),
+  costUsed: z.number().nonnegative().nullable(),
+});
+
+export const runEndedEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('run.ended'),
+  terminal: terminalStateSchema,
+  reason: z.string().min(1).optional(),
+  reportRef: reportRefSchema.optional(),
+});
+
+/**
+ * The 16 events of TRD §4.2. `guard.passed` is not an event here: the guard
+ * outcome rides on `guard.rejected` and `action.dispatched`.
+ */
+export const runEventSchema = z.discriminatedUnion('type', [
+  runStartedEventSchema,
+  runStateEventSchema,
+  probeCompletedEventSchema,
+  observeCompletedEventSchema,
+  decisionReadyEventSchema,
+  guardRejectedEventSchema,
+  authorizationRequiredEventSchema,
+  actionDispatchedEventSchema,
+  verifyCompletedEventSchema,
+  noProgressDetectedEventSchema,
+  sideEffectInterruptedEventSchema,
+  checkpointWrittenEventSchema,
+  contextAssembledEventSchema,
+  modelCalledEventSchema,
+  budgetUpdatedEventSchema,
+  runEndedEventSchema,
+]);
+
+export type RunEvent = z.infer<typeof runEventSchema>;
+export type RunEventType = RunEvent['type'];
+
+/* -------------------------------------------------------------- RunReport */
+
+export const runReportSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  runId: z.string().min(1),
+  sessionId: z.string().min(1),
+  mode: runModeSchema,
+  workflowRef: workflowRefSchema.optional(),
+  gameProfileRef: gameProfileRefSchema,
+  startedAt: z.iso.datetime(),
+  endedAt: z.iso.datetime().optional(),
+  terminal: terminalStateSchema,
+  terminalReason: z.string().min(1).optional(),
+  /** Must be 0 for rerun (LY-07). */
+  modelCalls: z.number().int().nonnegative(),
+  steps: z.strictObject({
+    total: z.number().int().nonnegative(),
+    succeeded: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+    interrupted: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+  }),
+  budget: budgetSnapshotSchema,
+  envFingerprint: envFingerprintSchema,
+  traceRef: traceRefSchema,
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+  errorCode: errorCodeSchema.optional(),
+});
+
+export type RunReport = z.infer<typeof runReportSchema>;
