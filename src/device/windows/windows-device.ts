@@ -1,0 +1,1583 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { release as osRelease } from 'node:os';
+import { deflateSync, inflateSync } from 'node:zlib';
+import type {
+  BindingIdentity,
+  CancelReason,
+  CaptureMode,
+  DeviceCapabilities,
+  DevicePort,
+  Frame,
+  InputDispatchResult,
+  InputMode,
+  InputOptions,
+  InputOutcome,
+  InputProbeResult,
+  MaaFrameworkVersion,
+  ProbeAttempt,
+  ProbePlan,
+  ProbeVerifier,
+  ScreenshotOptions,
+  WindowBinding,
+  WindowFilter,
+  WindowState,
+  WindowSummary,
+  WindowTarget,
+} from '../../contracts/device.js';
+import {
+  deviceCapabilitiesSchema,
+  frameSchema,
+  inputDispatchResultSchema,
+  inputProbeResultSchema,
+  windowBindingSchema,
+  windowStateSchema,
+  windowSummarySchema,
+} from '../../contracts/device.js';
+import type { ErrorCode } from '../../contracts/errors.js';
+import { ERROR, LingyiError } from '../../contracts/errors.js';
+import type { WindowMode } from '../../contracts/game.js';
+import { hashProbeCacheKey } from '../mock/mock-device.js';
+import type { WindowFacts, WindowQueryBackend } from './win32-query.js';
+import { buildWindowState, Win32Query } from './win32-query.js';
+
+/**
+ * Windows 设备适配器（TRD §6.1–§6.7、§6.9A）。
+ *
+ * 唯一设备能力来源是 MaaFramework 的 Win32 控制器（PRD §8.3、§14）；本文件只做：
+ * 窗口发现与绑定、截图封装、0–1 → 截图空间换算、三态结果、取消纪元与错误映射。
+ * 不自研 Win32 注入或截图 API。唯一的 Win32 例外是只读窗口状态查询（§6.11 待决 3），
+ * 位于 `win32-query.ts`，不注入、不截图、不改状态。
+ *
+ * 三条不变量：
+ * 1. 一次调用只用一个截图方式与一个输入方式；控制器按 (capture, input) 组合缓存，
+ *    绝不把多个方式按位或交给 Maa 自动选择（§6.9A）。
+ * 2. 每次发送前重做绑定校验、几何校验与取消检查；取消返回后零新发送（NFR-03）。
+ * 3. 发送调用一旦开始，后续超时/异常一律 `unknown`；发送前失败才 `not_sent`（§6.9A）。
+ */
+
+/* ------------------------------------------------------- binding layer seam */
+
+/** `Win32Controller.find()` 的原始一行；`rawHandle` 原样回传给构造器。 */
+export type RawWindow = {
+  rawHandle: string;
+  hwndHex: string;
+  className: string;
+  title: string;
+};
+
+export type BoundController = {
+  connect(): Promise<void>;
+  screencap(): Promise<Uint8Array>;
+  /** 绑定层报告的客户区尺寸；不可得为 null。 */
+  resolution(): { width: number; height: number } | null;
+  click(x: number, y: number): Promise<void>;
+  keyDown(virtualKey: number): Promise<void>;
+  keyUp(virtualKey: number): Promise<void>;
+  destroy(): void;
+};
+
+export type BindingEnvironment = {
+  maa: MaaFrameworkVersion;
+  piVersion: string;
+  binding: BindingIdentity;
+  windowsBuild: string;
+};
+
+/**
+ * 可注入的绑定层。测试用假实现替换，生产用 `MaaBindingLayer`。
+ * Maa 的类型、句柄与枚举都不越过这个接口（PRD §5、§6）。
+ */
+export interface Win32BindingLayer {
+  environment(): BindingEnvironment;
+  find(): Promise<RawWindow[]>;
+  create(hwndRaw: string, capture: CaptureMode, input: InputMode): BoundController;
+}
+
+/* ------------------------------------------------------------ maa binding */
+
+type MaaJobLike = {
+  wait(): Promise<unknown>;
+  readonly done: boolean;
+  readonly succeeded: boolean;
+  readonly failed: boolean;
+  get(): unknown;
+};
+
+type MaaControllerLike = {
+  post_connection(): MaaJobLike;
+  post_screencap(): MaaJobLike;
+  post_click(x: number, y: number, contact?: number, pressure?: number): MaaJobLike;
+  post_click_key(keycode: number): MaaJobLike;
+  post_key_down(keycode: number): MaaJobLike;
+  post_key_up(keycode: number): MaaJobLike;
+  readonly connected: boolean;
+  readonly resolution: [number, number] | null;
+  destroy(): void;
+};
+
+type MaaModuleLike = {
+  Global: { version: string; version_from_macro: string };
+  Win32Controller: {
+    new (hwnd: string, screencap: string, mouse: string, keyboard: string): MaaControllerLike;
+    find(): Promise<[string, string, string][] | null>;
+  };
+  Win32ScreencapMethod: Record<string, string>;
+  Win32InputMethod: Record<string, string>;
+};
+
+const CAPTURE_ENUM: Record<CaptureMode, string> = {
+  frame_pool: 'FramePool',
+  print_window: 'PrintWindow',
+};
+
+/** `foreground` 对应 Maa 的 `Seize`（占用鼠标/键盘焦点，无后台能力）。 */
+const INPUT_ENUM: Record<InputMode, string> = {
+  post_message: 'PostMessage',
+  send_message_with_window_pos: 'SendMessageWithWindowPos',
+  anchored_touch: 'AnchoredTouch',
+  foreground: 'Seize',
+};
+
+const BINDING_PACKAGE = '@maaxyz/maa-node';
+
+/** 解析 `v5.14.2` / `5.14.2-beta.1`；读不到完整四段返回 null（§6.6 版本锚定）。 */
+export function parseMaaVersion(raw: string): MaaFrameworkVersion | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(raw.trim());
+  if (match === null) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
+    return null;
+  }
+  const prerelease = match[4];
+  return prerelease === undefined ? { major, minor, patch } : { major, minor, patch, prerelease };
+}
+
+function toHwndHex(raw: string): string {
+  try {
+    return `0x${BigInt(raw).toString(16).toUpperCase().padStart(8, '0')}`;
+  } catch {
+    return raw;
+  }
+}
+
+/** 生产绑定层：懒加载 `@maaxyz/maa-node`，加载失败映射 `DEVICE_MAA_LOAD_FAILED`。 */
+export class MaaBindingLayer implements Win32BindingLayer {
+  private maa: MaaModuleLike | undefined;
+  private bindingVersion: string | undefined;
+
+  private load(): MaaModuleLike {
+    if (this.maa !== undefined) return this.maa;
+    let loaded: unknown;
+    try {
+      const require = createRequire(import.meta.url);
+      loaded = require(BINDING_PACKAGE);
+      this.bindingVersion = (
+        JSON.parse(readFileSync(require.resolve(`${BINDING_PACKAGE}/package.json`), 'utf8')) as {
+          version: string;
+        }
+      ).version;
+    } catch (error) {
+      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node', {
+        cause: error,
+      });
+    }
+    this.maa = loaded as MaaModuleLike;
+    return this.maa;
+  }
+
+  environment(): BindingEnvironment {
+    const maa = this.load();
+    const versionRaw = maa.Global?.version ?? maa.Global?.version_from_macro ?? '';
+    const parsed = parseMaaVersion(versionRaw);
+    if (parsed === null) {
+      throw new LingyiError(
+        ERROR.DEVICE_VERSION_UNANCHORED,
+        `MaaFramework version is not a full semver: ${JSON.stringify(versionRaw)}`,
+      );
+    }
+    const version = this.bindingVersion ?? '0.0.0';
+    return {
+      maa: parsed,
+      // TRD §6.6 只定义"PI 版本"参与缓存键，未定义其来源；与 MockDevice 一致取绑定层版本，
+      // 待 G0 锚定表确定真实 PI 版本（见 §6.11 待决 2）。
+      piVersion: version,
+      binding: { package: BINDING_PACKAGE, version },
+      windowsBuild: osRelease(),
+    };
+  }
+
+  async find(): Promise<RawWindow[]> {
+    const maa = this.load();
+    let rows: [string, string, string][] | null;
+    try {
+      rows = await maa.Win32Controller.find();
+    } catch (error) {
+      throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'Win32Controller.find() failed', {
+        cause: error,
+      });
+    }
+    return (rows ?? []).map(([rawHandle, className, title]) => ({
+      rawHandle: String(rawHandle),
+      hwndHex: toHwndHex(String(rawHandle)),
+      className,
+      title,
+    }));
+  }
+
+  create(hwndRaw: string, capture: CaptureMode, input: InputMode): BoundController {
+    const maa = this.load();
+    const captureFlag = maa.Win32ScreencapMethod[CAPTURE_ENUM[capture]];
+    const inputFlag = maa.Win32InputMethod[INPUT_ENUM[input]];
+    if (captureFlag === undefined || inputFlag === undefined) {
+      throw new LingyiError(
+        ERROR.DEVICE_INPUT_UNAVAILABLE,
+        `binding does not expose capture=${capture} input=${input}`,
+      );
+    }
+
+    const controller = new maa.Win32Controller(hwndRaw, captureFlag, inputFlag, inputFlag);
+    let connecting: Promise<void> | undefined;
+
+    const waitJob = async (job: MaaJobLike, label: string): Promise<void> => {
+      await job.wait();
+      if (job.succeeded !== true) {
+        throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, `${label} failed in the binding`);
+      }
+    };
+
+    return {
+      async connect() {
+        if (controller.connected) return;
+        connecting ??= waitJob(controller.post_connection(), 'controller connection').catch(
+          (error: unknown) => {
+            connecting = undefined;
+            throw error instanceof LingyiError
+              ? error
+              : new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'controller connection failed', {
+                  cause: error,
+                });
+          },
+        );
+        await connecting;
+      },
+      async screencap() {
+        const job = controller.post_screencap();
+        await job.wait();
+        const image = job.succeeded ? job.get() : null;
+        if (!(image instanceof ArrayBuffer) || image.byteLength === 0) {
+          throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'binding returned an empty frame');
+        }
+        return new Uint8Array(image);
+      },
+      resolution() {
+        const value = controller.resolution;
+        return value === null ? null : { width: value[0], height: value[1] };
+      },
+      async click(x, y) {
+        await waitJob(controller.post_click(x, y, 0, 1), 'click');
+      },
+      async keyDown(virtualKey) {
+        await waitJob(controller.post_key_down(virtualKey), 'key_down');
+      },
+      async keyUp(virtualKey) {
+        await waitJob(controller.post_key_up(virtualKey), 'key_up');
+      },
+      destroy() {
+        controller.destroy();
+      },
+    };
+  }
+}
+
+/* --------------------------------------------------------------------- png */
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+type DecodedPng = {
+  width: number;
+  height: number;
+  /** 每像素字节数：3（RGB）或 4（RGBA）。 */
+  channels: 3 | 4;
+  /** 未滤波的原始行数据，逐行连续。 */
+  pixels: Uint8Array;
+};
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) === 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * 解码 Maa 原样透传的 PNG：仅支持位深 8、颜色类型 2/6、非隔行。
+ * 这是绑定层实际输出（G0 实测 colorType 2），其余形状返回 null 而不是猜。
+ */
+export function decodePng(bytes: Uint8Array): DecodedPng | null {
+  if (bytes.length < 8 || !PNG_SIGNATURE.equals(Buffer.from(bytes.subarray(0, 8)))) return null;
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let channels: 3 | 4 = 3;
+  let sawHeader = false;
+  const idat: Buffer[] = [];
+
+  while (offset + 8 <= bytes.length) {
+    const length = Buffer.from(bytes.subarray(offset, offset + 4)).readUInt32BE(0);
+    const type = Buffer.from(bytes.subarray(offset + 4, offset + 8)).toString('latin1');
+    const start = offset + 8;
+    const end = start + length;
+    if (end + 4 > bytes.length) return null;
+    const data = Buffer.from(bytes.subarray(start, end));
+
+    if (type === 'IHDR') {
+      if (length !== 13) return null;
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      const depth = data[8];
+      const colorType = data[9];
+      const interlace = data[12];
+      if (depth !== 8 || interlace !== 0) return null;
+      if (colorType === 2) channels = 3;
+      else if (colorType === 6) channels = 4;
+      else return null;
+      sawHeader = true;
+    } else if (type === 'IDAT') {
+      idat.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = end + 4;
+  }
+
+  if (!sawHeader || idat.length === 0 || width === 0 || height === 0) return null;
+
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idat));
+  } catch {
+    return null;
+  }
+
+  const stride = width * channels;
+  if (raw.length < (stride + 1) * height) return null;
+
+  const pixels = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)] ?? 0;
+    const source = y * (stride + 1) + 1;
+    const target = y * stride;
+    const previous = target - stride;
+    for (let x = 0; x < stride; x += 1) {
+      const value = raw[source + x] ?? 0;
+      const left = x >= channels ? (pixels[target + x - channels] ?? 0) : 0;
+      const up = y > 0 ? (pixels[previous + x] ?? 0) : 0;
+      const upLeft = y > 0 && x >= channels ? (pixels[previous + x - channels] ?? 0) : 0;
+      let predicted: number;
+      switch (filter) {
+        case 0:
+          predicted = 0;
+          break;
+        case 1:
+          predicted = left;
+          break;
+        case 2:
+          predicted = up;
+          break;
+        case 3:
+          predicted = (left + up) >> 1;
+          break;
+        case 4: {
+          const p = left + up - upLeft;
+          const pa = Math.abs(p - left);
+          const pb = Math.abs(p - up);
+          const pc = Math.abs(p - upLeft);
+          predicted = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+          break;
+        }
+        default:
+          return null;
+      }
+      pixels[target + x] = (value + predicted) & 0xff;
+    }
+  }
+
+  return { width, height, channels, pixels };
+}
+
+/** 编码 8 位 RGB PNG；裁剪后回传需要重新编码（§6.3 ROI）。 */
+function encodeRgbPng(width: number, height: number, pixels: Uint8Array): Buffer {
+  const stride = width * 3;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (stride + 1)] = 0;
+    Buffer.from(pixels.subarray(y * stride, (y + 1) * stride)).copy(raw, y * (stride + 1) + 1);
+  }
+
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const typeBytes = Buffer.from(type, 'latin1');
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length, 0);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), 0);
+    return Buffer.concat([length, typeBytes, data, checksum]);
+  };
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function cropRgb(
+  image: DecodedPng,
+  box: { x: number; y: number; width: number; height: number },
+): Buffer {
+  const out = new Uint8Array(box.width * box.height * 3);
+  for (let y = 0; y < box.height; y += 1) {
+    for (let x = 0; x < box.width; x += 1) {
+      const source = ((box.y + y) * image.width + (box.x + x)) * image.channels;
+      const target = (y * box.width + x) * 3;
+      out[target] = image.pixels[source] ?? 0;
+      out[target + 1] = image.pixels[source + 1] ?? 0;
+      out[target + 2] = image.pixels[source + 2] ?? 0;
+    }
+  }
+  return encodeRgbPng(box.width, box.height, out);
+}
+
+/**
+ * 黑帧判据（§6.3、§6.9A：仅探测阶段使用）：32×32 网格采样，
+ * 单一颜色占比 ≥99% 或整帧近黑即视为黑帧。解码失败返回 null（不做判断）。
+ */
+export function isUniformFrame(image: DecodedPng): boolean | null {
+  const grid = 32;
+  let first: [number, number, number] | undefined;
+  let same = 0;
+  let total = 0;
+  let dark = 0;
+
+  for (let gy = 0; gy < grid; gy += 1) {
+    for (let gx = 0; gx < grid; gx += 1) {
+      const x = Math.min(image.width - 1, Math.floor(((gx + 0.5) / grid) * image.width));
+      const y = Math.min(image.height - 1, Math.floor(((gy + 0.5) / grid) * image.height));
+      const offset = (y * image.width + x) * image.channels;
+      const r = image.pixels[offset] ?? 0;
+      const g = image.pixels[offset + 1] ?? 0;
+      const b = image.pixels[offset + 2] ?? 0;
+      total += 1;
+      if (r <= 8 && g <= 8 && b <= 8) dark += 1;
+      if (first === undefined) {
+        first = [r, g, b];
+        same = 1;
+      } else if (r === first[0] && g === first[1] && b === first[2]) {
+        same += 1;
+      }
+    }
+  }
+
+  if (total === 0) return null;
+  if (dark / total >= 0.99) return true;
+  return same / total >= 0.99;
+}
+
+/* -------------------------------------------------------------- key mapping */
+
+/** Win32 虚拟键码；`key()` 的入参是白名单键名（§5.1），映射失败即参数错误。 */
+const VIRTUAL_KEYS: Record<string, number> = {
+  backspace: 0x08,
+  tab: 0x09,
+  enter: 0x0d,
+  return: 0x0d,
+  shift: 0x10,
+  ctrl: 0x11,
+  control: 0x11,
+  alt: 0x12,
+  pause: 0x13,
+  capslock: 0x14,
+  escape: 0x1b,
+  esc: 0x1b,
+  space: 0x20,
+  pageup: 0x21,
+  pagedown: 0x22,
+  end: 0x23,
+  home: 0x24,
+  left: 0x25,
+  arrowleft: 0x25,
+  up: 0x26,
+  arrowup: 0x26,
+  right: 0x27,
+  arrowright: 0x27,
+  down: 0x28,
+  arrowdown: 0x28,
+  insert: 0x2d,
+  delete: 0x2e,
+  win: 0x5b,
+  num0: 0x60,
+  num1: 0x61,
+  num2: 0x62,
+  num3: 0x63,
+  num4: 0x64,
+  num5: 0x65,
+  num6: 0x66,
+  num7: 0x67,
+  num8: 0x68,
+  num9: 0x69,
+  f1: 0x70,
+  f2: 0x71,
+  f3: 0x72,
+  f4: 0x73,
+  f5: 0x74,
+  f6: 0x75,
+  f7: 0x76,
+  f8: 0x77,
+  f9: 0x78,
+  f10: 0x79,
+  f11: 0x7a,
+  f12: 0x7b,
+};
+
+/** 单个键名 → 虚拟键码；未知返回 null。 */
+export function virtualKeyOf(name: string): number | null {
+  const key = name.trim().toLowerCase();
+  const direct = VIRTUAL_KEYS[key];
+  if (direct !== undefined) return direct;
+  if (key.length === 1) {
+    const code = key.charCodeAt(0);
+    if (code >= 0x30 && code <= 0x39) return code;
+    if (code >= 0x61 && code <= 0x7a) return code - 0x20;
+  }
+  return null;
+}
+
+/** `"Ctrl+Shift+S"` → 修饰键序列 + 主键。 */
+function parseChord(chord: string): { modifiers: number[]; key: number } | null {
+  const parts = chord
+    .split('+')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length === 0) return null;
+  const modifiers: number[] = [];
+  for (const part of parts.slice(0, -1)) {
+    const code = virtualKeyOf(part);
+    if (code === null || (code !== 0x10 && code !== 0x11 && code !== 0x12 && code !== 0x5b)) {
+      return null;
+    }
+    modifiers.push(code);
+  }
+  const key = virtualKeyOf(parts[parts.length - 1] ?? '');
+  if (key === null) return null;
+  return { modifiers, key };
+}
+
+/* ------------------------------------------------------------------ device */
+
+export type WindowsDeviceOptions = {
+  binding?: Win32BindingLayer;
+  query?: WindowQueryBackend;
+  clock?: () => number;
+  /** 无显式 `mode` 时的首选截图方式；默认 `frame_pool`（§6.3 后台首选）。 */
+  defaultCaptureMode?: CaptureMode;
+  /** 探测阶段黑帧时是否允许回退到另一种截图方式；默认 true（§6.3）。 */
+  blackFrameFallback?: boolean;
+  /** 排除自身进程；默认 `process.pid`。 */
+  selfPid?: number;
+  /** 探测断言求值器；由运行时注入（§6.1 `ProbeVerifier`）。 */
+  verifier?: ProbeVerifier;
+};
+
+/**
+ * 默认超时（毫秒）。TRD §6.1 的数值标注为"估算，待实测"；本机实测
+ * 控制器连接 ≈2.1s、1920×1013 截图 ≈2.0s，按实测上调，避免每次都撞默认超时。
+ */
+const DEFAULT_TIMEOUTS = {
+  listWindows: 3000,
+  bind: 8000,
+  screenshot: 8000,
+  input: 3000,
+  queryWindowState: 2000,
+  probe: 60_000,
+  probePerMode: 10_000,
+} as const;
+
+const PROBE_MODE_ORDER: readonly InputMode[] = [
+  'post_message',
+  'send_message_with_window_pos',
+  'anchored_touch',
+  'foreground',
+];
+
+const KEYBOARD_CAPABLE: readonly InputMode[] = [
+  'post_message',
+  'send_message_with_window_pos',
+  'foreground',
+];
+
+const ASPECT_TOLERANCE = 0.01;
+
+export class WindowsDevice implements DevicePort {
+  private readonly binding: Win32BindingLayer;
+  private readonly query: WindowQueryBackend;
+  private readonly clock: () => number;
+  private readonly defaultCapture: CaptureMode;
+  private readonly blackFrameFallback: boolean;
+  private readonly selfPid: number;
+  private readonly probeVerifier: ProbeVerifier | undefined;
+
+  private readonly controllers = new Map<string, BoundController>();
+  private readonly cancellation = new AbortController();
+
+  private capabilitiesCache: DeviceCapabilities | undefined;
+  private bound: WindowBinding | undefined;
+  private boundRawHandle: string | undefined;
+  private lastFrame: { width: number; height: number } | undefined;
+  private cancelled = false;
+  private cancelReasonValue: CancelReason | undefined;
+  private sendCount = 0;
+
+  constructor(options: WindowsDeviceOptions = {}) {
+    this.binding = options.binding ?? new MaaBindingLayer();
+    this.query = options.query ?? new Win32Query();
+    this.clock = options.clock ?? Date.now;
+    this.defaultCapture = options.defaultCaptureMode ?? 'frame_pool';
+    this.blackFrameFallback = options.blackFrameFallback ?? true;
+    this.selfPid = options.selfPid ?? process.pid;
+    this.probeVerifier = options.verifier;
+  }
+
+  /* ----------------------------------------------------------- test hooks */
+
+  /** 已调用底层发送接口的次数（`sent` + `unknown`）。 */
+  get dispatchedCount(): number {
+    return this.sendCount;
+  }
+
+  get isCancelled(): boolean {
+    return this.cancelled;
+  }
+
+  get lastCancelReason(): CancelReason | undefined {
+    return this.cancelReasonValue;
+  }
+
+  /** 释放全部控制器与只读查询宿主；不发送任何输入。 */
+  async dispose(): Promise<void> {
+    for (const controller of this.controllers.values()) {
+      try {
+        controller.destroy();
+      } catch {
+        // 绑定层可能已随窗口退出。
+      }
+    }
+    this.controllers.clear();
+    await this.query.close();
+  }
+
+  /* ---------------------------------------------------------------- port */
+
+  capabilities(): DeviceCapabilities {
+    if (this.capabilitiesCache !== undefined) return this.capabilitiesCache;
+    const env = this.binding.environment();
+    const windowsBuild = env.windowsBuild;
+    const anchoredTouch = supportsAnchoredTouch(windowsBuild);
+
+    const capabilities = deviceCapabilitiesSchema.parse({
+      platform: 'windows',
+      captureModes: ['frame_pool', 'print_window'],
+      inputModes: [...PROBE_MODE_ORDER],
+      anchoredTouchAvailability: anchoredTouch ? 'available' : 'unavailable',
+      ...(anchoredTouch ? {} : { anchoredTouchUnavailableReason: 'windows_too_old' }),
+      maaFrameworkVersion: env.maa,
+      piVersion: env.piVersion,
+      binding: env.binding,
+      windowsBuild,
+    });
+    this.capabilitiesCache = capabilities;
+    return capabilities;
+  }
+
+  async listWindows(filter: WindowFilter): Promise<WindowSummary[]> {
+    this.assertNotCancelled();
+    const includeMinimized = filter.includeMinimized ?? false;
+    const raw = await this.withTimeout(
+      this.binding.find(),
+      DEFAULT_TIMEOUTS.listWindows,
+      'listWindows',
+    );
+
+    const summaries: WindowSummary[] = [];
+    let queried = 0;
+    let queryFailures = 0;
+
+    for (const window of raw) {
+      const facts = await this.query.query(window.hwndHex);
+      queried += 1;
+      if (facts === null || !facts.exists) {
+        queryFailures += 1;
+        continue;
+      }
+      // §6.2 筛选：排除自身、不可见、工具窗口、UWP/商店应用、零客户区。
+      if (facts.pid === this.selfPid) continue;
+      if (!facts.visible) continue;
+      if (facts.toolWindow) continue;
+      if (facts.className === 'ApplicationFrameWindow') continue;
+      if (facts.clientArea.width <= 0 || facts.clientArea.height <= 0) continue;
+      if (facts.minimized && !includeMinimized) continue;
+      if (filter.className !== undefined && window.className !== filter.className) continue;
+      if (
+        filter.processName !== undefined &&
+        (facts.processName ?? '').toLowerCase() !== filter.processName.toLowerCase()
+      ) {
+        continue;
+      }
+
+      summaries.push(
+        windowSummarySchema.parse({
+          hwndHex: window.hwndHex,
+          pid: facts.pid,
+          title: facts.title || window.title,
+          className: window.className,
+          processName: facts.processName ?? window.className,
+          clientArea: { ...facts.clientArea },
+          dpi: facts.dpi,
+          minimized: facts.minimized,
+        }),
+      );
+    }
+
+    if (summaries.length === 0) {
+      throw new LingyiError(
+        ERROR.DEVICE_WINDOW_NOT_FOUND,
+        queryFailures === queried && queried > 0
+          ? 'read-only window query unavailable for every candidate window'
+          : 'no window matches the filter',
+      );
+    }
+
+    // §6.2 排序：档案匹配者优先，其次客户区面积降序。
+    summaries.sort(
+      (a, b) =>
+        Number(b.clientArea.width * b.clientArea.height) -
+        Number(a.clientArea.width * a.clientArea.height),
+    );
+    return summaries;
+  }
+
+  async bind(target: WindowTarget): Promise<WindowBinding> {
+    this.assertNotCancelled();
+    const raw = await this.withTimeout(this.binding.find(), DEFAULT_TIMEOUTS.bind, 'bind');
+    const candidate = raw.find((window) => window.hwndHex === target.hwndHex);
+    if (candidate === undefined) {
+      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, `no window with hwnd ${target.hwndHex}`);
+    }
+
+    const facts = await this.query.query(target.hwndHex);
+    if (facts === null) {
+      throw new LingyiError(
+        ERROR.DEVICE_CAPTURE_FAILED,
+        'read-only window query is unavailable; binding cannot be validated',
+      );
+    }
+    if (!facts.exists) {
+      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'target window disappeared');
+    }
+    if (facts.pid === this.selfPid) {
+      throw new LingyiError(ERROR.DEVICE_WINDOW_NOT_FOUND, 'refusing to bind to the host process');
+    }
+
+    const expected = target.expected;
+    if (
+      expected?.processName !== undefined &&
+      (facts.processName ?? '').toLowerCase() !== expected.processName.toLowerCase()
+    ) {
+      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'process name does not match');
+    }
+    if (expected?.className !== undefined && candidate.className !== expected.className) {
+      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'window class does not match');
+    }
+
+    // 句柄复用识别：同一 hwnd 上 pid 或进程启动时间变了，就是另一个窗口。
+    if (
+      this.bound !== undefined &&
+      this.bound.hwndHex === target.hwndHex &&
+      (this.bound.pid !== facts.pid ||
+        (this.bound.processStartedAt !== undefined &&
+          facts.processStartedAt !== null &&
+          this.bound.processStartedAt !== facts.processStartedAt))
+    ) {
+      throw new LingyiError(
+        ERROR.DEVICE_BINDING_MISMATCH,
+        'hwnd was reused by another process instance',
+      );
+    }
+
+    const windowMode: WindowMode = facts.hasCaption ? 'windowed' : 'borderless';
+    const binding = windowBindingSchema.parse({
+      bindingId: randomUUID(),
+      hwndHex: target.hwndHex,
+      pid: facts.pid,
+      ...(facts.processStartedAt !== null ? { processStartedAt: facts.processStartedAt } : {}),
+      title: facts.title || candidate.title,
+      className: candidate.className,
+      processName: facts.processName ?? candidate.className,
+      ...(facts.processName !== null
+        ? {
+            exeIdentity: {
+              pathStem: facts.processName,
+              ...(facts.exeVersion !== null ? { version: facts.exeVersion } : {}),
+            },
+          }
+        : {}),
+      clientArea: { ...facts.clientArea },
+      dpi: facts.dpi,
+      windowMode,
+      minimized: facts.minimized,
+      ...(facts.monitor !== null
+        ? {
+            monitor: {
+              bounds: { ...facts.monitor.bounds },
+              primary: facts.monitor.primary,
+            },
+          }
+        : {}),
+      boundAt: this.nowIso(),
+    });
+
+    this.dropControllers();
+    this.bound = binding;
+    this.boundRawHandle = candidate.rawHandle;
+    this.lastFrame = undefined;
+    return binding;
+  }
+
+  async screenshot(opts: ScreenshotOptions = {}): Promise<Frame> {
+    this.assertNotCancelled();
+    const signal = this.combinedSignal(opts.signal);
+    if (signal.aborted) throw cancelledError(this.cancelReasonValue);
+
+    const binding = this.requireBinding();
+    await this.assertBindingIntact();
+
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUTS.screenshot;
+    const modes: CaptureMode[] =
+      opts.mode !== undefined
+        ? [opts.mode]
+        : this.blackFrameFallback
+          ? uniqueCaptureOrder(this.defaultCapture)
+          : [this.defaultCapture];
+
+    let lastError: unknown;
+    for (const [index, mode] of modes.entries()) {
+      const started = this.clock();
+      try {
+        const frame = await this.captureOnce(binding, mode, opts, timeoutMs, signal, started);
+        if (index + 1 < modes.length && opts.mode === undefined) {
+          // 黑帧回退：只在探测阶段默认链上发生一次，且 Frame.mode 记录实际方式（§6.3）。
+          const decoded = decodePng(frame.data);
+          if (decoded !== null && isUniformFrame(decoded) !== true) return frame;
+          lastError = new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is uniform', {
+            detail: 'black_frame',
+          });
+          continue;
+        }
+        return frame;
+      } catch (error) {
+        lastError = error;
+        if (!(error instanceof LingyiError)) throw error;
+        if (
+          error.code === ERROR.DEVICE_CANCELLED ||
+          error.code === ERROR.DEVICE_WINDOW_LOST ||
+          error.code === ERROR.DEVICE_BINDING_MISMATCH ||
+          error.code === ERROR.DEVICE_GEOMETRY_UNSUPPORTED ||
+          error.code === ERROR.DEVICE_TIMEOUT
+        ) {
+          throw error;
+        }
+        if (index + 1 >= modes.length) throw error;
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'screenshot failed');
+  }
+
+  async click(point: { x: number; y: number }, opts: InputOptions): Promise<InputDispatchResult> {
+    return this.dispatchInput('click', opts, point, async (controller, target) => {
+      await controller.click(target.x, target.y);
+    });
+  }
+
+  async key(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
+    if (keys.length === 0) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
+    }
+    const chords = keys.map(parseChord);
+    if (chords.some((chord) => chord === null)) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `unknown key name in ${JSON.stringify(keys)}`,
+      );
+    }
+
+    return this.dispatchInput('key', opts, undefined, async (controller) => {
+      for (const chord of chords) {
+        if (chord === null) continue;
+        for (const modifier of chord.modifiers) await controller.keyDown(modifier);
+        try {
+          await controller.keyDown(chord.key);
+          await controller.keyUp(chord.key);
+        } finally {
+          for (const modifier of [...chord.modifiers].reverse()) await controller.keyUp(modifier);
+        }
+      }
+    });
+  }
+
+  async wait(ms: number, signal?: AbortSignal): Promise<void> {
+    this.assertNotCancelled();
+    if (!Number.isFinite(ms) || ms < 0) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'wait() needs a non-negative duration');
+    }
+    const combined = this.combinedSignal(signal);
+    await new Promise<void>((resolve, reject) => {
+      if (combined.aborted) {
+        reject(cancelledError(this.cancelReasonValue));
+        return;
+      }
+      const timer = setTimeout(() => {
+        combined.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(cancelledError(this.cancelReasonValue));
+      };
+      combined.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async queryWindowState(): Promise<WindowState> {
+    this.assertNotCancelled();
+    const binding = this.requireBinding();
+    const facts = await this.withTimeout(
+      this.query.query(binding.hwndHex),
+      DEFAULT_TIMEOUTS.queryWindowState,
+      'queryWindowState',
+    );
+    if (facts === null) {
+      throw new LingyiError(
+        ERROR.DEVICE_TIMEOUT,
+        'read-only window query did not answer; state is unavailable',
+      );
+    }
+    const state = buildWindowState(facts, this.nowIso());
+    if (state === null) {
+      throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
+    }
+    return windowStateSchema.parse(state);
+  }
+
+  async probeInput(plan: ProbePlan, signal?: AbortSignal): Promise<InputProbeResult> {
+    this.assertNotCancelled();
+    if (this.bound === undefined) {
+      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'probe needs a bound window');
+    }
+    const cacheKeyHash = hashProbeCacheKey(plan.cacheKey);
+
+    // §6.4/§6.9A：无安全目标时不发送任何探测点击。
+    if (plan.target === undefined) {
+      return inputProbeResultSchema.parse({
+        status: 'unverified',
+        inputMode: 'unverified',
+        keyMode: 'unverified',
+        captureMode: this.defaultCapture,
+        cacheHit: false,
+        cacheKeyHash,
+        anchoredTouch: this.anchoredTouchOutcome(),
+        attempts: [],
+        decidedAt: this.nowIso(),
+      });
+    }
+
+    const deadline = this.clock() + DEFAULT_TIMEOUTS.probe;
+    try {
+      return await this.runProbe(plan, plan.target, cacheKeyHash, signal, deadline);
+    } catch (error) {
+      if (error instanceof LingyiError) {
+        if (error.code === ERROR.DEVICE_CANCELLED || error.code === ERROR.DEVICE_PROBE_FAILED) {
+          throw error;
+        }
+        if (error.code === ERROR.DEVICE_WINDOW_LOST) {
+          throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'window lost during probe', {
+            cause: error,
+          });
+        }
+      }
+      throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe failed', { cause: error });
+    }
+  }
+
+  cancel(reason: CancelReason): void {
+    this.cancelled = true;
+    this.cancelReasonValue = reason;
+    this.cancellation.abort();
+    this.dropControllers();
+  }
+
+  /* ---------------------------------------------------------------- internals */
+
+  private async captureOnce(
+    binding: WindowBinding,
+    mode: CaptureMode,
+    opts: ScreenshotOptions,
+    timeoutMs: number,
+    signal: AbortSignal,
+    started: number,
+  ): Promise<Frame> {
+    const controller = this.controllerFor(mode, 'post_message');
+    await this.withTimeout(controller.connect(), timeoutMs, 'screenshot.connect', signal);
+
+    let data: Uint8Array;
+    try {
+      data = await this.withTimeout(controller.screencap(), timeoutMs, 'screenshot', signal);
+    } catch (error) {
+      if (error instanceof LingyiError) throw error;
+      throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'binding screencap failed', {
+        cause: error,
+        detail: binding.minimized ? 'minimized' : 'decode_failed',
+      });
+    }
+    const captureMs = Math.max(0, this.clock() - started);
+
+    const decoded = decodePng(data);
+    if (decoded === null) {
+      throw new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is not a decodable PNG', {
+        detail: 'decode_failed',
+      });
+    }
+
+    // DPI 虚拟化检查：只读查询的物理客户区与绑定层报告的尺寸必须一致（§6.2）。
+    const resolution = controller.resolution();
+    if (
+      resolution !== null &&
+      (Math.abs(resolution.width - binding.clientArea.width) > 1 ||
+        Math.abs(resolution.height - binding.clientArea.height) > 1)
+    ) {
+      throw new LingyiError(
+        ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
+        `binding reports ${resolution.width}x${resolution.height} but the window is ` +
+          `${binding.clientArea.width}x${binding.clientArea.height}`,
+        { detail: 'dpi_virtualized' },
+      );
+    }
+
+    // 等比假设：截图空间与客户区 aspect 相对差 ≤1%（§6.5）。
+    const clientAspect = binding.clientArea.width / binding.clientArea.height;
+    const frameAspect = decoded.width / decoded.height;
+    if (Math.abs(frameAspect - clientAspect) / clientAspect > ASPECT_TOLERANCE) {
+      throw new LingyiError(
+        ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
+        `frame ${decoded.width}x${decoded.height} is not the same aspect as the client area`,
+        { detail: 'aspect_mismatch' },
+      );
+    }
+
+    let bytes: Uint8Array = data;
+    let width = decoded.width;
+    let height = decoded.height;
+    if (opts.region !== undefined) {
+      const region = opts.region;
+      if (region.x + region.width > 1 || region.y + region.height > 1) {
+        throw new LingyiError(
+          ERROR.CONTRACT_VALIDATION_FAILED,
+          'screenshot region exceeds the screenshot space',
+        );
+      }
+      const x0 = Math.floor(region.x * decoded.width);
+      const y0 = Math.floor(region.y * decoded.height);
+      const x1 = Math.min(decoded.width, Math.ceil((region.x + region.width) * decoded.width));
+      const y1 = Math.min(decoded.height, Math.ceil((region.y + region.height) * decoded.height));
+      if (x1 - x0 <= 0 || y1 - y0 <= 0) {
+        throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, 'screenshot region is empty');
+      }
+      bytes = cropRgb(decoded, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+      width = x1 - x0;
+      height = y1 - y0;
+    }
+
+    // 坐标基准永远是完整截图空间，ROI 只裁剪返回帧（§6.9A）。
+    this.lastFrame = { width: decoded.width, height: decoded.height };
+
+    const frame = frameSchema.parse({
+      data: bytes,
+      mime: 'image/png',
+      width,
+      height,
+      space: 'screenshot',
+      mode,
+      capturedAt: this.nowIso(),
+      captureMs,
+      contentHash: createHash('sha256').update(bytes).digest('hex'),
+    });
+    return frame;
+  }
+
+  private async dispatchInput(
+    kind: 'click' | 'key',
+    opts: InputOptions,
+    point: { x: number; y: number } | undefined,
+    send: (controller: BoundController, target: { x: number; y: number }) => Promise<void>,
+  ): Promise<InputDispatchResult> {
+    const started = this.clock();
+    // 1) 取消 / 绑定 / 窗口 / 方式 / 最小化 / 授权——全部在发送之前。
+    this.assertNotCancelled();
+    const binding = this.requireBinding();
+    const signal = this.combinedSignal(opts.signal);
+    if (signal.aborted) {
+      return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined);
+    }
+    await this.assertBindingIntact();
+    this.assertInputAllowed(binding, opts);
+    const frame = this.assertFrameGeometry();
+
+    // 2) 坐标换算只做一次：0–1 × 完整截图空间（§6.5）。
+    let target = { x: 0, y: 0 };
+    if (point !== undefined) {
+      if (
+        !Number.isFinite(point.x) ||
+        !Number.isFinite(point.y) ||
+        point.x < 0 ||
+        point.x > 1 ||
+        point.y < 0 ||
+        point.y > 1
+      ) {
+        throw new LingyiError(
+          ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS,
+          `relative point (${point.x}, ${point.y}) is outside 0-1`,
+        );
+      }
+      target = { x: Math.round(point.x * frame.width), y: Math.round(point.y * frame.height) };
+    }
+
+    // 3) 发送边界：这里之后不再检查取消，取消只影响下一次调用（NFR-03）。
+    if (this.cancelled) {
+      return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined);
+    }
+
+    const controller = this.controllerFor(this.defaultCapture, opts.mode);
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUTS.input;
+
+    this.sendCount += 1;
+    let outcome: InputOutcome = 'unknown';
+    let errorCode: ErrorCode | undefined;
+
+    try {
+      await this.withTimeout(controller.connect(), timeoutMs, `${kind}.connect`, signal);
+      await this.withTimeout(send(controller, target), timeoutMs, kind, signal);
+      outcome = 'sent';
+    } catch (error) {
+      if (error instanceof LingyiError) {
+        errorCode = error.code;
+        if (error.code === ERROR.DEVICE_TIMEOUT || error.code === ERROR.DEVICE_CANCELLED) {
+          // 已越过发送边界：可能已发出，按待确认副作用处理（§6.9A）。
+          outcome = 'unknown';
+        } else {
+          throw error;
+        }
+      } else {
+        // 绑定层抛出非契约错误：发送结果不可确认。
+        outcome = 'unknown';
+        errorCode = ERROR.DEVICE_INPUT_UNAVAILABLE;
+      }
+    }
+
+    return this.dispatchResult(
+      opts.mode,
+      true,
+      outcome,
+      started,
+      point !== undefined ? target : undefined,
+      errorCode,
+    );
+  }
+
+  private async runProbe(
+    plan: ProbePlan,
+    target: NonNullable<ProbePlan['target']>,
+    cacheKeyHash: string,
+    signal: AbortSignal | undefined,
+    deadline: number,
+  ): Promise<InputProbeResult> {
+    const beforeFrame = await this.screenshot(signal !== undefined ? { signal } : {});
+    const beforeWindow = await this.queryWindowState();
+    const attempts: ProbeAttempt[] = [];
+    let lastAfter: { frame: Frame; window: WindowState } | undefined;
+
+    for (const mode of this.probeModes(plan)) {
+      this.assertNotCancelled();
+      if (signal?.aborted) throw cancelledError(this.cancelReasonValue);
+      if (this.clock() > deadline) {
+        throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe exceeded its total budget');
+      }
+
+      const opts: InputOptions =
+        mode === 'foreground'
+          ? {
+              mode,
+              foregroundConsent: { grantedAt: this.nowIso(), scope: 'probe' },
+              timeoutMs: DEFAULT_TIMEOUTS.probePerMode,
+              ...(signal !== undefined ? { signal } : {}),
+            }
+          : {
+              mode,
+              timeoutMs: DEFAULT_TIMEOUTS.probePerMode,
+              ...(signal !== undefined ? { signal } : {}),
+            };
+
+      let outcome: InputOutcome = 'not_sent';
+      let errorCode: ErrorCode | undefined;
+      try {
+        const result = await this.click(target.point, opts);
+        outcome = result.outcome;
+        errorCode = result.errorCode;
+      } catch (error) {
+        if (!(error instanceof LingyiError)) throw error;
+        errorCode = error.code;
+        if (error.code === ERROR.DEVICE_CANCELLED) throw error;
+      }
+
+      let stateChanged = false;
+      if (outcome === 'sent') {
+        const afterFrame = await this.screenshot(signal !== undefined ? { signal } : {});
+        const afterWindow = await this.queryWindowState();
+        lastAfter = { frame: afterFrame, window: afterWindow };
+        if (plan.target !== undefined && this.probeVerifier !== undefined) {
+          const verdict = await this.probeVerifier.verifyStateChanged({
+            assertions: target.expectChange,
+            before: beforeFrame,
+            after: afterFrame,
+          });
+          stateChanged = verdict.passed;
+        }
+      }
+
+      const after = lastAfter;
+      attempts.push({
+        mode,
+        accepted: stateChanged,
+        stateChanged,
+        foregroundChanged:
+          after !== undefined && after.window.foregroundHwndHex !== beforeWindow.foregroundHwndHex,
+        cursorMoved:
+          after !== undefined &&
+          (after.window.cursor.x !== beforeWindow.cursor.x ||
+            after.window.cursor.y !== beforeWindow.cursor.y),
+        unexpectedWindowChanges:
+          after !== undefined ? unexpectedWindowChanges(beforeWindow, after.window) : [],
+        ...(errorCode !== undefined ? { errorCode } : {}),
+      });
+
+      if (stateChanged && after !== undefined) {
+        return inputProbeResultSchema.parse({
+          status: 'verified',
+          inputMode: mode,
+          keyMode: KEYBOARD_CAPABLE.includes(mode) ? mode : 'unverified',
+          captureMode: after.frame.mode,
+          cacheHit: false,
+          cacheKeyHash,
+          anchoredTouch: mode === 'anchored_touch' ? 'verified' : this.anchoredTouchOutcome(),
+          attempts,
+          before: { frame: toFrameRef(beforeFrame), window: beforeWindow },
+          after: { frame: toFrameRef(after.frame), window: after.window },
+          decidedAt: this.nowIso(),
+        });
+      }
+    }
+
+    return inputProbeResultSchema.parse({
+      status: 'no_accepted_mode',
+      inputMode: 'unverified',
+      keyMode: 'unverified',
+      captureMode: lastAfter?.frame.mode ?? this.defaultCapture,
+      cacheHit: false,
+      cacheKeyHash,
+      anchoredTouch: this.anchoredTouchOutcome(),
+      attempts,
+      before: { frame: toFrameRef(beforeFrame), window: beforeWindow },
+      ...(lastAfter !== undefined
+        ? { after: { frame: toFrameRef(lastAfter.frame), window: lastAfter.window } }
+        : {}),
+      decidedAt: this.nowIso(),
+    });
+  }
+
+  private probeModes(plan: ProbePlan): InputMode[] {
+    const capabilities = this.capabilities();
+    return (plan.modes ?? PROBE_MODE_ORDER).filter((mode) => {
+      if (!capabilities.inputModes.includes(mode)) return false;
+      if (mode === 'anchored_touch' && capabilities.anchoredTouchAvailability !== 'available') {
+        return false;
+      }
+      if (mode === 'foreground' && !plan.allowForeground) return false;
+      return true;
+    });
+  }
+
+  private anchoredTouchOutcome(): 'verified' | 'unavailable' | 'disabled' {
+    return this.capabilities().anchoredTouchAvailability === 'unavailable'
+      ? 'unavailable'
+      : 'disabled';
+  }
+
+  private controllerFor(capture: CaptureMode, input: InputMode): BoundController {
+    const handle = this.boundRawHandle;
+    if (handle === undefined) {
+      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'no bound window');
+    }
+    const key = `${capture}|${input}`;
+    const existing = this.controllers.get(key);
+    if (existing !== undefined) return existing;
+    const created = this.binding.create(handle, capture, input);
+    this.controllers.set(key, created);
+    return created;
+  }
+
+  private dropControllers(): void {
+    for (const controller of this.controllers.values()) {
+      try {
+        controller.destroy();
+      } catch {
+        // 窗口可能已退出。
+      }
+    }
+    this.controllers.clear();
+  }
+
+  private requireBinding(): WindowBinding {
+    if (this.bound === undefined) {
+      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'no window is bound');
+    }
+    return this.bound;
+  }
+
+  /** 每次操作前重做绑定校验：存在、pid、类名、进程启动时间（§6.2）。 */
+  private async assertBindingIntact(): Promise<void> {
+    const binding = this.requireBinding();
+    const facts: WindowFacts | null = await this.query.query(binding.hwndHex);
+    if (facts === null) return; // 只读查询不可用时不阻断，几何与发送仍由绑定层校验。
+    if (!facts.exists) {
+      throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
+    }
+    if (facts.pid !== binding.pid) {
+      throw new LingyiError(
+        ERROR.DEVICE_BINDING_MISMATCH,
+        `hwnd is owned by pid ${facts.pid}, expected ${binding.pid}`,
+      );
+    }
+    if (facts.className !== binding.className) {
+      throw new LingyiError(ERROR.DEVICE_BINDING_MISMATCH, 'window class changed since bind');
+    }
+    if (
+      binding.processStartedAt !== undefined &&
+      facts.processStartedAt !== null &&
+      facts.processStartedAt !== binding.processStartedAt
+    ) {
+      throw new LingyiError(
+        ERROR.DEVICE_BINDING_MISMATCH,
+        'process instance changed since bind (hwnd reuse)',
+      );
+    }
+    if (
+      facts.clientArea.width !== binding.clientArea.width ||
+      facts.clientArea.height !== binding.clientArea.height
+    ) {
+      this.bound = {
+        ...binding,
+        clientArea: { ...facts.clientArea },
+        dpi: facts.dpi,
+        minimized: facts.minimized,
+      };
+    }
+  }
+
+  private assertInputAllowed(binding: WindowBinding, opts: InputOptions): void {
+    const capabilities = this.capabilities();
+    if (!capabilities.inputModes.includes(opts.mode)) {
+      throw new LingyiError(
+        ERROR.DEVICE_INPUT_UNAVAILABLE,
+        `input mode ${opts.mode} is not exposed by the binding layer`,
+      );
+    }
+    if (binding.minimized) {
+      throw new LingyiError(
+        ERROR.DEVICE_INPUT_UNAVAILABLE,
+        'window is minimized; input is refused until it is restored',
+      );
+    }
+    if (opts.mode === 'anchored_touch' && capabilities.anchoredTouchAvailability !== 'available') {
+      throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'anchored_touch is unavailable');
+    }
+    if (opts.mode === 'foreground' && opts.foregroundConsent === undefined) {
+      throw new LingyiError(
+        ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
+        'foreground input needs explicit consent for this run',
+      );
+    }
+  }
+
+  /** 输入必须有当轮帧，且帧尺寸自上次截图后未变化（§6.5 几何时效）。 */
+  private assertFrameGeometry(): { width: number; height: number } {
+    const frame = this.lastFrame;
+    if (frame === undefined) {
+      throw new LingyiError(
+        ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
+        'no screenshot yet; observe before acting',
+        { detail: 'frame_size_changed' },
+      );
+    }
+    const binding = this.requireBinding();
+    const aspect = frame.width / frame.height;
+    const clientAspect = binding.clientArea.width / binding.clientArea.height;
+    if (Math.abs(aspect - clientAspect) / clientAspect > ASPECT_TOLERANCE) {
+      throw new LingyiError(
+        ERROR.DEVICE_GEOMETRY_UNSUPPORTED,
+        'frame size no longer matches the client area; observe again',
+        { detail: 'frame_size_changed' },
+      );
+    }
+    return frame;
+  }
+
+  /** `point` 是实际发送的截图空间像素坐标（§6.1 `InputDispatchResult.point`）。 */
+  private dispatchResult(
+    mode: InputMode,
+    dispatched: boolean,
+    outcome: InputOutcome,
+    started: number,
+    point: { x: number; y: number } | undefined,
+    errorCode?: ErrorCode,
+  ): InputDispatchResult {
+    return inputDispatchResultSchema.parse({
+      mode,
+      dispatched,
+      outcome,
+      ...(point !== undefined ? { point: { x: point.x, y: point.y } } : {}),
+      at: this.nowIso(),
+      dispatchMs: Math.max(0, this.clock() - started),
+      ...(errorCode !== undefined ? { errorCode } : {}),
+    });
+  }
+
+  private async withTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    label: string,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (signal?.aborted) throw cancelledError(this.cancelReasonValue);
+    const { promise: gate, resolve, reject } = Promise.withResolvers<T>();
+    const timer = setTimeout(() => {
+      reject(new LingyiError(ERROR.DEVICE_TIMEOUT, `${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    const onAbort = (): void => {
+      reject(cancelledError(this.cancelReasonValue));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    });
+    return gate;
+  }
+
+  private combinedSignal(signal: AbortSignal | undefined): AbortSignal {
+    return signal === undefined
+      ? this.cancellation.signal
+      : AbortSignal.any([signal, this.cancellation.signal]);
+  }
+
+  private assertNotCancelled(): void {
+    if (this.cancelled) throw cancelledError(this.cancelReasonValue);
+  }
+
+  private nowIso(): string {
+    return new Date(this.clock()).toISOString();
+  }
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+function cancelledError(reason: CancelReason | undefined): LingyiError {
+  return new LingyiError(ERROR.DEVICE_CANCELLED, `device cancelled (${reason ?? 'unknown'})`);
+}
+
+function uniqueCaptureOrder(first: CaptureMode): CaptureMode[] {
+  return first === 'frame_pool' ? ['frame_pool', 'print_window'] : ['print_window', 'frame_pool'];
+}
+
+/** `anchored_touch` 需要 Windows 10 1809（build 17763）及以上（PRD §8.3）。 */
+function supportsAnchoredTouch(windowsBuild: string): boolean {
+  const [major = 0, minor = 0, build = 0] = windowsBuild.split('.').map(Number);
+  if (major > 10) return true;
+  if (major < 10) return false;
+  if (minor > 0) return true;
+  return build >= 17763;
+}
+
+function unexpectedWindowChanges(before: WindowState, after: WindowState): string[] {
+  const changes: string[] = [];
+  if (before.topmost !== after.topmost) changes.push('topmost');
+  if (before.zOrderKey !== after.zOrderKey) changes.push('z_order');
+  if (before.layered !== after.layered) changes.push('layered');
+  if (before.opacity !== after.opacity) changes.push('opacity');
+  if (
+    before.clientArea.width !== after.clientArea.width ||
+    before.clientArea.height !== after.clientArea.height
+  ) {
+    changes.push('client_area');
+  }
+  if (before.minimized !== after.minimized) changes.push('minimized');
+  return changes;
+}
+
+function toFrameRef(frame: Frame): {
+  sha256: string;
+  relPath: string;
+  width: number;
+  height: number;
+  space: 'screenshot';
+  kind: 'full';
+  capturedAt: string;
+} {
+  return {
+    sha256: frame.contentHash,
+    relPath: `device/frames/${frame.contentHash}.png`,
+    width: frame.width,
+    height: frame.height,
+    space: 'screenshot',
+    kind: 'full',
+    capturedAt: frame.capturedAt,
+  };
+}

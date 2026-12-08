@@ -1,0 +1,102 @@
+import type { Usage } from '../../contracts/model.js';
+import type { BudgetPolicy, BudgetSnapshot } from '../../contracts/run.js';
+import type { Clock } from './ports.js';
+
+/**
+ * Budget accounting (TRD §4.7). One meter per run: steps count decision rounds
+ * (TRD §4.12-3 default), tokens and cost accumulate over every model call —
+ * including parse retries and failed calls.
+ *
+ * `costUsed` stays `null` while pricing is unknown; a cost cap is inert then and
+ * is never faked as 0.
+ */
+
+export type BudgetExhaustedBy = 'steps' | 'duration' | 'tokens' | 'cost';
+
+export class BudgetMeter {
+  readonly policy: BudgetPolicy;
+  readonly startedAt: number;
+
+  private readonly clock: Clock;
+  private steps = 0;
+  private tokens = 0;
+  private cost = 0;
+  private hasCost = false;
+
+  constructor(policy: BudgetPolicy, clock: Clock, startedAt: number = clock.now()) {
+    this.policy = policy;
+    this.clock = clock;
+    this.startedAt = startedAt;
+  }
+
+  /** Count one decision round. */
+  recordStep(count = 1): void {
+    this.steps += count;
+  }
+
+  /**
+   * Add one model call. `usage.costUsd` is `null` when the endpoint reports no
+   * price; those calls leave the cost dimension unknown instead of adding 0.
+   */
+  recordUsage(usage: Usage): void {
+    this.tokens += (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+    if (usage.costUsd !== null) {
+      this.cost += usage.costUsd;
+      this.hasCost = true;
+    }
+  }
+
+  durationMs(): number {
+    return Math.max(0, this.clock.now() - this.startedAt);
+  }
+
+  get stepsUsed(): number {
+    return this.steps;
+  }
+
+  get tokensUsed(): number {
+    return this.tokens;
+  }
+
+  snapshot(): BudgetSnapshot {
+    const exhaustedBy = this.exhausted();
+    return {
+      stepsUsed: this.steps,
+      durationMs: this.durationMs(),
+      tokensUsed: this.tokens,
+      costUsed: this.hasCost ? this.cost : null,
+      ...(exhaustedBy === undefined ? {} : { exhaustedBy }),
+    };
+  }
+
+  /** The first exhausted dimension in fixed order, or `undefined`. */
+  exhausted(): BudgetExhaustedBy | undefined {
+    if (this.steps >= this.policy.maxSteps) return 'steps';
+    if (this.durationMs() >= this.policy.maxDurationMs) return 'duration';
+    if (this.tokens >= this.policy.maxTokens) return 'tokens';
+    const cap = this.policy.maxCost;
+    if (cap !== undefined && this.hasCost && this.cost >= cap.amount) return 'cost';
+    return undefined;
+  }
+
+  /**
+   * Remaining capacities in the `BudgetSnapshot` shape (TRD §4.9 constraints
+   * layer): the same four dimensions, expressed as what is left rather than used.
+   */
+  remaining(): BudgetSnapshot {
+    const exhaustedBy = this.exhausted();
+    const cap = this.policy.maxCost;
+    return {
+      stepsUsed: Math.max(0, this.policy.maxSteps - this.steps),
+      durationMs: Math.max(0, this.policy.maxDurationMs - this.durationMs()),
+      tokensUsed: Math.max(0, this.policy.maxTokens - this.tokens),
+      costUsed: cap !== undefined && this.hasCost ? Math.max(0, cap.amount - this.cost) : null,
+      ...(exhaustedBy === undefined ? {} : { exhaustedBy }),
+    };
+  }
+
+  /** Guard check 4: can one more round be decided and dispatched? */
+  hasRoomForStep(): boolean {
+    return this.exhausted() === undefined;
+  }
+}

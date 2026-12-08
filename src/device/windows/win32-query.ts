@@ -1,0 +1,700 @@
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import type { IntegrityLevel, WindowState } from '../../contracts/device.js';
+import { integrityLevelSchema } from '../../contracts/device.js';
+
+/**
+ * 只读窗口状态查询（TRD §6.6 "已知缺口：窗口状态查询"、§6.11 待决 3）。
+ *
+ * 绑定层不暴露 Z-order、置顶、图层样式、不透明度、前台窗口与光标位置，本节用
+ * **只读 Win32 API** 补齐：`IsWindow`、`GetClientRect`、`GetWindowLongW`、
+ * `GetLayeredWindowAttributes`、`GetForegroundWindow`、`GetCursorPos`、
+ * `GetWindowThreadProcessId`、`GetWindow`、`MonitorFromWindow`、
+ * `GetMonitorInfoW`、`OpenProcess`/`QueryFullProcessImageNameW`、
+ * `GetProcessTimes`、`OpenProcessToken`/`GetTokenInformation`。
+ *
+ * 硬边界（PRD §14 只读例外）：
+ * - 不注入、不发送消息、不截图、不改变窗口状态；只调用只读 API。
+ * - 取不到值一律返回 `null`，由调用方决定降级或报错，本模块不抛业务错误。
+ * - 实现形态是常驻 PowerShell 宿主 + 内联 C# P/Invoke，一次 `Add-Type`，
+ *   之后每请求 0.6–1 ms（实测），满足 §6.1 `queryWindowState` 的 500 ms 预算。
+ *
+ * 该文件不依赖 `@maaxyz/maa-node`，也不被 `DevicePort` 暴露的契约引用；
+ * `windows-device.ts` 只通过 `WindowQueryBackend` 使用它，测试注入假实现。
+ */
+
+/* ------------------------------------------------------------------- facts */
+
+export type WindowFacts = {
+  exists: boolean;
+  pid: number;
+  title: string;
+  className: string;
+  clientArea: { width: number; height: number };
+  dpi: number;
+  minimized: boolean;
+  visible: boolean;
+  toolWindow: boolean;
+  topmost: boolean;
+  layered: boolean;
+  /** 0–1；非分层窗口为 null。 */
+  opacity: number | null;
+  hasCaption: boolean;
+  foregroundHwndHex: string;
+  /** 目标在 Z 序中的前一个窗口（更靠前的相邻窗口）；顶层为 null。 */
+  prevHwndHex: string | null;
+  nextHwndHex: string | null;
+  cursor: { x: number; y: number };
+  processName: string | null;
+  processStartedAt: string | null;
+  exePath: string | null;
+  exeVersion: string | null;
+  integrity: IntegrityLevel | null;
+  monitor: {
+    bounds: { x: number; y: number; width: number; height: number };
+    primary: boolean;
+  } | null;
+};
+
+export interface WindowQueryBackend {
+  /** 查询失败或不可用返回 `null`；窗口不存在返回 `{ exists: false }` 形状。 */
+  query(hwndHex: string): Promise<WindowFacts | null>;
+  close(): Promise<void>;
+}
+
+/* --------------------------------------------------------------- pure parts */
+
+const NULL_FACTS: WindowFacts = {
+  exists: false,
+  pid: 0,
+  title: '',
+  className: '',
+  clientArea: { width: 0, height: 0 },
+  dpi: 0,
+  minimized: false,
+  visible: false,
+  toolWindow: false,
+  topmost: false,
+  layered: false,
+  opacity: null,
+  hasCaption: false,
+  foregroundHwndHex: '0x00000000',
+  prevHwndHex: null,
+  nextHwndHex: null,
+  cursor: { x: 0, y: 0 },
+  processName: null,
+  processStartedAt: null,
+  exePath: null,
+  exeVersion: null,
+  integrity: null,
+  monitor: null,
+};
+
+/**
+ * Z 序的稳定可比表示（§6.1 `zOrderKey`）：置顶位 + 相邻窗口句柄。
+ * 只比较"相对相邻窗口的位置"，不用绝对序号，避免全桌面变化造成假阳性。
+ */
+export function zOrderKeyOf(facts: WindowFacts): string {
+  const band = facts.topmost ? 'top' : 'normal';
+  const prev = facts.prevHwndHex ?? 'none';
+  const next = facts.nextHwndHex ?? 'none';
+  return `${band}:prev=${prev}:next=${next}`;
+}
+
+/**
+ * 把只读事实映射为契约 `WindowState`（§6.1）。窗口不存在时返回 `null`，
+ * 调用方据此报 `DEVICE_WINDOW_LOST`。
+ */
+export function buildWindowState(facts: WindowFacts, sampledAt: string): WindowState | null {
+  if (!facts.exists) return null;
+  return {
+    windowExists: true,
+    minimized: facts.minimized,
+    foregroundHwndHex: facts.foregroundHwndHex,
+    topmost: facts.topmost,
+    zOrderKey: zOrderKeyOf(facts),
+    layered: facts.layered,
+    opacity: facts.layered ? (facts.opacity ?? 1) : null,
+    cursor: { x: facts.cursor.x, y: facts.cursor.y },
+    clientArea: { width: facts.clientArea.width, height: facts.clientArea.height },
+    dpi: facts.dpi,
+    sampledAt,
+  };
+}
+
+/** 不可用平台的占位实现：永远返回 `null`（TRD §6.11 待决 3 的降级路径）。 */
+export class NullWindowQuery implements WindowQueryBackend {
+  async query(): Promise<WindowFacts | null> {
+    return null;
+  }
+
+  async close(): Promise<void> {
+    // 无宿主进程。
+  }
+}
+
+/* ------------------------------------------------------------- powershell host */
+
+/**
+ * 常驻 PowerShell 宿主的内联 C#。全部为只读 Win32 调用。
+ * 输出一行 JSON（`{"ready":true}` 作为就绪信号），之后按行收发。
+ */
+const HOST_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$cs = @'
+using System;
+using System.IO;
+using System.Text;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+
+public static class LYQuery
+{
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO {
+        public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int index);
+    [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFO mi);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+    [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr v);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool QueryFullProcessImageNameW(IntPtr h, uint flags, StringBuilder sb, ref uint size);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
+    [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr token, int cls, IntPtr info, uint len, out uint ret);
+
+    const int GWL_STYLE = -16;
+    const int GWL_EXSTYLE = -20;
+    const int WS_CAPTION = 0x00C00000;
+    const int WS_EX_TOPMOST = 0x8;
+    const int WS_EX_LAYERED = 0x80000;
+    const int WS_EX_TOOLWINDOW = 0x80;
+    const uint GW_HWNDNEXT = 2;
+    const uint GW_HWNDPREV = 3;
+    const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    const uint TOKEN_QUERY = 0x8;
+    const int TokenIntegrityLevel = 25;
+
+    public static int Awareness()
+    {
+        try { return GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()); } catch { return -1; }
+    }
+
+    public static bool EnablePerMonitorV2()
+    {
+        try { return SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { return false; }
+    }
+
+    public static string Q(string s)
+    {
+        if (s == null) return "null";
+        var b = new StringBuilder("\"");
+        foreach (char ch in s)
+        {
+            if (ch == '\"' || ch == '\\') b.Append('\\').Append(ch);
+            else if (ch < 0x20) b.Append("\\u").Append(((int)ch).ToString("x4"));
+            else b.Append(ch);
+        }
+        b.Append('\"');
+        return b.ToString();
+    }
+
+    static string Hex(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return null;
+        return "0x" + h.ToInt64().ToString("X8");
+    }
+
+    public static string IntegrityLevel(IntPtr h)
+    {
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        if (pid == 0) return null;
+        return IntegrityLevelOfPid(pid);
+    }
+
+    public static string IntegrityLevelOfPid(uint pid)
+    {
+        IntPtr proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (proc == IntPtr.Zero) return null;
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(proc, TOKEN_QUERY, out token)) return null;
+            try
+            {
+                uint len;
+                GetTokenInformation(token, TokenIntegrityLevel, IntPtr.Zero, 0, out len);
+                if (len == 0) return null;
+                IntPtr buf = Marshal.AllocHGlobal((int)len);
+                try
+                {
+                    if (!GetTokenInformation(token, TokenIntegrityLevel, buf, len, out len)) return null;
+                    IntPtr sid = Marshal.ReadIntPtr(buf);
+                    byte count = Marshal.ReadByte(sid, 1);
+                    int subAuthority = Marshal.ReadInt32(sid, 8 + (count - 1) * 4);
+                    switch (subAuthority)
+                    {
+                        case 0x0000: return "untrusted";
+                        case 0x1000: return "low";
+                        case 0x2000: return "medium";
+                        case 0x3000: return "high";
+                        case 0x4000: return "system";
+                        default: return null;
+                    }
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(proc); }
+    }
+
+    public static string Describe(string hwndHex)
+    {
+        string hex = hwndHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? hwndHex.Substring(2) : hwndHex;
+        long raw;
+        if (!long.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out raw))
+            return "{\"exists\":false}";
+        IntPtr h = new IntPtr(raw);
+        if (!IsWindow(h)) return "{\"exists\":false}";
+
+        RECT cr; GetClientRect(h, out cr);
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        var title = new StringBuilder(512); GetWindowTextW(h, title, 512);
+        var cls = new StringBuilder(256); GetClassNameW(h, cls, 256);
+        int style = GetWindowLongW(h, GWL_STYLE);
+        int ex = GetWindowLongW(h, GWL_EXSTYLE);
+        POINT pt; GetCursorPos(out pt);
+        IntPtr fg = GetForegroundWindow();
+        IntPtr prev = GetWindow(h, GW_HWNDPREV);
+        IntPtr next = GetWindow(h, GW_HWNDNEXT);
+
+        string opacity = "null";
+        if ((ex & WS_EX_LAYERED) != 0)
+        {
+            uint key; byte alpha; uint flags;
+            if (GetLayeredWindowAttributes(h, out key, out alpha, out flags))
+            {
+                if ((flags & 0x2) != 0)
+                    opacity = (alpha / 255.0).ToString("0.####", CultureInfo.InvariantCulture);
+                else
+                    opacity = "1";
+            }
+            else opacity = "1";
+        }
+
+        string monitor = "null";
+        IntPtr mon = MonitorFromWindow(h, 2);
+        if (mon != IntPtr.Zero)
+        {
+            var mi = new MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            if (GetMonitorInfoW(mon, ref mi))
+            {
+                monitor = "{\"x\":" + mi.rcMonitor.Left + ",\"y\":" + mi.rcMonitor.Top
+                    + ",\"width\":" + (mi.rcMonitor.Right - mi.rcMonitor.Left)
+                    + ",\"height\":" + (mi.rcMonitor.Bottom - mi.rcMonitor.Top)
+                    + ",\"primary\":" + ((mi.dwFlags & 1) != 0 ? "true" : "false") + "}";
+            }
+        }
+
+        string procName = "null", started = "null", exePath = "null", exeVersion = "null";
+        IntPtr proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (proc != IntPtr.Zero)
+        {
+            try
+            {
+                uint size = 1024;
+                var path = new StringBuilder(1024);
+                if (QueryFullProcessImageNameW(proc, 0, path, ref size))
+                {
+                    string full = path.ToString();
+                    exePath = Q(full);
+                    procName = Q(Path.GetFileName(full));
+                    try
+                    {
+                        var vi = FileVersionInfo.GetVersionInfo(full);
+                        if (!string.IsNullOrEmpty(vi.FileVersion)) exeVersion = Q(vi.FileVersion);
+                    }
+                    catch { }
+                }
+                long created, exited, kernel, user;
+                if (GetProcessTimes(proc, out created, out exited, out kernel, out user))
+                    started = Q(DateTime.FromFileTimeUtc(created).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture));
+            }
+            finally { CloseHandle(proc); }
+        }
+
+        string integrity = IntegrityLevelOfPid(pid);
+        var sb = new StringBuilder();
+        sb.Append("{\"exists\":true")
+          .Append(",\"pid\":").Append(pid)
+          .Append(",\"title\":").Append(Q(title.ToString()))
+          .Append(",\"className\":").Append(Q(cls.ToString()))
+          .Append(",\"clientWidth\":").Append(cr.Right)
+          .Append(",\"clientHeight\":").Append(cr.Bottom)
+          .Append(",\"dpi\":").Append(GetDpiForWindow(h))
+          .Append(",\"minimized\":").Append(IsIconic(h) ? "true" : "false")
+          .Append(",\"visible\":").Append(IsWindowVisible(h) ? "true" : "false")
+          .Append(",\"toolWindow\":").Append((ex & WS_EX_TOOLWINDOW) != 0 ? "true" : "false")
+          .Append(",\"topmost\":").Append((ex & WS_EX_TOPMOST) != 0 ? "true" : "false")
+          .Append(",\"layered\":").Append((ex & WS_EX_LAYERED) != 0 ? "true" : "false")
+          .Append(",\"hasCaption\":").Append((style & WS_CAPTION) == WS_CAPTION ? "true" : "false")
+          .Append(",\"opacity\":").Append(opacity)
+          .Append(",\"foregroundHwndHex\":").Append(Q(Hex(fg)))
+          .Append(",\"prevHwndHex\":").Append(Q(Hex(prev)))
+          .Append(",\"nextHwndHex\":").Append(Q(Hex(next)))
+          .Append(",\"cursorX\":").Append(pt.X)
+          .Append(",\"cursorY\":").Append(pt.Y)
+          .Append(",\"processName\":").Append(procName)
+          .Append(",\"processStartedAt\":").Append(started)
+          .Append(",\"exePath\":").Append(exePath)
+          .Append(",\"exeVersion\":").Append(exeVersion)
+          .Append(",\"integrity\":").Append(Q(integrity))
+          .Append(",\"monitor\":").Append(monitor)
+          .Append("}");
+        return sb.ToString();
+    }
+}
+'@
+Add-Type -TypeDefinition $cs -Language CSharp
+[LYQuery]::EnablePerMonitorV2() | Out-Null
+$out = [Console]::Out
+$out.WriteLine('{"ready":true}')
+$out.Flush()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $line = $line.Trim()
+  if ($line.Length -eq 0) { continue }
+  try {
+    $req = $line | ConvertFrom-Json
+    if ($req.op -eq 'query') {
+      $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"result":' + [LYQuery]::Describe($req.hwnd) + '}')
+    } elseif ($req.op -eq 'ping') {
+      $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"result":"pong"}')
+    } else {
+      $out.WriteLine('{"id":' + [LYQuery]::Q($req.id) + ',"error":"unknown_op"}')
+    }
+  } catch {
+    $out.WriteLine('{"id":"","error":' + [LYQuery]::Q($_.Exception.Message) + '}')
+  }
+  $out.Flush()
+}
+`;
+
+const READY_TIMEOUT_MS = 20_000;
+
+type PendingRequest = {
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+};
+
+type HostRequest = Record<string, unknown>;
+
+/** 一行 `JSON.stringify` 结果转回 `WindowFacts`；形状不符返回 `null`。 */
+function toFacts(raw: Record<string, unknown>): WindowFacts | null {
+  if (raw.exists !== true) return NULL_FACTS;
+  const num = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const str = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+  const pid = num(raw.pid);
+  const dpi = num(raw.dpi);
+  const width = num(raw.clientWidth);
+  const height = num(raw.clientHeight);
+  const cursorX = num(raw.cursorX);
+  const cursorY = num(raw.cursorY);
+  if (pid === null || dpi === null || width === null || height === null) return null;
+  if (cursorX === null || cursorY === null) return null;
+
+  const opacityRaw = raw.opacity;
+  const opacity =
+    typeof opacityRaw === 'number' && Number.isFinite(opacityRaw)
+      ? Math.min(1, Math.max(0, opacityRaw))
+      : null;
+
+  const integrityRaw = raw.integrity;
+  const integrity =
+    typeof integrityRaw === 'string' && integrityLevelSchema.safeParse(integrityRaw).success
+      ? (integrityRaw as IntegrityLevel)
+      : null;
+
+  const monitorRaw = raw.monitor;
+  let monitor: WindowFacts['monitor'] = null;
+  if (monitorRaw !== null && typeof monitorRaw === 'object') {
+    const m = monitorRaw as Record<string, unknown>;
+    const x = num(m.x);
+    const y = num(m.y);
+    const mw = num(m.width);
+    const mh = num(m.height);
+    if (x !== null && y !== null && mw !== null && mh !== null && mw > 0 && mh > 0) {
+      monitor = { bounds: { x, y, width: mw, height: mh }, primary: m.primary === true };
+    }
+  }
+
+  return {
+    exists: true,
+    pid,
+    title: str(raw.title) ?? '',
+    className: str(raw.className) ?? '',
+    clientArea: { width, height },
+    dpi,
+    minimized: raw.minimized === true,
+    visible: raw.visible === true,
+    toolWindow: raw.toolWindow === true,
+    topmost: raw.topmost === true,
+    layered: raw.layered === true,
+    opacity,
+    hasCaption: raw.hasCaption === true,
+    foregroundHwndHex: str(raw.foregroundHwndHex) ?? '0x00000000',
+    prevHwndHex: str(raw.prevHwndHex),
+    nextHwndHex: str(raw.nextHwndHex),
+    cursor: { x: cursorX, y: cursorY },
+    processName: str(raw.processName),
+    processStartedAt: str(raw.processStartedAt),
+    exePath: str(raw.exePath),
+    exeVersion: str(raw.exeVersion),
+    integrity,
+    monitor,
+  };
+}
+
+/**
+ * 常驻 PowerShell 只读查询宿主。
+ *
+ * - 懒启动：首次 `query` 才 `spawn`，等待 `{"ready":true}`（含一次 `Add-Type` 编译）。
+ * - 请求串行：一个 in-flight 请求；超时即销毁宿主并返回 `null`（下次重新拉起）。
+ * - 输出按行解析，跳过非 JSON 行（PowerShell 可能向 stdout 写 CLIXML 进度块）。
+ */
+export class Win32Query implements WindowQueryBackend {
+  private host: ChildProcessWithoutNullStreams | undefined;
+  private starting: Promise<boolean> | undefined;
+  private decoder = new StringDecoder('utf8');
+  private buffer = '';
+  private readonly pending = new Map<string, PendingRequest>();
+  private readyResolve: ((ok: boolean) => void) | undefined;
+  private seq = 0;
+  private disposed = false;
+
+  constructor(
+    private readonly options: {
+      /** 每次查询的预算；默认 1500 ms（含首次冷启动时更长由 `READY_TIMEOUT_MS` 单独约束）。 */
+      timeoutMs?: number;
+      powershellPath?: string;
+      /** 宿主启动失败时是否允许重试；默认 true。 */
+      retryOnFailure?: boolean;
+    } = {},
+  ) {}
+
+  async query(hwndHex: string): Promise<WindowFacts | null> {
+    if (this.disposed) return null;
+    const ok = await this.ensureHost();
+    if (!ok) return null;
+
+    const id = `q${++this.seq}`;
+    const timeoutMs = this.options.timeoutMs ?? 1500;
+    let response: Record<string, unknown>;
+    try {
+      response = await this.request({ id, op: 'query', hwnd: hwndHex }, timeoutMs);
+    } catch {
+      return null;
+    }
+    if (response.error !== undefined) return null;
+    const result = response.result;
+    if (result === null || typeof result !== 'object') return null;
+    return toFacts(result as Record<string, unknown>);
+  }
+
+  async close(): Promise<void> {
+    this.disposed = true;
+    this.teardown(new Error('query host closed'));
+  }
+
+  /* ---------------------------------------------------------------- internals */
+
+  private ensureHost(): Promise<boolean> {
+    if (this.host !== undefined && this.host.exitCode === null) return Promise.resolve(true);
+    if (this.starting !== undefined) return this.starting;
+    this.starting = this.spawnHost().then(
+      (ok) => {
+        this.starting = undefined;
+        return ok;
+      },
+      () => {
+        this.starting = undefined;
+        return false;
+      },
+    );
+    return this.starting;
+  }
+
+  private spawnHost(): Promise<boolean> {
+    if (process.platform !== 'win32') return Promise.resolve(false);
+
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    let settled = false;
+    let readyTimer: NodeJS.Timeout | undefined;
+    const settle = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(readyTimer);
+      resolve(ok);
+    };
+
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(
+        this.options.powershellPath ?? 'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-EncodedCommand',
+          Buffer.from(HOST_SCRIPT, 'utf16le').toString('base64'),
+        ],
+        { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+    } catch {
+      settle(false);
+      return promise;
+    }
+
+    readyTimer = setTimeout(() => {
+      child.kill();
+      settle(false);
+    }, READY_TIMEOUT_MS);
+    readyTimer.unref?.();
+
+    this.host = child;
+    this.readyResolve = settle;
+    this.decoder = new StringDecoder('utf8');
+    this.buffer = '';
+
+    child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
+    child.stderr.on('data', () => {
+      // 只读查询的诊断输出不进入控制流。
+    });
+    child.on('error', () => {
+      this.teardown(new Error('query host failed to start'));
+      settle(false);
+    });
+    child.on('exit', () => {
+      this.teardown(new Error('query host exited'));
+      settle(false);
+    });
+    return promise;
+  }
+
+  private onData(chunk: Buffer): void {
+    this.buffer += this.decoder.write(chunk);
+    let index = this.buffer.indexOf('\n');
+    while (index !== -1) {
+      const line = this.buffer.slice(0, index).trim();
+      this.buffer = this.buffer.slice(index + 1);
+      if (line.startsWith('{')) this.onLine(line);
+      index = this.buffer.indexOf('\n');
+    }
+  }
+
+  private onLine(line: string): void {
+    let message: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (parsed === null || typeof parsed !== 'object') return;
+      message = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (message.ready === true) {
+      this.readyResolve?.(true);
+      this.readyResolve = undefined;
+      return;
+    }
+
+    const id = message.id;
+    if (typeof id !== 'string') return;
+    const pending = this.pending.get(id);
+    if (pending === undefined) return;
+    this.pending.delete(id);
+    clearTimeout(pending.timer);
+    pending.resolve(message);
+  }
+
+  private request(body: HostRequest, timeoutMs: number): Promise<Record<string, unknown>> {
+    const host = this.host;
+    if (host === undefined || host.exitCode !== null) {
+      return Promise.reject(new Error('query host is not running'));
+    }
+    const id = body.id;
+    if (typeof id !== 'string') return Promise.reject(new Error('request needs an id'));
+
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        // 宿主可能已卡死：销毁后下次重新拉起，避免请求永久堆积。
+        this.teardown(new Error('query host timed out'));
+        reject(new Error('query host timed out'));
+      }, timeoutMs);
+      timer.unref?.();
+
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        host.stdin.write(`${JSON.stringify(body)}\n`);
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  private teardown(reason: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(reason);
+    }
+    this.pending.clear();
+    this.readyResolve?.(false);
+    this.readyResolve = undefined;
+
+    const host = this.host;
+    this.host = undefined;
+    if (host !== undefined) {
+      try {
+        host.stdin.end();
+      } catch {
+        // 管道可能已关闭。
+      }
+      try {
+        host.kill();
+      } catch {
+        // 进程可能已退出。
+      }
+    }
+  }
+}
