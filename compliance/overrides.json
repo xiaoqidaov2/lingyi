@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "verifiedAt": "2026-12-08",
+  "packages": [
+    {
+      "name": "@maaxyz/maa-node",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "GitHub license API reports LGPL-3.0 for MaaXYZ/MaaFramework; the npm tarball declares no license field and ships no LICENSE file.",
+      "reviewedBy": "MausBot"
+    },
+    {
+      "name": "@maaxyz/maa-node-win32-x64",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "Platform binary of @maaxyz/maa-node; inherits the upstream MaaFramework license. No package-level license field.",
+      "reviewedBy": "MausBot"
+    },
+    {
+      "name": "@maaxyz/maa-node-win32-arm64",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "Platform binary of @maaxyz/maa-node; inherits the upstream MaaFramework license. No package-level license field.",
+      "reviewedBy": "MausBot"
+    },
+    {
+      "name": "@maaxyz/maa-node-linux-x64",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "Platform binary of @maaxyz/maa-node; inherits the upstream MaaFramework license. No package-level license field.",
+      "reviewedBy": "MausBot"
+    },
+    {
+      "name": "@maaxyz/maa-node-linux-arm64",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "Platform binary of @maaxyz/maa-node; inherits the upstream MaaFramework license. No package-level license field.",
+      "reviewedBy": "MausBot"
+    },
+    {
+      "name": "@maaxyz/maa-node-darwin-x64",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "Platform binary of @maaxyz/maa-node; inherits the upstream MaaFramework license. No package-level license field.",
+      "reviewedBy": "MausBot"
+    },
+    {
+      "name": "@maaxyz/maa-node-darwin-arm64",
+      "version": "5.14.2",
+      "declaredLicense": null,
+      "verifiedLicense": "LGPL-3.0",
+      "source": "https://github.com/MaaXYZ/MaaFramework",
+      "evidence": "Platform binary of @maaxyz/maa-node; inherits the upstream MaaFramework license. No package-level license field.",
+      "reviewedBy": "MausBot"
+    }
+  ],
+  "notes": [
+    "Treat the binding and its platform binaries as LGPL-3.0 until upstream adds package-level licensing.",
+    "@maaxyz/maa-node-win32-x64 bundles DirectML.dll. Release packaging must exclude it unless GPU acceleration is explicitly enabled (TRD §6.6, §8.8).",
+    "This file records the manual verification required because these packages declare no license in package.json."
+  ]
+}

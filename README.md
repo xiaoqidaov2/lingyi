@@ -23,6 +23,18 @@ npm run typecheck
 npm test
 ```
 
+## 依赖
+
+运行时依赖按阶段锁定，不一次性铺满：
+
+| 包 | 版本 | 阶段 | 用途 |
+|---|---|---|---|
+| `zod` | 4.6.7 | G1 | 跨模块契约校验 |
+| `@maaxyz/maa-node` | 5.14.2 | G0 | 设备层 MaaFramework 绑定（LGPL-3.0） |
+| `@earendil-works/pi-ai` | 1.8.0 | G3 | 模型适配层（MIT） |
+
+Electron、React、shadcn/ui、zustand、electron-vite 等桌面依赖在 G4 进入时再锁定，避免提前引入未验证的壳层。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
+
 ## 结构
 
 ```text
