@@ -76,6 +76,19 @@ export type BoundController = {
   resolution(): { width: number; height: number } | null;
   click(x: number, y: number): Promise<void>;
   swipe(fromX: number, fromY: number, toX: number, toY: number, durationMs: number): Promise<void>;
+  /**
+   * 显式触摸序列：down → 若干 move（带帧间隔）→ up。
+   * `post_swipe` 在杀戮尖塔2 上只完成按下、抬起丢失，牌会卡在拖拽态，
+   * 逐帧 move 与显式 up 能稳定触发游戏侧的手势处理。
+   */
+  touchDrag(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    steps: number,
+    stepDelayMs: number,
+  ): Promise<void>;
   keyDown(virtualKey: number): Promise<void>;
   keyUp(virtualKey: number): Promise<void>;
   destroy(): void;
@@ -119,6 +132,11 @@ type MaaControllerLike = {
     toY: number,
     durationMs: number,
   ): MaaJobLike;
+  /** Maa 的签名是 `(contact, x, y, pressure)`，contact 在前。 */
+  post_touch_down(contact: number, x: number, y: number, pressure: number): MaaJobLike;
+  post_touch_move(contact: number, x: number, y: number, pressure: number): MaaJobLike;
+  /** Maa 的 `post_touch_up` 只接收 contact。 */
+  post_touch_up(contact: number): MaaJobLike;
   post_click_key(keycode: number): MaaJobLike;
   post_key_down(keycode: number): MaaJobLike;
   post_key_up(keycode: number): MaaJobLike;
@@ -316,6 +334,34 @@ export class MaaBindingLayer implements Win32BindingLayer {
       },
       async swipe(fromX, fromY, toX, toY, durationMs) {
         await waitJob(controller.post_swipe(fromX, fromY, toX, toY, durationMs), 'swipe');
+      },
+      async touchDrag(fromX, fromY, toX, toY, steps, stepDelayMs) {
+        // Win32 绑定层对 post_touch_* 支持不完整（实测 touch_move 直接失败），
+        // 因此先尝试逐帧触摸；任一步失败即回退到 post_swipe，避免牌卡在拖拽态。
+        const contact = 0;
+        const n = Math.max(1, steps);
+        try {
+          await waitJob(controller.post_touch_down(contact, fromX, fromY, 1), 'touch_down');
+          for (let i = 1; i <= n; i += 1) {
+            const x = Math.round(fromX + ((toX - fromX) * i) / n);
+            const y = Math.round(fromY + ((toY - fromY) * i) / n);
+            await waitJob(controller.post_touch_move(contact, x, y, 1), 'touch_move');
+            if (stepDelayMs > 0) await new Promise((r) => setTimeout(r, stepDelayMs));
+          }
+          await waitJob(controller.post_touch_up(contact), 'touch_up');
+          return;
+        } catch {
+          // 触摸路径不可用：先补一次 up 清掉按下的残留，再用 swipe 重做整个手势。
+          try {
+            await controller.post_touch_up(contact).wait();
+          } catch {
+            // 绑定层若不支持 touch_up，忽略；swipe 自身会建立完整的按下/抬起。
+          }
+        }
+        await waitJob(
+          controller.post_swipe(fromX, fromY, toX, toY, Math.max(1, n * stepDelayMs)),
+          'swipe',
+        );
       },
       async keyDown(virtualKey) {
         await waitJob(controller.post_key_down(virtualKey), 'key_down');
@@ -971,12 +1017,14 @@ export class WindowsDevice implements DevicePort {
     to: { x: number; y: number },
     opts: DragOptions,
   ): Promise<InputDispatchResult> {
-    // 拖拽时长按距离与步数估算；缺省 300ms，属于估算值（TRD 未固定）。
-    const durationMs = opts.durationMs ?? 300;
+    // 总时长与步数：缺省 500ms / 24 步，均为估算值（TRD 未固定）。
+    const steps = opts.steps ?? 24;
+    const durationMs = opts.durationMs ?? 500;
+    const stepDelayMs = Math.max(1, Math.round(durationMs / steps));
     return this.dispatchInput('drag', opts, from, async (controller, start) => {
       const frame = this.assertFrameGeometry();
       const end = { x: Math.round(to.x * frame.width), y: Math.round(to.y * frame.height) };
-      await controller.swipe(start.x, start.y, end.x, end.y, durationMs);
+      await controller.touchDrag(start.x, start.y, end.x, end.y, steps, stepDelayMs);
     });
   }
 
