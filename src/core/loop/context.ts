@@ -1,0 +1,376 @@
+import type { EvidenceRef, FrameRef } from '../../contracts/common.js';
+import { ERROR, LingyiError } from '../../contracts/errors.js';
+import type {
+  AnchorHit,
+  ConstraintsLayer,
+  DecisionPackage,
+  GoalLayer,
+  ObservationLayer,
+  OcrHit,
+  SkillLayer,
+  TrajectoryLayer,
+  TrajectoryStep,
+} from '../../contracts/model.js';
+import type { LayerTokens, LedgerDiff, StateLedger } from '../../contracts/run.js';
+import type { AssertionResult } from '../../contracts/workflow.js';
+
+/**
+ * Decision-package assembly (TRD §4.9, LY-19/LY-20).
+ *
+ * Six layers with fixed shares of the model's usable window. Constraints and
+ * goal are never compressed; the other layers are trimmed deterministically in
+ * this order: trajectory, skill, observation lists, ledger. If the minimal
+ * package still does not fit, assembly fails loudly — it never truncates the
+ * constraints or goal and never pretends the package fits.
+ *
+ * Token counts are conservative estimates (ASCII ≈ 4 chars/token, non-ASCII ≈
+ * 1 token/char, one full frame ≈ 1000 tokens). They are deterministic so tests
+ * and budgets are reproducible; calibration against a real endpoint belongs to
+ * the model adapter, not to this pure assembler.
+ */
+
+const ASCII_CHARS_PER_TOKEN = 4;
+const FULL_FRAME_TOKENS = 1000;
+const CROP_FRAME_TOKENS = 300;
+const MAX_TRAJECTORY_SUMMARIES = 2;
+const MAX_SUMMARY_TOKENS = 300;
+const MAX_STEP_BRIEF_TOKENS = 200;
+const MAX_HISTORY_FRAMES = 4;
+const MAX_OCR_HITS = 20;
+const MAX_ANCHOR_HITS = 20;
+const MAX_ASSERTIONS = 10;
+
+export type ContextBudget = {
+  contextWindowTokens: number;
+  maxOutputTokens: number;
+  /** Tool schemas, system prompt and safety margin; defaults to 5% (max 1024). */
+  reserveTokens?: number;
+};
+
+/** One observation retained for history; only `frame` survives into the package. */
+export type ObservationRecord = {
+  stepId: string;
+  frame: FrameRef;
+  anchors: AnchorHit[];
+  ocr: OcrHit[];
+  assertions: AssertionResult[];
+  ledgerDiff: LedgerDiff[];
+};
+
+export type ContextInput = {
+  budget: ContextBudget;
+  constraints: ConstraintsLayer;
+  goal: GoalLayer;
+  skill: SkillLayer;
+  ledger: StateLedger;
+  latest: ObservationLayer;
+  history?: readonly ObservationRecord[];
+  trajectory: TrajectoryLayer;
+  maxHistoryFrames?: number;
+};
+
+export type ContextReport = {
+  totalTokens: number;
+  layerTokens: LayerTokens;
+  compressed: boolean;
+  degraded: boolean;
+};
+
+export type ContextResult = {
+  package: DecisionPackage;
+  report: ContextReport;
+};
+
+export function estimateTextTokens(text: string): number {
+  let units = 0;
+  for (const char of text) {
+    units += (char.codePointAt(0) ?? 0) > 0x7f ? 1 : 1 / ASCII_CHARS_PER_TOKEN;
+  }
+  return Math.ceil(units);
+}
+
+function estimateJsonTokens(value: unknown): number {
+  return estimateTextTokens(JSON.stringify(value) ?? 'null');
+}
+
+function estimateObservationTokens(layer: ObservationLayer): number {
+  const imageTokens =
+    layer.frame === null ? 0 : layer.frame.kind === 'crop' ? CROP_FRAME_TOKENS : FULL_FRAME_TOKENS;
+  return (
+    imageTokens +
+    estimateJsonTokens({
+      anchors: layer.anchors,
+      ocr: layer.ocr,
+      assertions: layer.assertions,
+      capturedAt: layer.capturedAt,
+    })
+  );
+}
+
+function estimateSkillTokens(layer: SkillLayer): number {
+  let total = 0;
+  for (const section of layer.sections) {
+    total += estimateTextTokens(section.title) + estimateTextTokens(section.content) + 4;
+  }
+  return total;
+}
+
+function estimateTrajectoryTokens(layer: TrajectoryLayer): number {
+  return estimateJsonTokens(layer);
+}
+
+/** Trim `text` to at most `maxTokens` estimated tokens, with an ellipsis. */
+export function truncateText(text: string, maxTokens: number): string {
+  if (maxTokens <= 0) return '';
+  if (estimateTextTokens(text) <= maxTokens) return text;
+  const chars = Array.from(text);
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = chars.slice(0, mid).join('');
+    if (estimateTextTokens(`${candidate}…`) <= maxTokens) low = mid;
+    else high = mid - 1;
+  }
+  return `${chars.slice(0, low).join('')}…`;
+}
+
+function trimTrajectory(layer: TrajectoryLayer, cap: number): TrajectoryLayer {
+  let steps: TrajectoryStep[] = layer.steps.map((step) => ({
+    ...step,
+    brief: truncateText(step.brief, MAX_STEP_BRIEF_TOKENS),
+  }));
+  let summaries = layer.summaries
+    .slice(-MAX_TRAJECTORY_SUMMARIES)
+    .map((summary) => truncateText(summary, MAX_SUMMARY_TOKENS));
+  let result: TrajectoryLayer = { steps, summaries };
+  while (estimateTrajectoryTokens(result) > cap && steps.length > 0) {
+    steps = steps.slice(1);
+    result = { steps, summaries };
+  }
+  while (estimateTrajectoryTokens(result) > cap && summaries.length > 0) {
+    summaries = summaries.slice(1);
+    result = { steps, summaries };
+  }
+  return result;
+}
+
+function trimSkill(layer: SkillLayer, cap: number): SkillLayer {
+  let sections = [...layer.sections];
+  while (sections.length > 1 && estimateSkillTokens({ sections }) > cap) {
+    sections = sections.slice(0, -1);
+  }
+  const only = sections[0];
+  if (only !== undefined && estimateSkillTokens({ sections }) > cap) {
+    const overhead = estimateTextTokens(only.title) + 8;
+    const content = truncateText(only.content, Math.max(1, cap - overhead));
+    sections = [{ ...only, content, truncated: true }];
+  }
+  return { sections };
+}
+
+function trimObservation(layer: ObservationLayer, cap: number): ObservationLayer {
+  let ocr = layer.ocr;
+  let anchors = layer.anchors;
+  let assertions = layer.assertions;
+  let result: ObservationLayer = { ...layer, anchors, ocr, assertions };
+  while (estimateObservationTokens(result) > cap && ocr.length > 0) {
+    ocr = ocr.slice(0, Math.max(0, ocr.length - 5));
+    result = { ...layer, anchors, ocr, assertions };
+  }
+  while (estimateObservationTokens(result) > cap && anchors.length > 0) {
+    anchors = anchors.slice(0, Math.max(0, anchors.length - 5));
+    result = { ...layer, anchors, ocr, assertions };
+  }
+  while (estimateObservationTokens(result) > cap && assertions.length > 0) {
+    assertions = assertions.slice(0, assertions.length - 1);
+    result = { ...layer, anchors, ocr, assertions };
+  }
+  return result;
+}
+
+function confidenceRank(confidence: 'confirmed' | 'inferred' | 'unknown'): number {
+  switch (confidence) {
+    case 'confirmed':
+      return 0;
+    case 'inferred':
+      return 1;
+    case 'unknown':
+      return 2;
+  }
+}
+
+function trimLedger(
+  layer: StateLedger,
+  cap: number,
+  protectedFields: ReadonlySet<string>,
+): StateLedger {
+  const entries = { ...layer.entries };
+  const candidates = Object.values(entries).sort((a, b) => {
+    if (a.stale !== b.stale) return a.stale ? -1 : 1;
+    const confidence = confidenceRank(a.confidence) - confidenceRank(b.confidence);
+    if (confidence !== 0) return confidence;
+    return a.updatedAt.localeCompare(b.updatedAt);
+  });
+  let result: StateLedger = { ...layer, entries };
+  for (const entry of candidates) {
+    if (estimateJsonTokens(result) <= cap) break;
+    if (protectedFields.has(entry.field)) continue;
+    delete entries[entry.field];
+    result = { ...layer, entries };
+  }
+  return result;
+}
+
+function observationSignature(record: ObservationRecord): string {
+  const assertions = record.assertions
+    .map((result) => `${result.index}:${result.passed}`)
+    .join(',');
+  const diff = record.ledgerDiff
+    .map(
+      (entry) => `${entry.field}:${JSON.stringify(entry.before)}->${JSON.stringify(entry.after)}`,
+    )
+    .join(',');
+  return `${diff}|${assertions}`;
+}
+
+/**
+ * Collapse runs of frames whose state signature did not change. A new frame
+ * hash with identical ledger diff and assertion outcomes is animation only, so
+ * only the first frame of each run (the state-change point) is retained.
+ */
+export function dedupeObservationRecords(
+  records: readonly ObservationRecord[],
+): ObservationRecord[] {
+  const kept: ObservationRecord[] = [];
+  let previous: string | undefined;
+  for (const record of records) {
+    const signature = observationSignature(record);
+    if (signature === previous) continue;
+    kept.push(record);
+    previous = signature;
+  }
+  return kept;
+}
+
+function historyEvidence(
+  history: readonly ObservationRecord[],
+  maxFrames: number,
+): Map<string, EvidenceRef> {
+  const evidence = new Map<string, EvidenceRef>();
+  for (const record of dedupeObservationRecords(history).slice(-maxFrames)) {
+    evidence.set(record.stepId, { stepId: record.stepId, frameSha256: record.frame.sha256 });
+  }
+  return evidence;
+}
+
+export function assembleDecisionPackage(input: ContextInput): ContextResult {
+  const { budget } = input;
+  const reserve =
+    budget.reserveTokens ??
+    Math.min(1024, Math.max(128, Math.floor(budget.contextWindowTokens * 0.05)));
+  const available = budget.contextWindowTokens - budget.maxOutputTokens - reserve;
+  if (available <= 0) {
+    throw new LingyiError(
+      ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+      `context window ${budget.contextWindowTokens} leaves no room after output and reserves`,
+      { detail: 'context_window_exceeded' },
+    );
+  }
+
+  // TRD §4.9: constraints+goal 15%, skill 20%, ledger 15%, observation 30%,
+  // trajectory 20% (hard cap). The shares sum to 100% of the usable window.
+  const caps = {
+    constraintsGoal: Math.floor(available * 0.15),
+    skill: Math.floor(available * 0.2),
+    ledger: Math.floor(available * 0.15),
+    observation: Math.floor(available * 0.3),
+    trajectory: Math.floor(available * 0.2),
+  };
+
+  let compressed = false;
+  let degraded = false;
+
+  let trajectory = input.trajectory;
+  if (estimateTrajectoryTokens(trajectory) > caps.trajectory) {
+    trajectory = trimTrajectory(trajectory, caps.trajectory);
+    compressed = true;
+    degraded = true;
+  }
+
+  const evidenceByStep = historyEvidence(
+    input.history ?? [],
+    input.maxHistoryFrames ?? MAX_HISTORY_FRAMES,
+  );
+  if (evidenceByStep.size > 0) {
+    trajectory = {
+      ...trajectory,
+      steps: trajectory.steps.map((step) => {
+        if (step.evidence !== undefined) return step;
+        const evidence = evidenceByStep.get(step.stepId);
+        return evidence === undefined ? step : { ...step, evidence: [evidence] };
+      }),
+    };
+  }
+
+  let skill = input.skill;
+  if (estimateSkillTokens(skill) > caps.skill) {
+    skill = trimSkill(skill, caps.skill);
+    compressed = true;
+    degraded = true;
+  }
+
+  let observation = input.latest;
+  if (observation.ocr.length > MAX_OCR_HITS) {
+    observation = { ...observation, ocr: observation.ocr.slice(0, MAX_OCR_HITS) };
+    compressed = true;
+  }
+  if (observation.anchors.length > MAX_ANCHOR_HITS) {
+    observation = { ...observation, anchors: observation.anchors.slice(0, MAX_ANCHOR_HITS) };
+    compressed = true;
+  }
+  if (observation.assertions.length > MAX_ASSERTIONS) {
+    observation = { ...observation, assertions: observation.assertions.slice(0, MAX_ASSERTIONS) };
+    compressed = true;
+  }
+  if (estimateObservationTokens(observation) > caps.observation) {
+    observation = trimObservation(observation, caps.observation);
+    compressed = true;
+  }
+
+  const protectedFields = new Set<string>();
+  for (const assertion of input.goal.goalAssertions) {
+    const field = 'ledgerField' in assertion ? assertion.ledgerField : undefined;
+    if (field !== undefined) protectedFields.add(field);
+  }
+  let ledger = input.ledger;
+  if (estimateJsonTokens(ledger) > caps.ledger) {
+    ledger = trimLedger(ledger, caps.ledger, protectedFields);
+    compressed = true;
+  }
+
+  const constraints = input.constraints;
+  const goal = input.goal;
+  const layerTokens: LayerTokens = {
+    constraints: estimateJsonTokens(constraints),
+    goal: estimateJsonTokens(goal),
+    skill: estimateSkillTokens(skill),
+    ledger: estimateJsonTokens(ledger),
+    observation: estimateObservationTokens(observation),
+    trajectory: estimateTrajectoryTokens(trajectory),
+  };
+  const totalTokens = Object.values(layerTokens).reduce((sum, value) => sum + value, 0);
+
+  if (totalTokens > available) {
+    throw new LingyiError(
+      ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+      `decision package needs ${totalTokens} tokens but only ${available} are available`,
+      { detail: 'context_window_exceeded' },
+    );
+  }
+
+  return {
+    package: { constraints, goal, skill, ledger, observation, trajectory },
+    report: { totalTokens, layerTokens, compressed, degraded },
+  };
+}
