@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { candidateSchema } from '../../contracts/candidate.js';
+import { candidateSchema } from './candidate.js';
 import {
   contentHashSchema,
   evidenceRefSchema,
   runModeSchema,
   sideEffectLevelSchema,
   terminalStateSchema,
-} from '../../contracts/common.js';
+} from './common.js';
 import {
   clientAreaSchema,
   inputProbeResultSchema,
@@ -14,9 +14,9 @@ import {
   windowFilterSchema,
   windowSummarySchema,
   windowTargetSchema,
-} from '../../contracts/device.js';
-import { ERROR, type ErrorCode, errorCodeSchema } from '../../contracts/errors.js';
-import { windowModeSchema } from '../../contracts/game.js';
+} from './device.js';
+import { ERROR, type ErrorCode, errorCodeSchema } from './errors.js';
+import { windowModeSchema } from './game.js';
 import {
   budgetPolicySchema,
   budgetSnapshotSchema,
@@ -25,8 +25,8 @@ import {
   runEventSchema,
   runReportSchema,
   runStateSchema,
-} from '../../contracts/run.js';
-import { workflowRefSchema } from '../../contracts/workflow.js';
+} from './run.js';
+import { workflowRefSchema } from './workflow.js';
 
 /**
  * GUI IPC 契约（TRD §7.2）：首版通道白名单与载荷 Zod。
@@ -70,9 +70,7 @@ export const noticeSchema = z.strictObject({
   severity: z.enum(['info', 'warning', 'error', 'privacy']),
   code: errorCodeSchema.optional(),
   text: z.string().min(1),
-  actions: z
-    .array(z.strictObject({ actionId: idSchema, label: z.string().min(1) }))
-    .optional(),
+  actions: z.array(z.strictObject({ actionId: idSchema, label: z.string().min(1) })).optional(),
 });
 export type Notice = z.infer<typeof noticeSchema>;
 
@@ -419,9 +417,7 @@ export const capabilitySnapshotSchema = z.strictObject({
       verifiedAt: z.iso.datetime().optional(),
     })
     .optional(),
-  foregroundConsent: z
-    .strictObject({ grantedAt: z.iso.datetime(), scope: idSchema })
-    .optional(),
+  foregroundConsent: z.strictObject({ grantedAt: z.iso.datetime(), scope: idSchema }).optional(),
   lastError: z
     .strictObject({
       code: errorCodeSchema,
@@ -584,7 +580,8 @@ export type InvokeResponseOf<C extends InvokeChannelName> = z.infer<
 export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannelName[];
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
-const CHANNEL_NAME_PATTERN = /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity):[a-z][A-Za-z]*$/;
+const CHANNEL_NAME_PATTERN =
+  /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);
@@ -684,4 +681,3 @@ export function parseEventPayload(
 /** 运行状态枚举的中文键集合，供文案字典做键完整性检查。 */
 export const RUN_STATES = runStateSchema.options;
 export const SIDE_EFFECT_LEVELS = sideEffectLevelSchema.options;
-

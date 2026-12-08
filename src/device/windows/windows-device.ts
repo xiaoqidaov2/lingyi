@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import { release as osRelease } from 'node:os';
+import { dirname, join } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import type {
   BindingIdentity,
@@ -10,6 +10,7 @@ import type {
   CaptureMode,
   DeviceCapabilities,
   DevicePort,
+  DragOptions,
   Frame,
   InputDispatchResult,
   InputMode,
@@ -74,6 +75,7 @@ export type BoundController = {
   /** 绑定层报告的客户区尺寸；不可得为 null。 */
   resolution(): { width: number; height: number } | null;
   click(x: number, y: number): Promise<void>;
+  swipe(fromX: number, fromY: number, toX: number, toY: number, durationMs: number): Promise<void>;
   keyDown(virtualKey: number): Promise<void>;
   keyUp(virtualKey: number): Promise<void>;
   destroy(): void;
@@ -110,6 +112,13 @@ type MaaControllerLike = {
   post_connection(): MaaJobLike;
   post_screencap(): MaaJobLike;
   post_click(x: number, y: number, contact?: number, pressure?: number): MaaJobLike;
+  post_swipe(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    durationMs: number,
+  ): MaaJobLike;
   post_click_key(keycode: number): MaaJobLike;
   post_key_down(keycode: number): MaaJobLike;
   post_key_up(keycode: number): MaaJobLike;
@@ -304,6 +313,9 @@ export class MaaBindingLayer implements Win32BindingLayer {
       },
       async click(x, y) {
         await waitJob(controller.post_click(x, y, 0, 1), 'click');
+      },
+      async swipe(fromX, fromY, toX, toY, durationMs) {
+        await waitJob(controller.post_swipe(fromX, fromY, toX, toY, durationMs), 'swipe');
       },
       async keyDown(virtualKey) {
         await waitJob(controller.post_key_down(virtualKey), 'key_down');
@@ -954,6 +966,20 @@ export class WindowsDevice implements DevicePort {
     });
   }
 
+  async drag(
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    opts: DragOptions,
+  ): Promise<InputDispatchResult> {
+    // 拖拽时长按距离与步数估算；缺省 300ms，属于估算值（TRD 未固定）。
+    const durationMs = opts.durationMs ?? 300;
+    return this.dispatchInput('drag', opts, from, async (controller, start) => {
+      const frame = this.assertFrameGeometry();
+      const end = { x: Math.round(to.x * frame.width), y: Math.round(to.y * frame.height) };
+      await controller.swipe(start.x, start.y, end.x, end.y, durationMs);
+    });
+  }
+
   async key(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
     if (keys.length === 0) {
       throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
@@ -1170,7 +1196,7 @@ export class WindowsDevice implements DevicePort {
   }
 
   private async dispatchInput(
-    kind: 'click' | 'key',
+    kind: 'click' | 'key' | 'drag',
     opts: InputOptions,
     point: { x: number; y: number } | undefined,
     send: (controller: BoundController, target: { x: number; y: number }) => Promise<void>,

@@ -7,6 +7,7 @@ import type {
   ClientArea,
   DeviceCapabilities,
   DevicePort,
+  DragOptions,
   Frame,
   InputDispatchResult,
   InputMode,
@@ -105,10 +106,10 @@ export type MockWindowDefinition = {
 export type MockFault =
   | { method: 'screenshot'; type: 'error'; code?: ErrorCode; detail?: string; message?: string }
   | { method: 'screenshot'; type: 'timeout'; message?: string }
-  | { method: 'click' | 'key'; type: 'reject'; message?: string }
-  | { method: 'click' | 'key'; type: 'unknown' }
-  | { method: 'click' | 'key'; type: 'timeout_before_send' }
-  | { method: 'click' | 'key'; type: 'timeout_after_send' };
+  | { method: 'click' | 'key' | 'drag'; type: 'reject'; message?: string }
+  | { method: 'click' | 'key' | 'drag'; type: 'unknown' }
+  | { method: 'click' | 'key' | 'drag'; type: 'timeout_before_send' }
+  | { method: 'click' | 'key' | 'drag'; type: 'timeout_after_send' };
 
 export type MockMethod =
   | 'capabilities'
@@ -116,6 +117,7 @@ export type MockMethod =
   | 'bind'
   | 'screenshot'
   | 'click'
+  | 'drag'
   | 'key'
   | 'wait'
   | 'queryWindowState'
@@ -564,6 +566,48 @@ export class MockDevice implements DevicePort {
     });
   }
 
+  async drag(
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    opts: DragOptions,
+  ): Promise<InputDispatchResult> {
+    return this.invoke('drag', { from, to, opts }, async () => {
+      this.assertNotCancelled();
+      this.assertWindow();
+      this.assertInputAllowed(opts);
+      this.assertCapture();
+
+      const started = this.clock();
+      const px = this.mapPoint(from);
+      const fault = this.consumeFault('drag');
+      if (fault?.type === 'reject') {
+        throw new LingyiError(
+          ERROR.DEVICE_INPUT_UNAVAILABLE,
+          fault.message ?? 'drag rejected by the target',
+        );
+      }
+      if (fault?.type === 'timeout_before_send') {
+        return this.dispatchResult(opts.mode, false, 'not_sent', started, px, ERROR.DEVICE_TIMEOUT);
+      }
+      if (fault?.type === 'timeout_after_send') {
+        this.recordSend();
+        return this.dispatchResult(opts.mode, true, 'unknown', started, px, ERROR.DEVICE_TIMEOUT);
+      }
+      if (fault?.type === 'unknown') {
+        this.recordSend();
+        return this.dispatchResult(opts.mode, true, 'unknown', started, px);
+      }
+      if (fault !== undefined) {
+        throw new Error(`fault ${fault.type} does not apply to drag`);
+      }
+
+      // 拖拽把终点也记进调用日志，便于断言路径。
+      this.mapPoint(to);
+      this.recordSend();
+      return this.dispatchResult(opts.mode, true, 'sent', started, px);
+    });
+  }
+
   async key(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
     return this.invoke('key', { keys, opts }, async () => {
       this.assertNotCancelled();
@@ -938,7 +982,7 @@ export class MockDevice implements DevicePort {
     this.lastSendAtMs = this.clock();
   }
 
-  private consumeFault(method: 'screenshot' | 'click' | 'key'): MockFault | undefined {
+  private consumeFault(method: 'screenshot' | 'click' | 'key' | 'drag'): MockFault | undefined {
     const index = this.faults.findIndex((fault) => fault.method === method);
     if (index === -1) return undefined;
     const [fault] = this.faults.splice(index, 1);

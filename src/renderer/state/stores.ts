@@ -1,13 +1,5 @@
 import type { CandidateOrigin } from '../../contracts/candidate.js';
-import type {
-  BudgetPolicy,
-  BudgetSnapshot,
-  PendingSideEffect,
-  RunState,
-} from '../../contracts/run.js';
-import type { WorkflowRef } from '../../contracts/workflow.js';
 import type { RunMode, SideEffectLevel, TerminalState } from '../../contracts/common.js';
-import type { AgentAction } from '../../contracts/model.js';
 import type { ErrorCode } from '../../contracts/errors.js';
 import type {
   CandidateView,
@@ -20,7 +12,15 @@ import type {
   PublishedRef,
   SequencedRunEvent,
   SessionSummary,
-} from '../ipc/channels.js';
+} from '../../contracts/ipc.js';
+import type { AgentAction } from '../../contracts/model.js';
+import type {
+  BudgetPolicy,
+  BudgetSnapshot,
+  PendingSideEffect,
+  RunState,
+} from '../../contracts/run.js';
+import type { WorkflowRef } from '../../contracts/workflow.js';
 
 /**
  * 渲染进程状态形状（TRD §7.8）。本轮只落类型、初始值与纯 reducer，不引入 zustand；
@@ -216,12 +216,13 @@ const STOPPABLE: Readonly<Record<RunCardStatus, true | undefined>> = {
 export function deriveRunCard(run: RunViewState): RunCardView {
   const status = runCardStatus(run);
   const terminal =
-    status === 'done' || status === 'failed' || status === 'aborted' || status === 'budget_exhausted';
+    status === 'done' ||
+    status === 'failed' ||
+    status === 'aborted' ||
+    status === 'budget_exhausted';
   // 探索模式没有 Workflow；复跑/录制显示 `id@version`（TRD §7.5.1「执行对象」）。
   const workflowLabel =
-    run.workflowRef === undefined
-      ? undefined
-      : `${run.workflowRef.id}@${run.workflowRef.version}`;
+    run.workflowRef === undefined ? undefined : `${run.workflowRef.id}@${run.workflowRef.version}`;
   return {
     runId: run.runId,
     status,
@@ -496,8 +497,8 @@ export function deriveCandidateCard(view: CandidateView): CandidateCardView {
   const cardStatus: CandidateCardStatus = migration
     ? 'read_only_migration'
     : candidate.candidateType === 'workflow'
-      ? WORKFLOW_CARD_STATUS[candidate.status] ?? 'draft'
-      : SKILL_CARD_STATUS[candidate.status] ?? 'not_reviewable';
+      ? (WORKFLOW_CARD_STATUS[candidate.status] ?? 'draft')
+      : (SKILL_CARD_STATUS[candidate.status] ?? 'not_reviewable');
   const reviewable = cardStatus === 'ready_for_review';
   const badges = candidate.badges ?? [];
   return {
@@ -680,7 +681,11 @@ export function matchesAuthorizationCard(
   card: AuthorizationCardView,
   decision: { scope: { runId: string; stepId: string } },
 ): boolean {
-  return card.status === 'pending' && card.runId === decision.scope.runId && card.stepId === decision.scope.stepId;
+  return (
+    card.status === 'pending' &&
+    card.runId === decision.scope.runId &&
+    card.stepId === decision.scope.stepId
+  );
 }
 
 /* -------------------------------------------------- capability store reducers */
@@ -709,6 +714,11 @@ export function applyCapabilityEvent(
           text: '窗口已丢失，需要重新选择窗口',
         },
       };
+    default: {
+      // 穷尽性检查：新增事件类型时这里会编译失败。
+      const exhaustive: never = event;
+      return exhaustive;
+    }
   }
 }
 

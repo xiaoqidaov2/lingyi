@@ -192,6 +192,14 @@ export const inputOptionsSchema = z.strictObject({
 });
 export type InputOptions = z.infer<typeof inputOptionsSchema>;
 
+/** 拖拽选项：在 `InputOptions` 基础上增加中间移动步数（§6.1）。 */
+export const dragOptionsSchema = inputOptionsSchema.extend({
+  steps: z.number().int().min(1).max(64).optional(),
+  /** 拖拽总时长；缺省由实现估算。 */
+  durationMs: z.number().int().positive().max(10000).optional(),
+});
+export type DragOptions = z.infer<typeof dragOptionsSchema>;
+
 export const inputOutcomeSchema = z.enum(['sent', 'not_sent', 'unknown']);
 export type InputOutcome = z.infer<typeof inputOutcomeSchema>;
 
@@ -403,6 +411,12 @@ export interface DevicePort {
   bind(target: WindowTarget): Promise<WindowBinding>;
   screenshot(opts?: ScreenshotOptions): Promise<Frame>;
   click(point: RelPoint, opts: InputOptions): Promise<InputDispatchResult>;
+  /**
+   * 拖拽：从 `from` 按下，沿直线移动到 `to` 抬起（§6.1）。
+   * 卡牌类界面把「出牌」实现为拖动到目标，单次 click 不足以触发；
+   * `steps` 决定中间移动事件数，缺省由实现决定。
+   */
+  drag(from: RelPoint, to: RelPoint, opts: DragOptions): Promise<InputDispatchResult>;
   key(keys: string[], opts: InputOptions): Promise<InputDispatchResult>;
   /** 不发送输入；取消时立即中止。 */
   wait(ms: number, signal?: AbortSignal): Promise<void>;

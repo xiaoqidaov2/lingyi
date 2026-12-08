@@ -1,5 +1,5 @@
+import type { SequencedRunEvent } from '../../contracts/ipc.js';
 import type { RunEvent, RunReport } from '../../contracts/run.js';
-import type { SequencedRunEvent } from '../ipc/channels.js';
 import type { AuthorizationCardView, CurrentStepView, RunViewState } from './stores.js';
 import { initialRunView } from './stores.js';
 
@@ -295,7 +295,10 @@ export function applyRunEvent(state: RunViewState, entry: SequencedRunEvent): Ap
     };
   }
 
-  const drained = drainBuffer({ ...applyOne(state, seq, event), seqBuffer: new Map(state.seqBuffer) });
+  const drained = drainBuffer({
+    ...applyOne(state, seq, event),
+    seqBuffer: new Map(state.seqBuffer),
+  });
   return {
     kind: 'applied',
     state: {
@@ -327,7 +330,11 @@ export function applyRunEvents(
  * `run:snapshot` 全量重建（TRD §7.8）：以报告与 `recent` 为准，卡片按 `runId` 原位替换。
  * 报告给出终态与待确认副作用，`recent` 负责补齐步骤、预算与授权卡。
  */
-export function rebuildRunView(state: RunViewState, report: RunReport, recent: readonly SequencedRunEvent[]): RunViewState {
+export function rebuildRunView(
+  state: RunViewState,
+  report: RunReport,
+  recent: readonly SequencedRunEvent[],
+): RunViewState {
   const seeded: RunViewState = {
     ...initialRunView(state.runId),
     mode: report.mode,
