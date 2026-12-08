@@ -20,4 +20,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run check:boundaries
+      - run: npm run build
+      - run: npm run check:directml
+      - run: npm run check:faults
       - run: npm test
