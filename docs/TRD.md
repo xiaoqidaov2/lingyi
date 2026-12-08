@@ -677,6 +677,7 @@ type AcceptanceReport = {
 | — | `ENVIRONMENT_UNSUPPORTED` | PRD §7.3 | 环境不支持（detail：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`） |
 | WORKFLOW_ | `WORKFLOW_ASSERTION_FAILED` | §4.2 | 后置或终点断言失败 |
 | WORKFLOW_ | `WORKFLOW_CHECKPOINT_MISMATCH` | §4.6 | checkpoint 与当前资产不匹配 |
+| — | `TRACE_INSUFFICIENT` | §5.6 | Trace 不足以生成可执行候选 |
 | — | `CANDIDATE_INVALID` | PRD §6.4 | Candidate 不合法（detail：`progress_fields_missing`、`progress_config_invalid`） |
 | SKILL_ | `SKILL_PACKAGE_INVALID` | §5.8 | 包结构、权限或资源非法 |
 | SKILL_ | `SKILL_VERSION_CONFLICT` | §5.8 | 同版本不同内容 |
@@ -701,6 +702,7 @@ type AcceptanceReport = {
 |---|---|---|
 | `CANDIDATE_INVALID` | `progress_fields_missing` | `progressFields` 缺失、为空、含未知字段或与进展无交集 |
 | `CANDIDATE_INVALID` | `progress_config_invalid` | `noProgressWindowSteps` 越界或配置非法 |
+| `TRACE_INSUFFICIENT` | `incomplete` / `goal_not_verified` / `state_not_repeatable` / `action_unstructured` / `no_success_segment` / `ambiguous_segment` | Trace 不足以生成可执行候选的细分原因（§5.6） |
 | `ENVIRONMENT_UNSUPPORTED` | `capture_unavailable` / `input_not_accepted` / `input_requires_elevation` / `window_mode_mismatch` | 截图不可用 / 输入被拒 / 需提升宿主权限后重探 / 窗口模式不兼容 |
 | `DEVICE_CAPTURE_FAILED` | `black_frame` / `decode_failed` / `minimized` / `wgc_handle_unresolved` / `content_protected` | 截图失败细分 |
 | `DEVICE_GEOMETRY_UNSUPPORTED` | `aspect_mismatch` / `dpi_virtualized` / `frame_size_changed` | 几何不兼容细分 |
@@ -846,7 +848,7 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 | `Acting` | 发送失败（超时、窗口丢失） | `Acting`（按重试策略重试）或 `Failed` | 设备层错误码、`attempt` | 是（未发输入） |
 | `Verifying` | 后置断言成立且未到终点 | `Observing` | `verify.completed`、`attempt`、`traceSeq`、预算快照 | 是 |
 | `Verifying` | 终点断言成立 | `Done` | 终点断言结果、`reportRef`、`traceSeq` | 否（正常结束） |
-| `Verifying` | 后置断言不成立且可重试或可分支 | `Acting`（重试）或按 `onFailure` 进入分支目标 | 失败证据、`attempt`、分支目标 `stepId` | 是 |
+| `Verifying` | 后置断言不成立且可重试或可分支 | `Observing`（重试：重新观察并重过护栏，§4.10A）或按 `onFailure` 进入分支目标 | 失败证据、`attempt`、分支目标 `stepId` | 是 |
 | `Verifying` | 断言失败且无路可走 | `Failed` | `WORKFLOW_ASSERTION_FAILED`、诊断包引用 | 否（转离线修复） |
 | `Verifying` | 无进展达阈值，或同动作重复且 `progressFields` 无变化达 3 次 | 复跑：`Failed` 并标记 stale；探索：强制换策略一次，仍无进展则 `Failed` | `no_progress.detected`、`progressFields` 快照 | 是（换策略）/ 否 |
 | `Verifying` | 终止检查发现预算耗尽 | `BudgetExhausted` | 预算快照、`traceSeq` | 否（Trace 保留） |
@@ -857,7 +859,7 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 | `Paused` | `resume()` 且有 pendingSideEffect | `PendingSideEffectConfirmation` | PendingSideEffect 引用 | 条件 |
 | `PendingSideEffectConfirmation` | 确认清除 | `Paused` 或按用户指令进入合法状态 | 确认结果 | 是 |
 | `Verifying` | 用户纠正 `applyAt=nextDecision` | `CorrectionPending` | Correction 原文与 refs | 是 |
-| `CorrectionPending` | 下一轮观察完成 | `Deciding`（携带纠正） | 纠正注入标记 | 是 |
+| `CorrectionPending` | 下一轮开始 | `Observing`（纠正已注入，重新观察） | 纠正注入标记 | 是 |
 | 任意态 | 未在迁移表登记的迁移 | 原状态不变 | `RUN_TRANSITION_INVALID`、from/to/trigger | 是（拒绝迁移） |
 
 **四种终止状态**
@@ -1627,10 +1629,10 @@ Candidate 是编译、修复、进化、迁移的共同产出形态；所有模�
 type WorkflowCandidate = {
   schemaVersion: 1;
   candidateId: string;
-  kind: 'workflow' | 'skill';
+  candidateType: 'workflow' | 'skill';
   origin: 'compile' | 'repair' | 'evolution' | 'migration';
   baseRef?: { id: string; version: string; contentHash: string };  // 修订/修复的基准版本
-  proposed: unknown;                 // Workflow 或 Skill 包负载，按 kind 校验
+  proposed: unknown;                 // Workflow 或 Skill 包负载，按 candidateType 校验
   diff: JsonPatchOp[];               // RFC 6902，路径限定在负载白名单子树
   evidence: EvidenceRef[];           // Trace 步骤、帧、用户反馈
   compileReport?: CompileReport;
@@ -2036,7 +2038,12 @@ type ProbeCacheKey = {                             // PRD §5.1 固定键；PID/
   monitorTopologySignature: string;
   maaFramework: MaaFrameworkVersion;
   piVersion: string;
+  binding: { package: string; version: string };
+  hostIntegrity: IntegrityLevel;
+  gameIntegrity: IntegrityLevel;
 };
+
+type IntegrityLevel = 'untrusted' | 'low' | 'medium' | 'high' | 'system';
 
   point: RelPoint;
   expectChange: Assertion[];                       // 状态变化断言，不得是静态元素存在性
@@ -2306,6 +2313,8 @@ type EnvFingerprint = {
   maaFrameworkVersion: MaaFrameworkVersion;
   piVersion: string;
   binding: { package: string; version: string };
+  hostIntegrity: IntegrityLevel;
+  gameIntegrity: IntegrityLevel;
   windowsBuild: string;
   recordedAt: string;
 };
@@ -2494,7 +2503,7 @@ G0 的交付是"参考任务、设备探针、依赖验证"（PRD §12.2）。�
 | 8 | 未验证输入方式是否允许无人值守调度 | 调度安全边界 | 不允许：未验证方式仅限手动启动且每次确认；调度器只运行已验证输入方式的 Workflow | 产品 |
 | 9 | 滚轮/滑动支持 | 参考任务若含列表滚动则无法执行 | 首版不做（与 04 §4.12-5 一致）；G0 选任务时避开必须滚动的流程；`anchored_touch` 明确不承诺滚轮 | 产品，G0 前 |
 
-**跨章备注**：6.1 新增的 12 个 `DEVICE_` 错误码冻结前必须登记进 §3.14；`EnvFingerprint` 与 `ProbeCacheRecord` 需并入 03 章 Zod schema；6.6 的 LGPL 字段表与 08 章发布检查表是同一记录的两端，冻结前对齐字段名。
+**跨章备注**：6.1 的 `DEVICE_` 错误码已登记进 §3.14；`EnvFingerprint`、`ProbeCacheKey` 与 `ProbeCacheRecord` 已在 `src/contracts/device.ts` 落成 Zod schema；6.6 的 LGPL 字段表与 08 章发布检查表是同一记录的两端，冻结前对齐字段名。
 
 ## 7. GUI 技术设计
 

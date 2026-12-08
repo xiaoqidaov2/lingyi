@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { contentHashSchema, evidenceRefSchema, jsonPatchOpSchema } from './common.js';
+import type { ErrorCode } from './errors.js';
 import { semverSchema, workflowSchema } from './workflow.js';
 
 /**
  * Candidate 契约（TRD §3.8、§5.6、§5.7、§5.10）。
  *
  * 所有模型补丁只能进入 Candidate，不能直接发布或运行。判别联合用 `candidateType`
- * 区分 Workflow 与 Skill；`SkillCandidate.kind` 保留为进化操作（create/revise/…），
- * 与 §5.7 的 `kind: 'workflow' | 'skill'` 字段名冲突（见待决项）。
+ * 区分 Workflow 与 Skill；`SkillCandidate.kind` 保留为进化操作（create/revise/…）。
  */
 
 /** 单次 diff 的原子编辑预算（§5.10）。超限须由语义校验返回 edit_budget_exceeded。 */
@@ -22,13 +22,14 @@ export const reviewBadgeSchema = z.enum([
 export type ReviewBadge = z.infer<typeof reviewBadgeSchema>;
 
 /** 编译拒绝码：首版只有 5 个顶层码，细分原因在 `detail`（PRD §7.3）。 */
-export const rejectionCodeSchema = z.enum([
+const REJECTION_CODES = [
   'TRACE_INSUFFICIENT',
   'CANDIDATE_INVALID',
   'AUTHORIZATION_REQUIRED',
   'ENVIRONMENT_UNSUPPORTED',
   'BUDGET_EXCEEDED',
-]);
+] as const satisfies readonly ErrorCode[];
+export const rejectionCodeSchema = z.enum(REJECTION_CODES);
 export type RejectionCode = z.infer<typeof rejectionCodeSchema>;
 
 /** `progress_fields_missing` 的子原因，只进诊断与审查卡（§5.4）。 */

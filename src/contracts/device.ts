@@ -55,6 +55,10 @@ export const bindingIdentitySchema = z.strictObject({
 });
 export type BindingIdentity = z.infer<typeof bindingIdentitySchema>;
 
+/** Windows 进程完整性级别（TRD §6.9A）。低完整性向高完整性窗口发送可能被静默丢弃。 */
+export const integrityLevelSchema = z.enum(['untrusted', 'low', 'medium', 'high', 'system']);
+export type IntegrityLevel = z.infer<typeof integrityLevelSchema>;
+
 export const anchoredTouchUnavailableReasonSchema = z.enum([
   'not_exposed',
   'api_incompatible',
@@ -246,6 +250,8 @@ export const probeCacheKeySchema = z.strictObject({
   maaFramework: maaFrameworkVersionSchema,
   piVersion: z.string().min(1),
   binding: bindingIdentitySchema,
+  hostIntegrity: integrityLevelSchema,
+  gameIntegrity: integrityLevelSchema,
 });
 export type ProbeCacheKey = z.infer<typeof probeCacheKeySchema>;
 
@@ -358,6 +364,8 @@ export const envFingerprintSchema = z.strictObject({
   maaFrameworkVersion: maaFrameworkVersionSchema,
   piVersion: z.string().min(1),
   binding: bindingIdentitySchema,
+  hostIntegrity: integrityLevelSchema,
+  gameIntegrity: integrityLevelSchema,
   windowsBuild: z.string().min(1),
   recordedAt: z.iso.datetime(),
 });

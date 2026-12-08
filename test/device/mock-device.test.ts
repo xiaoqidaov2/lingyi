@@ -43,6 +43,8 @@ function makeCacheKey(overrides: Partial<ProbeCacheKey> = {}): ProbeCacheKey {
     maaFramework: { major: 5, minor: 14, patch: 2 },
     piVersion: '5.14.2',
     binding: { package: '@maaxyz/maa-node', version: '5.14.2' },
+    hostIntegrity: 'medium',
+    gameIntegrity: 'high',
     ...overrides,
   };
 }

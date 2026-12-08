@@ -33,6 +33,7 @@ export const ERROR = {
   ENVIRONMENT_UNSUPPORTED: 'ENVIRONMENT_UNSUPPORTED',
   WORKFLOW_ASSERTION_FAILED: 'WORKFLOW_ASSERTION_FAILED',
   WORKFLOW_CHECKPOINT_MISMATCH: 'WORKFLOW_CHECKPOINT_MISMATCH',
+  TRACE_INSUFFICIENT: 'TRACE_INSUFFICIENT',
   CANDIDATE_INVALID: 'CANDIDATE_INVALID',
   SKILL_PACKAGE_INVALID: 'SKILL_PACKAGE_INVALID',
   SKILL_VERSION_CONFLICT: 'SKILL_VERSION_CONFLICT',
@@ -60,6 +61,14 @@ export const errorCodeSchema = z.enum(ERROR_CODE_VALUES);
 
 /** Details that participate in control flow; diagnostic-only details stay free-form. */
 export const ERROR_DETAILS = {
+  TRACE_INSUFFICIENT: [
+    'incomplete',
+    'goal_not_verified',
+    'state_not_repeatable',
+    'action_unstructured',
+    'no_success_segment',
+    'ambiguous_segment',
+  ],
   CANDIDATE_INVALID: ['progress_fields_missing', 'progress_config_invalid'],
   ENVIRONMENT_UNSUPPORTED: [
     'capture_unavailable',
