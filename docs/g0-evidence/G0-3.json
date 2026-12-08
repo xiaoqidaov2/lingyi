@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-3",
+  "status": "passed",
+  "conclusion": "≥2 种后台输入方式可用：post_message、send_message_with_window_pos 均被断言证明，光标未移动",
+  "evidence": {
+    "attempts": [
+      {
+        "mode": "post_message",
+        "status": "verified",
+        "accepted": true,
+        "stateChanged": true,
+        "cursorMoved": false,
+        "unexpectedWindowChanges": [],
+        "errorCode": null
+      },
+      {
+        "mode": "send_message_with_window_pos",
+        "status": "verified",
+        "accepted": true,
+        "stateChanged": true,
+        "cursorMoved": false,
+        "unexpectedWindowChanges": [],
+        "errorCode": null
+      },
+      {
+        "mode": "anchored_touch",
+        "status": "verified",
+        "accepted": true,
+        "stateChanged": true,
+        "cursorMoved": false,
+        "unexpectedWindowChanges": [
+          "z_order",
+          "layered",
+          "opacity"
+        ],
+        "errorCode": null
+      }
+    ],
+    "acceptedCount": 3,
+    "note": "anchored_touch 也生效但产生 z_order/layered/opacity 变化（§6.9A 预告的置顶闪烁），不作首选"
+  }
+}

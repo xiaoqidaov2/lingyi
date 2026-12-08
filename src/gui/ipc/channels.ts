@@ -1,0 +1,687 @@
+import { z } from 'zod';
+import { candidateSchema } from '../../contracts/candidate.js';
+import {
+  contentHashSchema,
+  evidenceRefSchema,
+  runModeSchema,
+  sideEffectLevelSchema,
+  terminalStateSchema,
+} from '../../contracts/common.js';
+import {
+  clientAreaSchema,
+  inputProbeResultSchema,
+  probeAttemptSchema,
+  windowFilterSchema,
+  windowSummarySchema,
+  windowTargetSchema,
+} from '../../contracts/device.js';
+import { ERROR, type ErrorCode, errorCodeSchema } from '../../contracts/errors.js';
+import { windowModeSchema } from '../../contracts/game.js';
+import {
+  budgetPolicySchema,
+  budgetSnapshotSchema,
+  cancelStepResultSchema,
+  pendingSideEffectSchema,
+  runEventSchema,
+  runReportSchema,
+  runStateSchema,
+} from '../../contracts/run.js';
+import { workflowRefSchema } from '../../contracts/workflow.js';
+
+/**
+ * GUI IPC 契约（TRD §7.2）：首版通道白名单与载荷 Zod。
+ *
+ * 这是渲染进程能看到的主进程能力全集。preload 与主进程各自持有一份清单，清单外通道
+ * 一律 `IPC_CHANNEL_UNKNOWN`。渲染进程不发请求语义之外的消息，事件只从主进程流向渲染
+ * 进程（`lingyi:run:event`、`lingyi:capability:event`）。
+ *
+ * 落点说明：TRD §2.7 把 IPC 载荷登记在 `contracts/ipc.ts`。此处先按 GUI 骨架需要落成，
+ * 契约合稿时整体迁入 `contracts/ipc.ts` 并升 `schemaVersion`（见交付说明待决项）。
+ */
+
+const idSchema = z.string().min(1);
+
+/* ---------------------------------------------------------------- envelopes */
+
+export const requestIdSchema = idSchema;
+
+export const ipcRequestSchema = <T extends z.ZodType>(payload: T) =>
+  z.strictObject({ requestId: requestIdSchema, payload });
+
+export type IpcResult<T> =
+  | { requestId: string; ok: true; data: T }
+  | { requestId: string; ok: false; code: ErrorCode; detail?: string; message: string };
+
+export const ipcResultSchema = <T extends z.ZodType>(data: T): z.ZodType<IpcResult<z.output<T>>> =>
+  z.discriminatedUnion('ok', [
+    z.strictObject({ requestId: requestIdSchema, ok: z.literal(true), data }),
+    z.strictObject({
+      requestId: requestIdSchema,
+      ok: z.literal(false),
+      code: errorCodeSchema,
+      detail: idSchema.optional(),
+      message: z.string().min(1),
+    }),
+  ]) as z.ZodType<IpcResult<z.output<T>>>;
+
+/* ------------------------------------------------------------- shared shapes */
+
+export const noticeSchema = z.strictObject({
+  severity: z.enum(['info', 'warning', 'error', 'privacy']),
+  code: errorCodeSchema.optional(),
+  text: z.string().min(1),
+  actions: z
+    .array(z.strictObject({ actionId: idSchema, label: z.string().min(1) }))
+    .optional(),
+});
+export type Notice = z.infer<typeof noticeSchema>;
+
+export const cardRefSchema = z.discriminatedUnion('cardType', [
+  z.strictObject({ cardType: z.literal('run'), id: idSchema }),
+  z.strictObject({ cardType: z.literal('candidate'), id: idSchema }),
+  z.strictObject({ cardType: z.literal('authorization'), id: idSchema }),
+]);
+export type CardRef = z.infer<typeof cardRefSchema>;
+
+export const progressLineSchema = z.strictObject({
+  at: z.iso.datetime(),
+  text: z.string().min(1),
+  detailRef: z
+    .strictObject({
+      traceId: idSchema,
+      stepId: idSchema,
+      seq: z.number().int().nonnegative(),
+    })
+    .optional(),
+  /** 探索模式下模型的一句理由，界面必须标注来源「模型理由」。 */
+  modelReason: z.string().min(1).optional(),
+});
+export type ProgressLine = z.infer<typeof progressLineSchema>;
+
+export const conversationItemSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('user_goal'),
+    itemId: idSchema,
+    text: z.string().min(1),
+    mode: runModeSchema,
+    at: z.iso.datetime(),
+  }),
+  z.strictObject({
+    kind: z.literal('user_correction'),
+    itemId: idSchema,
+    text: z.string().min(1),
+    receipt: z.lazy(() => correctionReceiptSchema).optional(),
+    at: z.iso.datetime(),
+  }),
+  z.strictObject({
+    kind: z.literal('agent_progress'),
+    itemId: idSchema,
+    runId: idSchema,
+    lines: z.array(progressLineSchema),
+    at: z.iso.datetime(),
+  }),
+  z.strictObject({
+    kind: z.literal('agent_conclusion'),
+    itemId: idSchema,
+    runId: idSchema,
+    terminal: terminalStateSchema,
+    summary: z.string().min(1),
+    at: z.iso.datetime(),
+  }),
+  z.strictObject({
+    kind: z.literal('card'),
+    itemId: idSchema,
+    cardRef: cardRefSchema,
+    anchorItemId: idSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('system_notice'),
+    itemId: idSchema,
+    severity: z.enum(['info', 'warning', 'error', 'privacy']),
+    text: z.string().min(1),
+    actions: noticeSchema.shape.actions,
+    at: z.iso.datetime(),
+  }),
+]);
+export type ConversationItem = z.infer<typeof conversationItemSchema>;
+
+export const sessionSummarySchema = z.strictObject({
+  sessionId: idSchema,
+  title: z.string().min(1),
+  mode: runModeSchema,
+  lastRun: z
+    .strictObject({
+      runId: idSchema,
+      terminal: terminalStateSchema.optional(),
+      at: z.iso.datetime(),
+    })
+    .optional(),
+  updatedAt: z.iso.datetime(),
+});
+export type SessionSummary = z.infer<typeof sessionSummarySchema>;
+
+export const runSummarySchema = z.strictObject({
+  runId: idSchema,
+  mode: runModeSchema,
+  startedAt: z.iso.datetime(),
+  terminal: terminalStateSchema.optional(),
+  reportRef: idSchema.optional(),
+});
+export type RunSummary = z.infer<typeof runSummarySchema>;
+
+export const sequencedRunEventSchema = z.strictObject({
+  seq: z.number().int().nonnegative(),
+  event: runEventSchema,
+});
+export type SequencedRunEvent = z.infer<typeof sequencedRunEventSchema>;
+
+/**
+ * 一批连续事件：升序、连续、无空洞（TRD §7.2）。主进程合批后分配 seq，渲染进程只
+ * 信任这个连续性；任何越界批次直接判 `IPC_PAYLOAD_INVALID`。
+ */
+export const runEventBatchSchema = z
+  .strictObject({
+    runId: idSchema,
+    seqFrom: z.number().int().nonnegative(),
+    seqTo: z.number().int().nonnegative(),
+    events: z.array(sequencedRunEventSchema).min(1),
+    emittedAt: z.iso.datetime(),
+  })
+  .superRefine((batch, ctx) => {
+    let expected = batch.seqFrom;
+    for (const entry of batch.events) {
+      if (entry.seq !== expected) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events'],
+          message: `expected seq ${expected}, got ${entry.seq}`,
+        });
+        return;
+      }
+      if (entry.event.runId !== batch.runId) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events'],
+          message: `event.runId ${entry.event.runId} does not match batch.runId ${batch.runId}`,
+        });
+        return;
+      }
+      expected += 1;
+    }
+    if (batch.seqTo !== expected - 1) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['seqTo'],
+        message: `seqTo ${batch.seqTo} does not match the last event seq ${expected - 1}`,
+      });
+    }
+  });
+export type RunEventBatch = z.infer<typeof runEventBatchSchema>;
+
+export const runSnapshotSchema = z.strictObject({
+  report: runReportSchema,
+  lastSeq: z.number().int().nonnegative(),
+  recent: z.array(sequencedRunEventSchema),
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+});
+export type RunSnapshot = z.infer<typeof runSnapshotSchema>;
+
+/* --------------------------------------------------------------- goal / mode */
+
+export const goalSubmitRequestSchema = z
+  .strictObject({
+    sessionId: idSchema.optional(),
+    text: z.string().min(1),
+    mode: runModeSchema,
+    workflowRef: workflowRefSchema.optional(),
+    budget: budgetPolicySchema.optional(),
+    windowBindingId: idSchema.optional(),
+  })
+  .superRefine((request, ctx) => {
+    if (request.mode === 'explore' && request.budget === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['budget'],
+        message: 'explore needs an explicit budget (PRD §9.2)',
+      });
+    }
+    if (request.mode === 'rerun' && request.workflowRef === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workflowRef'],
+        message: 'rerun needs a workflowRef',
+      });
+    }
+  });
+export type GoalSubmitRequest = z.infer<typeof goalSubmitRequestSchema>;
+
+export const goalAcceptanceSchema = z.strictObject({
+  sessionId: idSchema,
+  messageId: idSchema,
+  runId: idSchema.optional(),
+  accepted: z.boolean(),
+  warnings: z.array(noticeSchema).optional(),
+  code: errorCodeSchema.optional(),
+});
+export type GoalAcceptance = z.infer<typeof goalAcceptanceSchema>;
+
+/* ---------------------------------------------------- correction / stop / resume */
+
+export const CORRECTION_BOUNDARIES = ['before_input', 'waiting', 'after_input'] as const;
+export const CORRECTION_EFFECTS = ['immediate', 'next_decision', 'after_verify'] as const;
+
+export const correctionRequestSchema = z.strictObject({
+  runId: idSchema,
+  text: z.string().min(1),
+  refs: z.array(evidenceRefSchema).optional(),
+});
+export type CorrectionRequest = z.infer<typeof correctionRequestSchema>;
+
+export const correctionReceiptSchema = z
+  .strictObject({
+    accepted: z.boolean(),
+    boundary: z.enum(CORRECTION_BOUNDARIES),
+    effectAt: z.enum(CORRECTION_EFFECTS),
+    /** 仅 `after_verify`：当前步骤 `timeoutMs` 的剩余值，界面不写死时间。 */
+    maxWaitMs: z.number().int().positive().optional(),
+  })
+  .superRefine((receipt, ctx) => {
+    if (receipt.effectAt === 'after_verify' && receipt.maxWaitMs === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['maxWaitMs'],
+        message: 'after_verify receipts carry the remaining wait',
+      });
+    }
+    if (receipt.effectAt !== 'after_verify' && receipt.maxWaitMs !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['maxWaitMs'],
+        message: 'maxWaitMs only applies to the after_verify boundary',
+      });
+    }
+  });
+export type CorrectionReceipt = z.infer<typeof correctionReceiptSchema>;
+
+export const stopReceiptSchema = z.strictObject({
+  stopRequestedAt: z.iso.datetime(),
+  boundary: z.enum(CORRECTION_BOUNDARIES),
+});
+export type StopReceipt = z.infer<typeof stopReceiptSchema>;
+
+export const resumeReceiptSchema = z.strictObject({
+  resumed: z.boolean(),
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+});
+export type ResumeReceipt = z.infer<typeof resumeReceiptSchema>;
+
+/* ----------------------------------------------------------- authorization */
+
+export const authorizationDecisionSchema = z.strictObject({
+  authId: idSchema,
+  scope: z.strictObject({
+    runId: idSchema,
+    stepId: idSchema,
+    workflowVersion: idSchema.optional(),
+  }),
+  /** v1.1 只允许一次性授权或拒绝，不提供版本内复用（TRD §7.10A）。 */
+  decision: z.enum(['approve_once', 'deny']),
+});
+export type AuthorizationDecision = z.infer<typeof authorizationDecisionSchema>;
+
+export const authReceiptSchema = z.strictObject({
+  authId: idSchema,
+  decision: z.enum(['approve_once', 'deny']),
+  recordedAt: z.iso.datetime(),
+});
+export type AuthReceipt = z.infer<typeof authReceiptSchema>;
+
+/* ------------------------------------------------------------------ candidate */
+
+export const candidateEvidenceSchema = evidenceRefSchema.extend({
+  available: z.boolean(),
+  frameSha256: contentHashSchema.optional(),
+});
+export type CandidateEvidence = z.infer<typeof candidateEvidenceSchema>;
+
+export const publishBlockerSchema = z.strictObject({
+  code: errorCodeSchema,
+  detail: idSchema.optional(),
+  message: z.string().min(1),
+});
+export type PublishBlocker = z.infer<typeof publishBlockerSchema>;
+
+export const candidateViewSchema = z.strictObject({
+  candidate: candidateSchema,
+  evidence: z.array(candidateEvidenceSchema),
+  publishBlockers: z.array(publishBlockerSchema),
+});
+export type CandidateView = z.infer<typeof candidateViewSchema>;
+
+/** diff 路径不得触碰元数据与权限子树（与 `contracts/candidate.ts` 同一条规则）。 */
+const FORBIDDEN_EDIT_SEGMENTS: Readonly<Record<string, true>> = {
+  permissions: true,
+  version: true,
+  schemaVersion: true,
+  candidateId: true,
+};
+
+export const candidateEditRequestSchema = z
+  .strictObject({
+    candidateId: idSchema,
+    edits: z.array(
+      z.strictObject({
+        path: idSchema,
+        op: z.enum(['replace', 'add', 'remove']),
+        value: z.unknown().optional(),
+      }),
+    ),
+  })
+  .superRefine((request, ctx) => {
+    for (const edit of request.edits) {
+      if (edit.path.split('/').some((segment) => FORBIDDEN_EDIT_SEGMENTS[segment] === true)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['edits'],
+          message: 'edits must not touch metadata or permission fields',
+        });
+        return;
+      }
+    }
+  });
+export type CandidateEditRequest = z.infer<typeof candidateEditRequestSchema>;
+
+export const publishedRefSchema = z.strictObject({
+  candidateId: idSchema,
+  version: idSchema,
+  publishedAt: z.iso.datetime(),
+  contentHash: contentHashSchema.optional(),
+});
+export type PublishedRef = z.infer<typeof publishedRefSchema>;
+
+/* ------------------------------------------------------- capability / budget */
+
+export const capabilitySnapshotSchema = z.strictObject({
+  binding: z
+    .strictObject({
+      windowTitle: z.string(),
+      windowClass: idSchema,
+      clientArea: clientAreaSchema,
+      dpi: z.number().positive(),
+      windowMode: windowModeSchema,
+    })
+    .optional(),
+  probe: inputProbeResultSchema.optional(),
+  cache: z
+    .strictObject({
+      hit: z.boolean(),
+      keyHash: contentHashSchema,
+      verifiedAt: z.iso.datetime().optional(),
+    })
+    .optional(),
+  foregroundConsent: z
+    .strictObject({ grantedAt: z.iso.datetime(), scope: idSchema })
+    .optional(),
+  lastError: z
+    .strictObject({
+      code: errorCodeSchema,
+      detail: idSchema.optional(),
+      message: z.string().min(1),
+    })
+    .optional(),
+});
+export type CapabilitySnapshot = z.infer<typeof capabilitySnapshotSchema>;
+
+export const capabilityEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('probe.progress'),
+    jobId: idSchema,
+    attempt: probeAttemptSchema,
+  }),
+  z.strictObject({
+    type: z.literal('probe.completed'),
+    jobId: idSchema,
+    result: inputProbeResultSchema,
+  }),
+  z.strictObject({ type: z.literal('window.lost'), code: errorCodeSchema }),
+]);
+export type CapabilityEvent = z.infer<typeof capabilityEventSchema>;
+
+export const scheduleSummarySchema = z.strictObject({
+  scheduleId: idSchema,
+  name: z.string().min(1),
+  enabled: z.boolean(),
+  nextRunAt: z.iso.datetime().optional(),
+  lastResult: z.enum(['succeeded', 'failed', 'stopped', 'missed']).optional(),
+  lockedBy: idSchema.optional(),
+});
+export type ScheduleSummary = z.infer<typeof scheduleSummarySchema>;
+
+export const activitySummarySchema = z.strictObject({
+  runs: z.number().int().nonnegative(),
+  succeeded: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  stopped: z.number().int().nonnegative(),
+  modelCalls: z.number().int().nonnegative(),
+  tokens: z.number().int().nonnegative(),
+  /** 价目未知时为 `null`，界面显示「—」。 */
+  costUsd: z.number().nonnegative().nullable(),
+});
+export type ActivitySummary = z.infer<typeof activitySummarySchema>;
+
+/* ------------------------------------------------------------------- session */
+
+export const sessionViewSchema = z.strictObject({
+  session: sessionSummarySchema,
+  items: z.array(conversationItemSchema),
+  runs: z.array(runSummarySchema),
+  candidates: z.array(candidateViewSchema),
+  activeRun: runSnapshotSchema.optional(),
+});
+export type SessionView = z.infer<typeof sessionViewSchema>;
+
+/* ------------------------------------------------------------------ channels */
+
+const emptyRequest = z.strictObject({});
+/** 无返回值的通道在 JSON 线上回传 `null`（`undefined` 无法序列化）。 */
+const voidResponse = z.null();
+
+/** invoke 通道 → 请求/响应载荷。键即通道名，顺序与 TRD §7.2 表格一致。 */
+export const IPC_INVOKE_CHANNELS = {
+  'lingyi:session:list': { request: emptyRequest, response: z.array(sessionSummarySchema) },
+  'lingyi:session:open': {
+    request: z.strictObject({ sessionId: idSchema }),
+    response: sessionViewSchema,
+  },
+  'lingyi:goal:submit': { request: goalSubmitRequestSchema, response: goalAcceptanceSchema },
+  'lingyi:run:subscribe': {
+    request: z.strictObject({
+      runId: idSchema,
+      fromSeq: z.number().int().nonnegative(),
+    }),
+    response: z.strictObject({ lastSeq: z.number().int().nonnegative() }),
+  },
+  'lingyi:run:snapshot': {
+    request: z.strictObject({ runId: idSchema }),
+    response: runSnapshotSchema,
+  },
+  'lingyi:run:correct': {
+    request: correctionRequestSchema,
+    response: correctionReceiptSchema,
+  },
+  'lingyi:run:stop': { request: z.strictObject({ runId: idSchema }), response: stopReceiptSchema },
+  'lingyi:run:interruptStep': {
+    request: z.strictObject({ runId: idSchema }),
+    response: cancelStepResultSchema,
+  },
+  'lingyi:run:pause': { request: z.strictObject({ runId: idSchema }), response: voidResponse },
+  'lingyi:run:resume': {
+    request: z.strictObject({ runId: idSchema }),
+    response: resumeReceiptSchema,
+  },
+  'lingyi:candidate:get': {
+    request: z.strictObject({ candidateId: idSchema }),
+    response: candidateViewSchema,
+  },
+  'lingyi:candidate:edit': {
+    request: candidateEditRequestSchema,
+    response: z.strictObject({ candidateId: idSchema }),
+  },
+  'lingyi:candidate:publish': {
+    request: z.strictObject({
+      candidateId: idSchema,
+      acknowledgedBadges: z.array(z.string().min(1)),
+    }),
+    response: publishedRefSchema,
+  },
+  'lingyi:candidate:reject': {
+    request: z.strictObject({ candidateId: idSchema, reason: z.string().min(1).optional() }),
+    response: voidResponse,
+  },
+  'lingyi:auth:respond': {
+    request: authorizationDecisionSchema,
+    response: authReceiptSchema,
+  },
+  'lingyi:capability:get': { request: emptyRequest, response: capabilitySnapshotSchema },
+  'lingyi:capability:listWindows': {
+    request: windowFilterSchema,
+    response: z.array(windowSummarySchema),
+  },
+  'lingyi:capability:bind': {
+    request: windowTargetSchema,
+    response: z.strictObject({ jobId: idSchema }),
+  },
+  'lingyi:capability:reprobe': {
+    request: z.strictObject({ reason: z.enum(['user_request', 'input_anomaly']) }),
+    response: z.strictObject({ jobId: idSchema }),
+  },
+  'lingyi:budget:get': {
+    request: z.strictObject({ runId: idSchema.optional() }),
+    response: z.strictObject({
+      policy: budgetPolicySchema,
+      snapshot: budgetSnapshotSchema,
+    }),
+  },
+  'lingyi:schedule:list': { request: emptyRequest, response: z.array(scheduleSummarySchema) },
+  'lingyi:activity:today': { request: emptyRequest, response: activitySummarySchema },
+} as const;
+
+/** event 通道：只允许主进程 → 渲染进程。 */
+export const IPC_EVENT_CHANNELS = {
+  'lingyi:run:event': runEventBatchSchema,
+  'lingyi:capability:event': capabilityEventSchema,
+} as const;
+
+export type InvokeChannelName = keyof typeof IPC_INVOKE_CHANNELS;
+export type EventChannelName = keyof typeof IPC_EVENT_CHANNELS;
+export type InvokeRequestOf<C extends InvokeChannelName> = z.infer<
+  (typeof IPC_INVOKE_CHANNELS)[C]['request']
+>;
+export type InvokeResponseOf<C extends InvokeChannelName> = z.infer<
+  (typeof IPC_INVOKE_CHANNELS)[C]['response']
+>;
+
+export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannelName[];
+export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
+
+const CHANNEL_NAME_PATTERN = /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity):[a-z][A-Za-z]*$/;
+
+export function isInvokeChannel(channel: string): channel is InvokeChannelName {
+  return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);
+}
+
+export function isEventChannel(channel: string): channel is EventChannelName {
+  return Object.hasOwn(IPC_EVENT_CHANNELS, channel);
+}
+
+export type IpcFailure = {
+  ok: false;
+  code: 'IPC_CHANNEL_UNKNOWN' | 'IPC_PAYLOAD_INVALID' | 'IPC_RESPONSE_INVALID';
+  message: string;
+  issues?: readonly string[];
+};
+
+function issuesOf(error: z.ZodError): readonly string[] {
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`);
+}
+
+/**
+ * 渲染进程侧请求校验：通道不在白名单 → `IPC_CHANNEL_UNKNOWN`；载荷不合法 →
+ * `IPC_PAYLOAD_INVALID`。preload 与主进程会再校验一次（TRD §7.2）。
+ */
+export function parseInvokeRequest<C extends InvokeChannelName>(
+  channel: C,
+  payload: unknown,
+): { ok: true; channel: C; payload: InvokeRequestOf<C> } | IpcFailure;
+export function parseInvokeRequest(
+  channel: string,
+  payload: unknown,
+): { ok: true; channel: InvokeChannelName; payload: unknown } | IpcFailure;
+export function parseInvokeRequest(
+  channel: string,
+  payload: unknown,
+): { ok: true; channel: InvokeChannelName; payload: unknown } | IpcFailure {
+  if (!CHANNEL_NAME_PATTERN.test(channel) || !isInvokeChannel(channel)) {
+    return { ok: false, code: ERROR.IPC_CHANNEL_UNKNOWN, message: `unknown channel: ${channel}` };
+  }
+  const parsed = IPC_INVOKE_CHANNELS[channel].request.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: ERROR.IPC_PAYLOAD_INVALID,
+      message: `invalid payload for ${channel}`,
+      issues: issuesOf(parsed.error),
+    };
+  }
+  return { ok: true, channel, payload: parsed.data };
+}
+
+/** 渲染进程侧响应校验：`IPC_RESPONSE_INVALID` 时允许重试一次（TRD §7.2）。 */
+export function parseInvokeResult<C extends InvokeChannelName>(
+  channel: C,
+  raw: unknown,
+): { ok: true; data: InvokeResponseOf<C> } | IpcFailure {
+  // Indexing the literal map with a generic key yields a union of all response
+  // schemas; runtime validation still uses the requested channel's schema, and the
+  // result is narrowed back to `InvokeResponseOf<C>` at the return.
+  const responseSchema: z.ZodType = IPC_INVOKE_CHANNELS[channel].response;
+  const envelope = ipcResultSchema(responseSchema).safeParse(raw);
+  if (!envelope.success) {
+    return {
+      ok: false,
+      code: ERROR.IPC_RESPONSE_INVALID,
+      message: `invalid response for ${channel}`,
+      issues: issuesOf(envelope.error),
+    };
+  }
+  if (!envelope.data.ok) {
+    return {
+      ok: false,
+      code: ERROR.IPC_RESPONSE_INVALID,
+      message: `error envelope for ${channel}: ${envelope.data.message}`,
+    };
+  }
+  return { ok: true, data: envelope.data.data as InvokeResponseOf<C> };
+}
+
+/** 事件通道校验；`lingyi:run:event` 的批次连续性由 `runEventBatchSchema` 保证。 */
+export function parseEventPayload(
+  channel: EventChannelName,
+  payload: unknown,
+): { ok: true; payload: RunEventBatch | CapabilityEvent } | IpcFailure {
+  const parsed = IPC_EVENT_CHANNELS[channel].safeParse(payload);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: ERROR.IPC_PAYLOAD_INVALID,
+      message: `invalid event payload for ${channel}`,
+      issues: issuesOf(parsed.error),
+    };
+  }
+  return { ok: true, payload: parsed.data };
+}
+
+/** 运行状态枚举的中文键集合，供文案字典做键完整性检查。 */
+export const RUN_STATES = runStateSchema.options;
+export const SIDE_EFFECT_LEVELS = sideEffectLevelSchema.options;
+

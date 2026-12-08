@@ -1,0 +1,33 @@
+[
+  {
+    "mode": "post_message",
+    "status": "verified",
+    "accepted": true,
+    "stateChanged": true,
+    "cursorMoved": false,
+    "unexpectedWindowChanges": [],
+    "errorCode": null
+  },
+  {
+    "mode": "send_message_with_window_pos",
+    "status": "verified",
+    "accepted": true,
+    "stateChanged": true,
+    "cursorMoved": false,
+    "unexpectedWindowChanges": [],
+    "errorCode": null
+  },
+  {
+    "mode": "anchored_touch",
+    "status": "verified",
+    "accepted": true,
+    "stateChanged": true,
+    "cursorMoved": false,
+    "unexpectedWindowChanges": [
+      "z_order",
+      "layered",
+      "opacity"
+    ],
+    "errorCode": null
+  }
+]

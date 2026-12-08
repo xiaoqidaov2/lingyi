@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-2",
+  "status": "passed",
+  "conclusion": "点击成功且后置断言成立：主菜单 → Settings → 返回，两次状态变化均被断言证明",
+  "evidence": {
+    "inputMode": "post_message",
+    "cursorMoved": false,
+    "transitions": [
+      {
+        "from": "main-menu",
+        "to": "settings",
+        "assertion": "画面哈希改变"
+      },
+      {
+        "from": "settings",
+        "to": "main-menu",
+        "assertion": "Escape 与返回箭头均生效"
+      }
+    ]
+  }
+}

@@ -1,0 +1,751 @@
+import type { CandidateOrigin } from '../../contracts/candidate.js';
+import type {
+  BudgetPolicy,
+  BudgetSnapshot,
+  PendingSideEffect,
+  RunState,
+} from '../../contracts/run.js';
+import type { WorkflowRef } from '../../contracts/workflow.js';
+import type { RunMode, SideEffectLevel, TerminalState } from '../../contracts/common.js';
+import type { AgentAction } from '../../contracts/model.js';
+import type { ErrorCode } from '../../contracts/errors.js';
+import type {
+  CandidateView,
+  CapabilityEvent,
+  CapabilitySnapshot,
+  ConversationItem,
+  CorrectionReceipt,
+  Notice,
+  ProgressLine,
+  PublishedRef,
+  SequencedRunEvent,
+  SessionSummary,
+} from '../ipc/channels.js';
+
+/**
+ * 渲染进程状态形状（TRD §7.8）。本轮只落类型、初始值与纯 reducer，不引入 zustand；
+ * 接入运行时后由 zustand 持有这些值并原样复用 reducer。
+ *
+ * 所有跨窗口事实来自 IPC；store 不复制主进程数据成第二事实源。可选字段一律写成
+ * `T | undefined`（显式必填）而不是 `?:`，配合 `exactOptionalPropertyTypes` 让归并函数
+ * 能整体重建状态对象，不必逐个判断键是否存在。
+ */
+
+/* --------------------------------------------------------------------- runs */
+
+export const SEVEN_PHASES = [
+  'Probing',
+  'Observing',
+  'Deciding',
+  'Guarding',
+  'Acting',
+  'Verifying',
+  'Done',
+] as const;
+
+export type SevenPhase = (typeof SEVEN_PHASES)[number];
+
+/**
+ * 七步进度条下标。子状态（Paused / AwaitingAuthorization / CorrectionPending /
+ * PendingSideEffectConfirmation）不推进进度条，保留最后一次主阶段的位置；`Idle` 为 -1。
+ */
+export function phaseBarIndex(phase: RunState): number | undefined {
+  switch (phase) {
+    case 'Idle':
+      return -1;
+    case 'Probing':
+    case 'Observing':
+    case 'Deciding':
+    case 'Guarding':
+    case 'Acting':
+    case 'Verifying':
+    case 'Done':
+      return SEVEN_PHASES.indexOf(phase);
+    case 'Failed':
+    case 'Aborted':
+    case 'BudgetExhausted':
+      return SEVEN_PHASES.length - 1;
+    case 'Paused':
+    case 'AwaitingAuthorization':
+    case 'CorrectionPending':
+    case 'PendingSideEffectConfirmation':
+      return undefined;
+  }
+}
+
+export type CurrentStepView = {
+  stepId: string;
+  actionKind: AgentAction['kind'] | undefined;
+  /** 第 N 轮；`verify.completed` 携带权威值，其余事件按同一步骤递增。 */
+  attempt: number;
+  sideEffect: SideEffectLevel;
+  dispatched: boolean;
+};
+
+export type RunCounters = {
+  decisions: number;
+  modelCalls: number;
+  guardRejections: number;
+  dispatches: number;
+  verifyFailures: number;
+};
+
+export type RunTerminalView = {
+  state: TerminalState;
+  errorCode: ErrorCode | undefined;
+  reason: string | undefined;
+  reportRef: string | undefined;
+};
+
+export type NoProgressView = {
+  windowStepCount: number;
+  repeatedActionCount: number;
+  at: string;
+};
+
+export type CorrectionChipView = {
+  boundary: CorrectionReceipt['boundary'];
+  effectAt: CorrectionReceipt['effectAt'];
+  maxWaitMs: number | undefined;
+  /** 已收到主进程回执为 false；本地 pending chip 为 true（TRD §7.8「待确认 + 权威回执」）。 */
+  pending: boolean;
+  at: string;
+};
+
+/** 事件流状态：缺口时显示「最后已知状态」，不假装仍在实时推进（TRD §7.4）。 */
+export type StreamState = 'live' | 'reconnecting';
+
+export type RunViewState = {
+  runId: string;
+  mode: RunMode | undefined;
+  workflowRef: WorkflowRef | undefined;
+  phase: RunState;
+  barIndex: number;
+  /** 已连续应用的最大 seq；0 表示尚无事件，事件 seq 从 1 开始。 */
+  lastSeq: number;
+  seqBuffer: Map<number, SequencedRunEvent>;
+  gapSinceSeq: number | undefined;
+  /** 缺口一批未补齐 → 停止应用并要求 `run:snapshot` 全量重建。 */
+  rebuildRequested: boolean;
+  stream: StreamState;
+  startedAt: string | undefined;
+  lastEventAt: string | undefined;
+  currentStep: CurrentStepView | undefined;
+  budget: BudgetSnapshot | undefined;
+  /** 四条预算条的满分来自策略；`run.started` 携带，`budget:get` 可覆盖。 */
+  budgetPolicy: BudgetPolicy | undefined;
+  pendingAuthIds: string[];
+  /** 授权卡按 `authId` 唯一，随运行记录一起失效（TRD §7.5.3）。 */
+  authorizationCards: Record<string, AuthorizationCardView>;
+  pendingSideEffects: PendingSideEffect[];
+  terminal: RunTerminalView | undefined;
+  correction: CorrectionChipView | undefined;
+  noProgress: NoProgressView | undefined;
+  lastFrameSha256: string | undefined;
+  lastCheckpointSeq: number | undefined;
+  counters: RunCounters;
+};
+
+export type RunCardStatus =
+  | 'running'
+  | 'awaiting_authorization'
+  | 'paused'
+  | 'pending_side_effect'
+  | 'done'
+  | 'failed'
+  | 'aborted'
+  | 'budget_exhausted';
+
+const TERMINAL_CARD_STATUS: Readonly<Record<TerminalState, RunCardStatus>> = {
+  Done: 'done',
+  Failed: 'failed',
+  Aborted: 'aborted',
+  BudgetExhausted: 'budget_exhausted',
+};
+
+/** 运行卡状态。阻断类状态优先于终止态：待确认副作用必须先被处理。 */
+export function runCardStatus(run: RunViewState): RunCardStatus {
+  if (run.pendingSideEffects.length > 0) return 'pending_side_effect';
+  if (run.pendingAuthIds.length > 0 || run.phase === 'AwaitingAuthorization') {
+    return 'awaiting_authorization';
+  }
+  if (run.phase === 'Paused') return 'paused';
+  if (run.terminal !== undefined) return TERMINAL_CARD_STATUS[run.terminal.state];
+  return 'running';
+}
+
+/** 运行卡渲染投影（TRD §7.5.1）。可用操作由状态推导，视图层不再自行判断。 */
+export type RunCardView = {
+  runId: string;
+  status: RunCardStatus;
+  phase: RunState;
+  barIndex: number;
+  mode: RunMode | undefined;
+  workflowLabel: string | undefined;
+  stream: StreamState;
+  currentStep: CurrentStepView | undefined;
+  budget: BudgetSnapshot | undefined;
+  terminal: RunTerminalView | undefined;
+  pendingSideEffects: PendingSideEffect[];
+  pendingAuthIds: string[];
+  correction: CorrectionChipView | undefined;
+  noProgress: NoProgressView | undefined;
+  lastFrameSha256: string | undefined;
+  canStop: boolean;
+  canPause: boolean;
+  canInterruptStep: boolean;
+  canResume: boolean;
+  canConfirmSideEffect: boolean;
+  canRerun: boolean;
+  canGenerateRepair: boolean;
+  canExportDiagnostics: boolean;
+};
+
+/** 停止是安全动作，任何未终止状态都保留入口（TRD §7.5.1）。 */
+const STOPPABLE: Readonly<Record<RunCardStatus, true | undefined>> = {
+  running: true,
+  awaiting_authorization: true,
+  paused: true,
+  pending_side_effect: true,
+  done: undefined,
+  failed: undefined,
+  aborted: undefined,
+  budget_exhausted: undefined,
+};
+
+export function deriveRunCard(run: RunViewState): RunCardView {
+  const status = runCardStatus(run);
+  const terminal =
+    status === 'done' || status === 'failed' || status === 'aborted' || status === 'budget_exhausted';
+  // 探索模式没有 Workflow；复跑/录制显示 `id@version`（TRD §7.5.1「执行对象」）。
+  const workflowLabel =
+    run.workflowRef === undefined
+      ? undefined
+      : `${run.workflowRef.id}@${run.workflowRef.version}`;
+  return {
+    runId: run.runId,
+    status,
+    phase: run.phase,
+    barIndex: run.barIndex,
+    mode: run.mode,
+    workflowLabel,
+    stream: run.stream,
+    currentStep: run.currentStep,
+    budget: run.budget,
+    terminal: run.terminal,
+    pendingSideEffects: run.pendingSideEffects,
+    pendingAuthIds: run.pendingAuthIds,
+    correction: run.correction,
+    noProgress: run.noProgress,
+    lastFrameSha256: run.lastFrameSha256,
+    canStop: STOPPABLE[status] === true,
+    canPause: status === 'running',
+    canInterruptStep: status === 'running',
+    canResume: status === 'paused',
+    canConfirmSideEffect: status === 'pending_side_effect',
+    canRerun: terminal,
+    canGenerateRepair: status === 'failed',
+    canExportDiagnostics: terminal,
+  };
+}
+
+/* --------------------------------------------------------- authorization card */
+
+export type AuthorizationCardStatus = 'pending' | 'approved' | 'denied' | 'invalid';
+
+export type AuthorizationInvalidReason = 'run_ended' | 'version_changed' | 'digest_mismatch';
+
+export type AuthorizationCardView = {
+  authId: string;
+  runId: string;
+  stepId: string;
+  actionDigest: string;
+  sideEffect: SideEffectLevel;
+  workflowVersion: string | undefined;
+  status: AuthorizationCardStatus;
+  issuedAt: string;
+  recordedAt: string | undefined;
+  invalidReason: AuthorizationInvalidReason | undefined;
+};
+
+/* -------------------------------------------------------------- candidate card */
+
+export type CandidateCardStatus =
+  | 'draft'
+  | 'verifying'
+  | 'ready_for_review'
+  | 'published'
+  | 'rejected'
+  | 'read_only_migration'
+  /** Skill 候选在排队/活跃/搁置期：仅展示，不提供任何审查操作。 */
+  | 'not_reviewable';
+
+/** Workflow 候选状态 → 卡片状态；迁移变体单独置为只读（PRD §6.4）。 */
+const WORKFLOW_CARD_STATUS: Readonly<Record<string, CandidateCardStatus>> = {
+  draft: 'draft',
+  verifying: 'verifying',
+  ready_for_review: 'ready_for_review',
+  published: 'published',
+  rejected: 'rejected',
+};
+
+/** Skill 候选状态 → 卡片状态；只有 ready_for_review 之后才允许审查操作。 */
+const SKILL_CARD_STATUS: Readonly<Record<string, CandidateCardStatus>> = {
+  queued: 'not_reviewable',
+  active: 'not_reviewable',
+  shelved: 'not_reviewable',
+  ready_for_review: 'ready_for_review',
+  published: 'published',
+  rejected: 'rejected',
+};
+
+export type CandidateCardView = {
+  candidateId: string;
+  candidateType: 'workflow' | 'skill';
+  /** Skill 候选没有来源字段（只有 Workflow 有 compile/repair/evolution/migration）。 */
+  origin: CandidateOrigin | undefined;
+  /** 契约原始状态；卡片状态另见 `cardStatus`。 */
+  status: CandidateView['candidate']['status'];
+  cardStatus: CandidateCardStatus;
+  badges: readonly string[];
+  blockers: CandidateView['publishBlockers'];
+  evidence: CandidateView['evidence'];
+  validation: { runs: number; passRate: number; performedAt: string | undefined } | undefined;
+  uncertaintyCount: number;
+  /** 编辑生成新候选后指向新 ID，旧卡保留可追溯（TRD §7.5.2）。 */
+  supersededBy: string | undefined;
+  published: PublishedRef | undefined;
+  rejectionReason: string | undefined;
+  canEdit: boolean;
+  canPublish: boolean;
+  canReject: boolean;
+  canRerun: boolean;
+  canExport: boolean;
+  readOnly: boolean;
+};
+
+/* ------------------------------------------------------------------- notices */
+
+export type RunNoticeKind = 'stream_gap' | 'snapshot_rebuilt';
+
+export type RunNotice = {
+  noticeId: string;
+  kind: RunNoticeKind;
+  runId: string;
+  at: string;
+};
+
+/* ------------------------------------------------------------------- stores */
+
+export type RunStoreState = {
+  runs: Record<string, RunViewState>;
+  notices: RunNotice[];
+};
+
+export type SessionStoreState = {
+  sessions: SessionSummary[];
+  currentSessionId: string | undefined;
+  items: ConversationItem[];
+  draft: string;
+};
+
+export type CandidateStoreState = {
+  cards: Record<string, CandidateCardView>;
+  openCandidateId: string | undefined;
+};
+
+export type CapabilityStoreState = {
+  snapshot: CapabilitySnapshot | undefined;
+  probeJobId: string | undefined;
+  lastError: Notice | undefined;
+  /** 探测进度只保留最近一次尝试，完整历史在主进程。 */
+  lastProbeAttempt: CapabilityEvent | undefined;
+};
+
+export type UiSheet = 'assets' | 'versions' | 'logs' | 'settings' | 'schedules';
+
+export type UiToast = {
+  toastId: string;
+  severity: Notice['severity'];
+  textKey: string;
+};
+
+export type UiStoreState = {
+  leftWidth: number;
+  rightCollapsed: boolean;
+  openSheet: UiSheet | undefined;
+  collapsedSections: Record<string, boolean>;
+  toasts: UiToast[];
+};
+
+export type GuiState = {
+  session: SessionStoreState;
+  run: RunStoreState;
+  candidate: CandidateStoreState;
+  capability: CapabilityStoreState;
+  ui: UiStoreState;
+};
+
+export const LEFT_RAIL_MIN_WIDTH = 240;
+export const LEFT_RAIL_MAX_WIDTH = 360;
+export const LEFT_RAIL_DEFAULT_WIDTH = 280;
+
+export function initialRunView(runId: string): RunViewState {
+  return {
+    runId,
+    mode: undefined,
+    workflowRef: undefined,
+    phase: 'Idle',
+    barIndex: -1,
+    lastSeq: 0,
+    seqBuffer: new Map(),
+    gapSinceSeq: undefined,
+    rebuildRequested: false,
+    stream: 'live',
+    startedAt: undefined,
+    lastEventAt: undefined,
+    currentStep: undefined,
+    budget: undefined,
+    budgetPolicy: undefined,
+    pendingAuthIds: [],
+    authorizationCards: {},
+    pendingSideEffects: [],
+    terminal: undefined,
+    correction: undefined,
+    noProgress: undefined,
+    lastFrameSha256: undefined,
+    lastCheckpointSeq: undefined,
+    counters: { decisions: 0, modelCalls: 0, guardRejections: 0, dispatches: 0, verifyFailures: 0 },
+  };
+}
+
+export function initialGuiState(): GuiState {
+  return {
+    session: { sessions: [], currentSessionId: undefined, items: [], draft: '' },
+    run: { runs: {}, notices: [] },
+    candidate: { cards: {}, openCandidateId: undefined },
+    capability: {
+      snapshot: undefined,
+      probeJobId: undefined,
+      lastError: undefined,
+      lastProbeAttempt: undefined,
+    },
+    ui: {
+      leftWidth: LEFT_RAIL_DEFAULT_WIDTH,
+      rightCollapsed: false,
+      openSheet: undefined,
+      collapsedSections: {},
+      toasts: [],
+    },
+  };
+}
+
+/* ------------------------------------------------------- session store reducers */
+
+export function setSessions(
+  state: SessionStoreState,
+  sessions: readonly SessionSummary[],
+): SessionStoreState {
+  return { ...state, sessions: [...sessions] };
+}
+
+export function setCurrentSession(
+  state: SessionStoreState,
+  sessionId: string | undefined,
+): SessionStoreState {
+  return { ...state, currentSessionId: sessionId };
+}
+
+export function setDraft(state: SessionStoreState, draft: string): SessionStoreState {
+  return { ...state, draft };
+}
+
+/** 对话项按 `itemId` 原位替换，不重复插入（TRD §7.4 卡片插入与更新规则）。 */
+export function upsertConversationItem(
+  state: SessionStoreState,
+  item: ConversationItem,
+): SessionStoreState {
+  const index = state.items.findIndex((existing) => existing.itemId === item.itemId);
+  if (index === -1) return { ...state, items: [...state.items, item] };
+  const items = [...state.items];
+  items[index] = item;
+  return { ...state, items };
+}
+
+/** 一次运行一组进展行：追加到既有 `agent_progress`，不逐事件刷气泡。 */
+export function appendProgressLines(
+  state: SessionStoreState,
+  itemId: string,
+  lines: readonly ProgressLine[],
+): SessionStoreState {
+  const index = state.items.findIndex((item) => item.itemId === itemId);
+  const existing = index === -1 ? undefined : state.items[index];
+  if (existing === undefined || existing.kind !== 'agent_progress') return state;
+  const items = [...state.items];
+  items[index] = { ...existing, lines: [...existing.lines, ...lines] };
+  return { ...state, items };
+}
+
+/* ------------------------------------------------------ candidate store reducers */
+
+/** `CandidateView` → 卡片投影：可用操作与阻塞原因一次算清，视图不再二次判断。 */
+export function deriveCandidateCard(view: CandidateView): CandidateCardView {
+  const { candidate } = view;
+  const origin = candidate.candidateType === 'workflow' ? candidate.origin : undefined;
+  const migration = origin === 'migration';
+  const cardStatus: CandidateCardStatus = migration
+    ? 'read_only_migration'
+    : candidate.candidateType === 'workflow'
+      ? WORKFLOW_CARD_STATUS[candidate.status] ?? 'draft'
+      : SKILL_CARD_STATUS[candidate.status] ?? 'not_reviewable';
+  const reviewable = cardStatus === 'ready_for_review';
+  const badges = candidate.badges ?? [];
+  return {
+    candidateId: candidate.candidateId,
+    candidateType: candidate.candidateType,
+    origin,
+    status: candidate.status,
+    cardStatus,
+    badges: [...badges],
+    blockers: [...view.publishBlockers],
+    evidence: [...view.evidence],
+    validation:
+      candidate.candidateType === 'workflow' && candidate.validation !== undefined
+        ? {
+            runs: candidate.validation.runs,
+            passRate: candidate.validation.passRate,
+            performedAt: candidate.validation.performedAt,
+          }
+        : undefined,
+    uncertaintyCount: candidate.candidateType === 'workflow' ? candidate.uncertainty.length : 0,
+    supersededBy: undefined,
+    published: undefined,
+    rejectionReason: undefined,
+    // 迁移候选只可查看、导出与回滚（PRD §6.4）。
+    canEdit: reviewable && !migration && candidate.candidateType === 'workflow',
+    canPublish: reviewable && !migration && view.publishBlockers.length === 0,
+    canReject: reviewable && !migration,
+    canRerun: candidate.status === 'published' && !migration,
+    canExport: true,
+    readOnly: !reviewable || migration,
+  };
+}
+
+export function upsertCandidateCard(
+  state: CandidateStoreState,
+  view: CandidateView,
+): CandidateStoreState {
+  const card = deriveCandidateCard(view);
+  const previous = state.cards[card.candidateId];
+  const merged: CandidateCardView =
+    previous === undefined
+      ? card
+      : {
+          ...card,
+          // 编辑链、发布回执与拒绝原因由各自 reducer 维护，重新拉取不得清空。
+          supersededBy: previous.supersededBy,
+          published: previous.published,
+          rejectionReason: previous.rejectionReason,
+        };
+  return { ...state, cards: { ...state.cards, [merged.candidateId]: merged } };
+}
+
+export function setOpenCandidate(
+  state: CandidateStoreState,
+  candidateId: string | undefined,
+): CandidateStoreState {
+  return { ...state, openCandidateId: candidateId };
+}
+
+/**
+ * 卡片内编辑生成新 Candidate（TRD §7.5.2）：旧卡保留并指向新 ID，新卡随后由
+ * `candidate:get` 填充。未知来源 ID 不臆造卡片。
+ */
+export function applyCandidateEditResult(
+  state: CandidateStoreState,
+  fromCandidateId: string,
+  newCandidateId: string,
+): CandidateStoreState {
+  const previous = state.cards[fromCandidateId];
+  if (previous === undefined) return state;
+  return {
+    ...state,
+    cards: {
+      ...state.cards,
+      [fromCandidateId]: { ...previous, supersededBy: newCandidateId },
+    },
+    openCandidateId: newCandidateId,
+  };
+}
+
+/** 发布回执：`candidate:publish` 以 `candidateId` 幂等，重复回执不改变卡片。 */
+export function applyPublishedReceipt(
+  state: CandidateStoreState,
+  ref: PublishedRef,
+): CandidateStoreState {
+  const previous = state.cards[ref.candidateId];
+  if (previous === undefined) return state;
+  if (previous.published !== undefined) return state;
+  return {
+    ...state,
+    cards: {
+      ...state.cards,
+      [ref.candidateId]: {
+        ...previous,
+        status: 'published',
+        cardStatus: 'published',
+        published: ref,
+        canEdit: false,
+        canPublish: false,
+        canReject: false,
+        canRerun: previous.cardStatus !== 'read_only_migration',
+        readOnly: true,
+      },
+    },
+  };
+}
+
+export function applyRejectedReceipt(
+  state: CandidateStoreState,
+  candidateId: string,
+  reason: string | undefined,
+): CandidateStoreState {
+  const previous = state.cards[candidateId];
+  if (previous === undefined) return state;
+  if (previous.cardStatus === 'rejected') return state;
+  return {
+    ...state,
+    cards: {
+      ...state.cards,
+      [candidateId]: {
+        ...previous,
+        status: 'rejected',
+        cardStatus: 'rejected',
+        rejectionReason: reason,
+        canEdit: false,
+        canPublish: false,
+        canReject: false,
+        canRerun: false,
+        readOnly: true,
+      },
+    },
+  };
+}
+
+/* ------------------------------------------------- authorization card reducers */
+
+export function applyAuthReceipt(
+  state: RunViewState,
+  authId: string,
+  decision: 'approve_once' | 'deny',
+  recordedAt: string,
+): RunViewState {
+  const previous = state.authorizationCards[authId];
+  if (previous === undefined) return state;
+  // 重复提交返回首次结果（TRD §7.2 幂等）。
+  if (previous.status !== 'pending') return state;
+  const status: AuthorizationCardStatus = decision === 'approve_once' ? 'approved' : 'denied';
+  return {
+    ...state,
+    pendingAuthIds: state.pendingAuthIds.filter((id) => id !== authId),
+    authorizationCards: {
+      ...state.authorizationCards,
+      [authId]: { ...previous, status, recordedAt },
+    },
+  };
+}
+
+/** 运行结束、版本变化或动作摘要不匹配 → 卡片只读并注明「授权已失效」。 */
+export function invalidateAuthorizationCards(
+  state: RunViewState,
+  reason: AuthorizationInvalidReason,
+): RunViewState {
+  let changed = false;
+  const cards: Record<string, AuthorizationCardView> = { ...state.authorizationCards };
+  for (const [authId, card] of Object.entries(state.authorizationCards)) {
+    if (card.status !== 'pending') continue;
+    cards[authId] = { ...card, status: 'invalid', invalidReason: reason };
+    changed = true;
+  }
+  if (!changed) return state;
+  return {
+    ...state,
+    authorizationCards: cards,
+    pendingAuthIds: state.pendingAuthIds.filter((id) => cards[id]?.status === 'pending'),
+  };
+}
+
+/** 授权卡与提交的决策必须同源（runId/stepId 与动作摘要）。 */
+export function matchesAuthorizationCard(
+  card: AuthorizationCardView,
+  decision: { scope: { runId: string; stepId: string } },
+): boolean {
+  return card.status === 'pending' && card.runId === decision.scope.runId && card.stepId === decision.scope.stepId;
+}
+
+/* -------------------------------------------------- capability store reducers */
+
+export function applyCapabilityEvent(
+  state: CapabilityStoreState,
+  event: CapabilityEvent,
+): CapabilityStoreState {
+  switch (event.type) {
+    case 'probe.progress':
+      return { ...state, probeJobId: event.jobId, lastProbeAttempt: event };
+    case 'probe.completed': {
+      const snapshot = state.snapshot;
+      return {
+        ...state,
+        probeJobId: event.jobId,
+        snapshot: { ...(snapshot ?? {}), probe: event.result },
+      };
+    }
+    case 'window.lost':
+      return {
+        ...state,
+        lastError: {
+          severity: 'error',
+          code: event.code,
+          text: '窗口已丢失，需要重新选择窗口',
+        },
+      };
+  }
+}
+
+export function setCapabilitySnapshot(
+  state: CapabilityStoreState,
+  snapshot: CapabilitySnapshot,
+): CapabilityStoreState {
+  return { ...state, snapshot };
+}
+
+/* ------------------------------------------------------------- ui reducers */
+
+export function setLeftWidth(state: UiStoreState, width: number): UiStoreState {
+  const clamped = Math.min(LEFT_RAIL_MAX_WIDTH, Math.max(LEFT_RAIL_MIN_WIDTH, Math.round(width)));
+  return { ...state, leftWidth: clamped };
+}
+
+export function setRightCollapsed(state: UiStoreState, collapsed: boolean): UiStoreState {
+  return { ...state, rightCollapsed: collapsed };
+}
+
+export function setOpenSheet(state: UiStoreState, sheet: UiSheet | undefined): UiStoreState {
+  return { ...state, openSheet: sheet };
+}
+
+export function toggleSection(state: UiStoreState, sectionId: string): UiStoreState {
+  const current = state.collapsedSections[sectionId] ?? false;
+  return { ...state, collapsedSections: { ...state.collapsedSections, [sectionId]: !current } };
+}
+
+export function pushToast(state: UiStoreState, toast: UiToast): UiStoreState {
+  if (state.toasts.some((existing) => existing.toastId === toast.toastId)) return state;
+  return { ...state, toasts: [...state.toasts, toast] };
+}
+
+export function dismissToast(state: UiStoreState, toastId: string): UiStoreState {
+  const toasts = state.toasts.filter((toast) => toast.toastId !== toastId);
+  if (toasts.length === state.toasts.length) return state;
+  return { ...state, toasts };
+}

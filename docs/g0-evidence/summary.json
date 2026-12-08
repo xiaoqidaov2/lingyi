@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "game": "game.slay-the-spire-2",
+  "summary": {
+    "total": 10,
+    "passed": 7,
+    "blocked": 3,
+    "failed": 0
+  },
+  "items": [
+    {
+      "item": "G0-0",
+      "status": "passed",
+      "conclusion": "参考任务选定：杀戮尖塔2 v0.107.1（Godot，单机回合制卡牌）"
+    },
+    {
+      "item": "G0-1",
+      "status": "passed",
+      "conclusion": "截图有效且随界面变化：frame_pool 1281x720，PNG 有效，界面切换后哈希改变"
+    },
+    {
+      "item": "G0-2",
+      "status": "passed",
+      "conclusion": "点击成功且后置断言成立：主菜单 → Settings → 返回，两次状态变化均被断言证明"
+    },
+    {
+      "item": "G0-3",
+      "status": "passed",
+      "conclusion": "≥2 种后台输入方式可用：post_message、send_message_with_window_pos 均被断言证明，光标未移动"
+    },
+    {
+      "item": "G0-4",
+      "status": "passed",
+      "conclusion": "版本锚定：MaaFramework v5.14.2（四段可读），绑定 @maaxyz/maa-node 5.14.2"
+    },
+    {
+      "item": "G0-5",
+      "status": "passed",
+      "conclusion": "anchored_touch 可用但会改动 z_order/layered/opacity；已记录，不选为首选方式"
+    },
+    {
+      "item": "G0-6",
+      "status": "blocked",
+      "conclusion": "Electron 打包未做，G4 前补"
+    },
+    {
+      "item": "G0-7",
+      "status": "blocked",
+      "conclusion": "设备宿主进程尚未实现，崩溃注入无法执行"
+    },
+    {
+      "item": "G0-8",
+      "status": "blocked",
+      "conclusion": "LGPL 合规记录草案未落盘"
+    },
+    {
+      "item": "G0-9",
+      "status": "passed",
+      "conclusion": "探测副作用：post_message 与 send_message_with_window_pos 均无非预期变化；anchored_touch 的窗口变化已单列并记录"
+    }
+  ]
+}

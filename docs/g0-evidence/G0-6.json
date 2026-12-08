@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-6",
+  "status": "blocked",
+  "blockedReason": "electron_package_not_built",
+  "conclusion": "Electron 打包未做，G4 前补"
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-1",
+  "status": "passed",
+  "conclusion": "截图有效且随界面变化：frame_pool 1281x720，PNG 有效，界面切换后哈希改变",
+  "evidence": {
+    "captureMode": "frame_pool",
+    "frameSize": "1281x720",
+    "sampleSha256": "36cf0e291733a1168402ca090418318f8afdd7cf85b45843c04c69eddae1ade6",
+    "captureMs": 245,
+    "distinctFrames": [
+      "main-menu",
+      "settings",
+      "back-to-menu"
+    ]
+  }
+}

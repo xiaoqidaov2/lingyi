@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-4",
+  "status": "passed",
+  "conclusion": "版本锚定：MaaFramework v5.14.2（四段可读），绑定 @maaxyz/maa-node 5.14.2",
+  "evidence": {
+    "maaFramework": "v5.14.2",
+    "binding": {
+      "package": "@maaxyz/maa-node",
+      "version": "5.14.2"
+    },
+    "windowEnum": "Win32Controller.find() 可用",
+    "windowCount": 18
+  }
+}

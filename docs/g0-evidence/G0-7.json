@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-7",
+  "status": "blocked",
+  "blockedReason": "device_host_not_implemented",
+  "conclusion": "设备宿主进程尚未实现，崩溃注入无法执行"
+}

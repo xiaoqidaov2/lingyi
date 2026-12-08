@@ -1,0 +1,80 @@
+{
+  "status": "verified",
+  "inputMode": "post_message",
+  "keyMode": "post_message",
+  "captureMode": "frame_pool",
+  "cacheHit": false,
+  "cacheKeyHash": "14679e4f13679a3d5ff24c7a4cc0e4d596ed52b5cb7d95e4d99a2e737d049d71",
+  "anchoredTouch": "disabled",
+  "attempts": [
+    {
+      "mode": "post_message",
+      "accepted": true,
+      "stateChanged": true,
+      "foregroundChanged": false,
+      "cursorMoved": false,
+      "unexpectedWindowChanges": []
+    }
+  ],
+  "before": {
+    "frame": {
+      "sha256": "f6f174b872934e2852a5c29b2058670a9d4b631c98d002f2097ae90dd8395e39",
+      "relPath": "device/frames/f6f174b872934e2852a5c29b2058670a9d4b631c98d002f2097ae90dd8395e39.png",
+      "width": 1281,
+      "height": 720,
+      "space": "screenshot",
+      "kind": "full",
+      "capturedAt": "2026-12-08T15:52:24.233Z"
+    },
+    "window": {
+      "windowExists": true,
+      "minimized": false,
+      "foregroundHwndHex": "0x006F083A",
+      "topmost": false,
+      "zOrderKey": "normal:prev=0x009F0494:next=0x00F706F0",
+      "layered": false,
+      "opacity": null,
+      "cursor": {
+        "x": 1352,
+        "y": 1037
+      },
+      "clientArea": {
+        "width": 1922,
+        "height": 1080
+      },
+      "dpi": 96,
+      "sampledAt": "2026-12-08T15:52:24.255Z"
+    }
+  },
+  "after": {
+    "frame": {
+      "sha256": "00e5beee967f49b8e060f0ff2bc1ec9be31386510b1196cfe6830e57686d90d6",
+      "relPath": "device/frames/00e5beee967f49b8e060f0ff2bc1ec9be31386510b1196cfe6830e57686d90d6.png",
+      "width": 1281,
+      "height": 720,
+      "space": "screenshot",
+      "kind": "full",
+      "capturedAt": "2026-12-08T15:52:24.423Z"
+    },
+    "window": {
+      "windowExists": true,
+      "minimized": false,
+      "foregroundHwndHex": "0x006F083A",
+      "topmost": false,
+      "zOrderKey": "normal:prev=0x009F0494:next=0x00F706F0",
+      "layered": false,
+      "opacity": null,
+      "cursor": {
+        "x": 1352,
+        "y": 1037
+      },
+      "clientArea": {
+        "width": 1922,
+        "height": 1080
+      },
+      "dpi": 96,
+      "sampledAt": "2026-12-08T15:52:24.444Z"
+    }
+  },
+  "decidedAt": "2026-12-08T15:52:24.445Z"
+}

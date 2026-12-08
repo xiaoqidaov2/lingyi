@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-5",
+  "status": "passed",
+  "conclusion": "anchored_touch 可用但会改动 z_order/layered/opacity；已记录，不选为首选方式",
+  "evidence": {
+    "anchoredTouch": {
+      "mode": "anchored_touch",
+      "status": "verified",
+      "accepted": true,
+      "stateChanged": true,
+      "cursorMoved": false,
+      "unexpectedWindowChanges": [
+        "z_order",
+        "layered",
+        "opacity"
+      ],
+      "errorCode": null
+    },
+    "decision": "首选 post_message，次选 send_message_with_window_pos"
+  }
+}

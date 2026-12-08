@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-0",
+  "status": "passed",
+  "conclusion": "参考任务选定：杀戮尖塔2 v0.107.1（Godot，单机回合制卡牌）",
+  "evidence": {
+    "game": "Slay the Spire 2",
+    "version": "v0.107.1",
+    "exe": "SlayTheSpire2.exe",
+    "windowClass": "Engine",
+    "launchArgs": [
+      "--rendering-driver",
+      "vulkan"
+    ],
+    "d3d12Note": "D3D12 在 R9 200 上 DXGI_ERROR_DEVICE_HUNG，改用 Vulkan",
+    "profileHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+  }
+}

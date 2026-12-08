@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "item": "G0-9",
+  "status": "passed",
+  "conclusion": "探测副作用：post_message 与 send_message_with_window_pos 均无非预期变化；anchored_touch 的窗口变化已单列并记录",
+  "evidence": {
+    "unexpectedChanges": {
+      "post_message": [],
+      "send_message_with_window_pos": [],
+      "anchored_touch": [
+        "z_order",
+        "layered",
+        "opacity"
+      ]
+    }
+  }
+}

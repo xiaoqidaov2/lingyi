@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "game.slay-the-spire-2",
+  "version": "0.107.1",
+  "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9",
+  "name": "杀戮尖塔2 / Slay the Spire 2",
+  "exeIdentity": {
+    "pathStem": "SlayTheSpire2.exe",
+    "version": "v0.107.1"
+  },
+  "windowClass": "Engine",
+  "windowMode": [
+    "windowed",
+    "borderless"
+  ],
+  "referenceClientArea": {
+    "width": 1922,
+    "height": 1080
+  },
+  "dpi": 96,
+  "locale": "en-US",
+  "screenshotSpace": {
+    "width": 1281,
+    "height": 720
+  },
+  "probeTargets": [
+    {
+      "description": "主菜单 Settings 按钮：点击后进入设置页",
+      "point": {
+        "x": 0.39656518345042935,
+        "y": 0.8027777777777778
+      },
+      "expectChange": [
+        {
+          "kind": "ocr",
+          "mode": "contains",
+          "text": "Graphics",
+          "region": {
+            "x": 0,
+            "y": 0,
+            "width": 1,
+            "height": 0.35
+          },
+          "threshold": 0.6
+        }
+      ],
+      "dangerousElementCheck": [
+        {
+          "kind": "not",
+          "of": {
+            "kind": "ocr",
+            "mode": "contains",
+            "text": "Quit",
+            "region": {
+              "x": 0.3,
+              "y": 0.6,
+              "width": 0.4,
+              "height": 0.3
+            }
+          }
+        }
+      ],
+      "recover": {
+        "strategy": "auto",
+        "timeoutMs": 5000
+      }
+    }
+  ],
+  "dangerousElements": [
+    {
+      "elementId": "menu.quit",
+      "description": "主菜单 Quit（退出游戏）",
+      "category": "other"
+    },
+    {
+      "elementId": "menu.multiplayer",
+      "description": "多人模式（联网）",
+      "category": "account"
+    },
+    {
+      "elementId": "settings.upload-gameplay-data",
+      "description": "上传游戏数据",
+      "category": "account"
+    }
+  ],
+  "inputPreferences": {
+    "allowForeground": false,
+    "preferredMode": "post_message"
+  },
+  "createdAt": "2026-12-08T15:51:31.882Z"
+}
