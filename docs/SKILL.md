@@ -1,0 +1,78 @@
+# SKILL 规范 v0.1
+
+skill = **可复用的确定性流程** + 前置条件 + 验证规则。它是本项目唯一的核心资产：模型可以换，skill 留下来。
+
+## 生命周期
+
+```
+record → compile → verify → publish → reuse → evolve
+ 会话      编译       回放断言    注册表     复用     版本迭代
+```
+
+1. **record**：Agent 会话录制，产出 trace（帧、动作、时间戳、模型输出）。
+2. **compile**：把 trace 压成确定性步骤，模型只保留在 fallback 里。
+3. **verify**：回放 N 次，断言全过才算通过。
+4. **publish**：写入注册表，带版本与前置条件。
+5. **reuse**：下次同场景直接跑，零模型调用。
+6. **evolve**：游戏更新导致断言失败 → 标记 stale → 重新录制 → 发新版本。
+
+## 结构
+
+```json
+{
+  "id": "game.daily_commission",
+  "version": "1.2.0",
+  "title": "领取每日委托",
+  "platform": "android",
+  "game": {
+    "package": "com.example.game",
+    "resolution": [1920, 1080],
+    "aspect": "16:9"
+  },
+  "preconditions": [{ "type": "screen_contains", "text": "委托", "timeout_ms": 5000 }],
+  "steps": [
+    { "op": "tap", "x": 0.5, "y": 0.82, "wait_ms": 800 },
+    { "op": "wait_until", "screen_contains": "完成", "timeout_ms": 30000 },
+    { "op": "swipe", "from": [0.8, 0.5], "to": [0.2, 0.5], "duration_ms": 300 }
+  ],
+  "assertions": [{ "after": 2, "type": "screen_contains", "text": "完成" }],
+  "fallback": {
+    "model": "any",
+    "prompt": "当前界面与预期不符，请判断下一步并只输出一个动作"
+  },
+  "stats": {
+    "replays": 12,
+    "pass_rate": 1.0,
+    "avg_duration_ms": 18400
+  }
+}
+```
+
+## 硬规则
+
+| 规则                                 | 原因                 |
+| ------------------------------------ | -------------------- |
+| 坐标一律用**相对值 0–1**             | 分辨率变化不失效     |
+| 每步必须带 `timeout_ms`              | 卡死可恢复           |
+| 每个 skill 至少一条 `assertion`      | 没有断言就不算验证过 |
+| `fallback` 只能有一个模型调用点      | 热路径零成本         |
+| `version` 语义化，破坏性变更升 major | 复用方要能锁版本     |
+| 游戏包名 + 分辨率写进 `game`         | 前置条件可判定       |
+
+## 验证规则
+
+- 回放 **≥3 次**，`pass_rate` 必须 1.0 才可 publish。
+- 断言失败 → 该版本标记 `stale`，不进注册表。
+- 连续 7 天无失败 → 可提升为 `stable`。
+
+## 演进
+
+- 用户会话产生新路径 → compile 成 **candidate** 版本，不覆盖 stable。
+- candidate 通过验证后由人工或规则提升。
+- 同一 skill 的多个版本并存，按 `version` 锁定。
+
+## 不做
+
+- 不做自然语言步骤（不可验证）。
+- 不把模型输出直接存进步骤（不可复现）。
+- 不在 skill 里写绝对坐标、窗口标题、进程名。

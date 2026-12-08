@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+artifacts/
+*.log
+*.tmp
+.tmp-*
+.env
+.env.*
+.DS_Store
+Thumbs.db
+
+# MaaFramework binaries are fetched per release, never committed.
+resources/maa/*
+!resources/maa/.gitkeep

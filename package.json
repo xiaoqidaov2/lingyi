@@ -1,0 +1,25 @@
+{
+  "name": "lingyi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LingYi — an agent harness for game UIs",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "npm run build && node --test \"dist/test/**/*.test.js\""
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}
