@@ -1,0 +1,663 @@
+{
+  "schemaVersion": 1,
+  "source": "docs/TRD.md §8.3",
+  "updatedAt": "2026-12-08T19:30:00.000Z",
+  "note": "故障矩阵登记表。每行必须绑定一个归属门（gate）与复跑门（rerunGate），并给出真实存在的测试文件与测试名。TRD §8.9A 规定：G1 只保留运行时用例，迁移/编译归 G2，Skill 门控与 Canary 归 G3。gate 不是 G1 的行在 G1 阶段只登记、不要求已有测试。",
+  "gates": {
+    "G1": "运行时：设备、护栏、预算、模型、Trace、恢复、IPC、上下文",
+    "G2": "编译闭环：迁移、progressFields、导入校验、Workflow 语义",
+    "G3": "模型闭环：Skill 门控、Canary、进化与修复",
+    "G4": "发布：打包、合规、安装"
+  },
+  "rows": [
+    {
+      "id": "F-01",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "编译/升级/导入：Workflow 缺 progressFields",
+      "expected": "CANDIDATE_INVALID / progress_fields_missing / missing",
+      "tests": [
+        {
+          "file": "test/compiler/compile.test.ts",
+          "name": "unusable progressFields reject with CANDIDATE_INVALID and a subReason"
+        }
+      ]
+    },
+    {
+      "id": "F-02",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "同上：progressFields 为空数组",
+      "expected": "CANDIDATE_INVALID / progress_fields_missing / empty",
+      "tests": [
+        {
+          "file": "test/compiler/compile.test.ts",
+          "name": "unusable progressFields reject with CANDIDATE_INVALID and a subReason"
+        }
+      ]
+    },
+    {
+      "id": "F-03",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "同上：引用状态账本未知字段",
+      "expected": "CANDIDATE_INVALID / progress_fields_missing / unknown_field",
+      "tests": [
+        {
+          "file": "test/compiler/compile.test.ts",
+          "name": "unusable progressFields reject with CANDIDATE_INVALID and a subReason"
+        }
+      ]
+    },
+    {
+      "id": "F-04",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "同上：只引用时钟/动画等无关字段",
+      "expected": "CANDIDATE_INVALID / progress_fields_missing / unrelated",
+      "tests": [
+        {
+          "file": "test/compiler/compile.test.ts",
+          "name": "unusable progressFields reject with CANDIDATE_INVALID and a subReason"
+        }
+      ]
+    },
+    {
+      "id": "F-05",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "同上：noProgressWindowSteps 缺失或为 2 / 21",
+      "expected": "CANDIDATE_INVALID / progress_config_invalid",
+      "tests": [
+        {
+          "file": "test/loop/no-progress.test.ts",
+          "name": "the window range and threshold are validated"
+        }
+      ]
+    },
+    {
+      "id": "F-06",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "导入：schemaVersion 高于当前支持",
+      "expected": "CONTRACT_SCHEMA_VERSION_UNSUPPORTED",
+      "tests": [
+        {
+          "file": "test/trace/resume.test.ts",
+          "name": "rejects an unsupported checkpoint schema version before touching the device"
+        }
+      ],
+      "note": "当前覆盖的是 checkpoint 版本；Skill/Workflow 包导入版本校验属 G2 待补"
+    },
+    {
+      "id": "F-07",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "导入：缺失 schemaVersion，走旧包只读审查",
+      "expected": "只读审查；progressFields 不合格回到 F-01–F-04",
+      "tests": [
+        {
+          "file": "test/compiler/compile.test.ts",
+          "name": "migration candidates stay read-only and unpublishable"
+        }
+      ]
+    },
+    {
+      "id": "F-08",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "导入：CHECKS.json 校验和不符",
+      "expected": "STORE_CHECKSUM_MISMATCH",
+      "tests": [
+        {
+          "file": "test/trace/frame-store.test.ts",
+          "name": "rejects a frame whose declared hash does not match its bytes"
+        }
+      ],
+      "note": "帧级校验已覆盖；资产库 CHECKS.json 导入校验属 G2 待补"
+    },
+    {
+      "id": "F-09",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "Skill 包：结构非法",
+      "expected": "SKILL_PACKAGE_INVALID",
+      "tests": []
+    },
+    {
+      "id": "F-10",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "Skill 版本：同版本不同内容",
+      "expected": "SKILL_VERSION_CONFLICT",
+      "tests": []
+    },
+    {
+      "id": "F-11",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：环境指纹 7 个字段任一变化（参数化 7 组）",
+      "expected": "probe.completed.cacheHit=false",
+      "tests": [
+        {
+          "file": "test/probe/cache.test.ts",
+          "name": "F-11: every fingerprint field change produces a different cache key"
+        },
+        {
+          "file": "test/probe/cache.test.ts",
+          "name": "F-11: a stale key never reads another fingerprint record"
+        },
+        {
+          "file": "test/probe/cache.test.ts",
+          "name": "F-11: a verified record short-circuits probing with zero input"
+        }
+      ]
+    },
+    {
+      "id": "F-12",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：连续 2 次复跑首输入接口成功但后置断言不成立",
+      "expected": "WORKFLOW_ASSERTION_FAILED；缓存标记 suspect",
+      "tests": [
+        {
+          "file": "test/probe/cache.test.ts",
+          "name": "F-12: a suspect record is never reused as a hit"
+        },
+        {
+          "file": "test/probe/cache.test.ts",
+          "name": "F-12: marking suspect keeps the record but forces a re-probe next run"
+        },
+        {
+          "file": "test/probe/cache.test.ts",
+          "name": "F-12: a second failing run accumulates both run ids on the same record"
+        }
+      ]
+    },
+    {
+      "id": "F-13",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：无安全且可观察的探测目标",
+      "expected": "输入方式状态 unverified；探测点击数 0",
+      "tests": [
+        {
+          "file": "test/device/mock-device.test.ts",
+          "name": "probe without a safe target reports unverified and sends no input"
+        }
+      ]
+    },
+    {
+      "id": "F-14",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：AnchoredTouch 置顶/不透明度未恢复或被遮挡",
+      "expected": "停用该输入方式；探测不得标记已验证",
+      "tests": [
+        {
+          "file": "test/device/probe-residue.test.ts",
+          "name": "F-14: a probe with no window residue reports an empty change list"
+        },
+        {
+          "file": "test/device/probe-residue.test.ts",
+          "name": "F-14: a leftover topmost flag is recorded as an unexpected change"
+        },
+        {
+          "file": "test/device/probe-residue.test.ts",
+          "name": "F-14: a leftover opacity or layered style is recorded"
+        },
+        {
+          "file": "test/device/probe-residue.test.ts",
+          "name": "F-14: a client area change during the probe is recorded"
+        }
+      ]
+    },
+    {
+      "id": "F-15",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：截图黑帧 / 绑定层截图异常",
+      "expected": "DEVICE_CAPTURE_FAILED",
+      "tests": [
+        {
+          "file": "test/device/mock-device.test.ts",
+          "name": "screenshot faults surface as capture and timeout errors"
+        }
+      ]
+    },
+    {
+      "id": "F-16",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：绑定后窗口消失 / PID、类名、启动时间变化",
+      "expected": "DEVICE_WINDOW_LOST / DEVICE_BINDING_MISMATCH",
+      "tests": [
+        {
+          "file": "test/device/mock-device.test.ts",
+          "name": "bind pins hwnd, pid, class and client area; mismatches are rejected"
+        },
+        {
+          "file": "test/device/mock-device.test.ts",
+          "name": "key requires keys and refuses input once the window is lost"
+        }
+      ]
+    },
+    {
+      "id": "F-17",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：运行中帧尺寸变化",
+      "expected": "DEVICE_GEOMETRY_UNSUPPORTED / frame_size_changed",
+      "tests": [
+        {
+          "file": "test/device/mock-device.test.ts",
+          "name": "frame size changes block input until the next screenshot"
+        }
+      ]
+    },
+    {
+      "id": "F-18",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "设备：等待中或发送边界调用 cancel",
+      "expected": "DEVICE_CANCELLED；在途发送记 unknown",
+      "tests": [
+        {
+          "file": "test/device/mock-device.test.ts",
+          "name": "cancel aborts waits and rejects every new send before dispatch"
+        }
+      ]
+    },
+    {
+      "id": "F-19",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "运行时：纠正落在边界 A / B / C（三组）",
+      "expected": "cancelled_before_input / wait_ended / deferred_to_verify_boundary",
+      "tests": [
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-19: boundary A — no input sent cancels the step before Acting"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-19: boundary B — waiting ends the wait instead of cancelling"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-19: boundary C — input already sent defers to the verify boundary"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-19: an immediate cancel of a sent dangerous step needs confirmation"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-19: a correction is visible to the run on its next decision and never retracts input"
+        }
+      ]
+    },
+    {
+      "id": "F-20",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "运行时：立即中断已发输入的 readOnly / reversible 步骤",
+      "expected": "步标记 interrupted；只读重观察；不计无进展",
+      "tests": [
+        {
+          "file": "test/loop/no-progress.test.ts",
+          "name": "waits, loading and interrupted rounds are not counted"
+        }
+      ]
+    },
+    {
+      "id": "F-21",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "运行时：立即中断已发或结果未知的 irreversible / dangerous 步骤",
+      "expected": "side_effect.interrupted + pendingSideEffect；恢复返回 RUN_RESUME_BLOCKED",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "cancelling after the input was sent records a pending side effect for dangerous steps"
+        },
+        {
+          "file": "test/trace/resume.test.ts",
+          "name": "refuses resume while a possibly executed side effect is unconfirmed"
+        }
+      ]
+    },
+    {
+      "id": "F-22",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "护栏：探索或无人值守执行未授权 dangerous 动作",
+      "expected": "AUTHORIZATION_REQUIRED / dangerous_step_unconfirmed",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a dangerous action waits for authorization before input"
+        },
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a refused authorization sends nothing and commits the refusal"
+        }
+      ]
+    },
+    {
+      "id": "F-23",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "护栏：动作不在工具白名单",
+      "expected": "MODEL_TOOL_NOT_ALLOWED / unknown_tool",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a tool outside the whitelist is rejected with MODEL_TOOL_NOT_ALLOWED"
+        }
+      ]
+    },
+    {
+      "id": "F-24",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "护栏：坐标越界或锚点不可解析",
+      "expected": "MODEL_ACTION_INVALID / coordinate_out_of_bounds、anchor_not_found",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "an out-of-bounds coordinate is rejected before any input is sent"
+        },
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a tap whose anchor cannot be resolved is rejected by the guard, never dispatched"
+        }
+      ]
+    },
+    {
+      "id": "F-25",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "预算：步数 / 时长 / token / 费用分别耗尽（四组）",
+      "expected": "BUDGET_EXCEEDED / 对应 detail",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "budget exhaustion by steps ends in BudgetExhausted after the last allowed round"
+        },
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "budget exhaustion by duration is checked before the next decision"
+        },
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "budget exhaustion by tokens counts every model call usage"
+        },
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "budget exhaustion by cost uses reported pricing only"
+        }
+      ]
+    },
+    {
+      "id": "F-26",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "恢复：checkpoint 校验不匹配",
+      "expected": "WORKFLOW_CHECKPOINT_MISMATCH",
+      "tests": [
+        {
+          "file": "test/trace/checkpoint.test.ts",
+          "name": "a corrupt checkpoint throws instead of returning null"
+        }
+      ]
+    },
+    {
+      "id": "F-27",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "存储：原子写入期间杀子进程 / 注入 rename 失败",
+      "expected": "旧版本哈希不变；无半成品可见",
+      "tests": [
+        {
+          "file": "test/trace/checkpoint.test.ts",
+          "name": "a half-written tmp file never affects the committed checkpoint"
+        },
+        {
+          "file": "test/trace/frame-store.test.ts",
+          "name": "leaves no temp file behind after a successful write"
+        },
+        {
+          "file": "test/trace/trace-sink.test.ts",
+          "name": "recovers from a torn final append without losing committed steps"
+        }
+      ]
+    },
+    {
+      "id": "F-28",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "运行时：单字段无变化 / 仅 progressFields 全无变化 / 同动作重复 3 次",
+      "expected": "no_progress.detected",
+      "tests": [
+        {
+          "file": "test/loop/no-progress.test.ts",
+          "name": "five counted steps without progress trip the default window"
+        },
+        {
+          "file": "test/loop/no-progress.test.ts",
+          "name": "the same action repeated three times without progress stops earlier than the window"
+        },
+        {
+          "file": "test/loop/no-progress.test.ts",
+          "name": "a diff whose value did not actually change is reported as value_unchanged"
+        }
+      ]
+    },
+    {
+      "id": "F-29",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "运行时：被中断步骤与无进展计数",
+      "expected": "interrupted 不计入无进展步数，但进入诊断",
+      "tests": [
+        {
+          "file": "test/loop/no-progress.test.ts",
+          "name": "waits, loading and interrupted rounds are not counted"
+        }
+      ]
+    },
+    {
+      "id": "F-30",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "上下文：70% / 85% 触发压缩，且模型摘要失败（两组）",
+      "expected": "context.assembled.compressed=true, degraded=true",
+      "tests": [
+        {
+          "file": "test/loop/context.test.ts",
+          "name": "trajectory over its 20% share is trimmed and marked degraded"
+        },
+        {
+          "file": "test/loop/context.test.ts",
+          "name": "stale ledger entries are trimmed first and goal-linked fields survive"
+        }
+      ]
+    },
+    {
+      "id": "F-31",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "运行时：模型自报 done 但 goalAssertions 不成立",
+      "expected": "拒绝进入 Done",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a done action is only Done when the runtime goal assertions pass"
+        }
+      ]
+    },
+    {
+      "id": "F-32",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "模型：连续两次输出无法解析",
+      "expected": "MODEL_PARSE_FAILED；模型调用恰好 2 次",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "parse failure after the single retry fails the run with MODEL_PARSE_FAILED"
+        }
+      ]
+    },
+    {
+      "id": "F-33",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "模型：超时 / 鉴权失败 / 网络非 2xx / 图片能力不符（四组）",
+      "expected": "MODEL_TIMEOUT / MODEL_AUTH_FAILED / MODEL_REQUEST_FAILED / MODEL_CAPABILITY_UNSUPPORTED",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a model timeout ends the run with MODEL_TIMEOUT and no input"
+        },
+        {
+          "file": "test/loop/context.test.ts",
+          "name": "constraints and goal are never trimmed, and an impossible package fails loudly"
+        }
+      ],
+      "note": "超时与能力不符已覆盖；鉴权失败与网络非 2xx 两组待补"
+    },
+    {
+      "id": "F-34",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "Skill 门控①：A/B 分量对比与 strength 交换",
+      "expected": "选中 A；交换 strength 后结果不变",
+      "tests": []
+    },
+    {
+      "id": "F-35",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "Skill 门控②：与历史被拒候选相似度 >0.80",
+      "expected": "CANDIDATE_INVALID / rejected_direction_repeat",
+      "tests": []
+    },
+    {
+      "id": "F-36",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "Skill 门控③：包含 6 处原子编辑的候选",
+      "expected": "CANDIDATE_INVALID / edit_budget_exceeded",
+      "tests": []
+    },
+    {
+      "id": "F-37",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "Canary：证据 Trace 与候选池重叠；隔离后不足 3 条",
+      "expected": "badge canary_insufficient",
+      "tests": [
+        {
+          "file": "test/renderer/candidate-card.test.ts",
+          "name": "Canary 证据不足的 Skill 候选：红色徽标 + 发布禁用"
+        }
+      ],
+      "note": "当前只有卡片徽标展示；Canary 隔离逻辑本身属 G3"
+    },
+    {
+      "id": "F-38",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "Canary：同一 Skill 已有活跃候选时生成新候选",
+      "expected": "新候选排队；活跃候选数 ≤1",
+      "tests": []
+    },
+    {
+      "id": "F-39",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "进化/修复：缺证据引用或未确认即尝试发布",
+      "expected": "CANDIDATE_INVALID / evidence_ref_missing",
+      "tests": [
+        {
+          "file": "test/renderer/candidate-card.test.ts",
+          "name": "存在发布阻塞时发布按钮禁用且原因可见"
+        }
+      ]
+    },
+    {
+      "id": "F-40",
+      "gate": "G3",
+      "rerunGate": "G3",
+      "injectPoint": "修复/进化作业：尝试驱动设备或修改已发布资产",
+      "expected": "作业只读 Trace；零设备输入",
+      "tests": [
+        {
+          "file": "test/compiler/compile.test.ts",
+          "name": "diff paths stay inside the payload whitelist"
+        }
+      ]
+    },
+    {
+      "id": "F-41",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "IPC：未知通道 / 非法载荷",
+      "expected": "IPC_CHANNEL_UNKNOWN / IPC_PAYLOAD_INVALID",
+      "tests": [
+        {
+          "file": "test/renderer/ipc-router.test.ts",
+          "name": "入口：未知通道返回 IPC_CHANNEL_UNKNOWN，不进入服务层"
+        },
+        {
+          "file": "test/renderer/ipc-router.test.ts",
+          "name": "入口：多余字段被 strictObject 拒绝"
+        },
+        {
+          "file": "test/renderer/ipc-router.test.ts",
+          "name": "出口：合法通道返回成功信封，载荷过 response schema"
+        }
+      ]
+    },
+    {
+      "id": "F-42",
+      "gate": "G1",
+      "rerunGate": "G1",
+      "injectPoint": "调度：定时触发与手动启动同时发生",
+      "expected": "RUN_ALREADY_ACTIVE；单一 Loop",
+      "tests": [
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-42: a second start while one run is active is rejected with RUN_ALREADY_ACTIVE"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-42: the lock is released even when the run fails"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-42: after a run ends a new one can start"
+        },
+        {
+          "file": "test/loop/controller.test.ts",
+          "name": "F-42: cancelling the whole run aborts the signal the loop was given"
+        }
+      ]
+    },
+    {
+      "id": "F-43",
+      "gate": "G2",
+      "rerunGate": "G2",
+      "injectPoint": "导入：包内包含 dangerous 步骤",
+      "expected": "导入不自动运行；首次运行 AUTHORIZATION_REQUIRED",
+      "tests": [
+        {
+          "file": "test/loop/loop.test.ts",
+          "name": "a dangerous action waits for authorization before input"
+        }
+      ]
+    }
+  ]
+}

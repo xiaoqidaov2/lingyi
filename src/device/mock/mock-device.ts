@@ -152,6 +152,14 @@ export type MockDeviceOptions = {
   verifier?: ProbeVerifier;
   /** 覆盖 `queryWindowState` 的只读字段（用于副作用对比测试）。 */
   windowState?: Partial<Omit<WindowState, 'sampledAt'>>;
+  /**
+   * 第一次输入发送之后才生效的 `WindowState` 覆盖。
+   *
+   * 用于复现 `AnchoredTouch` 残留（TRD §6.4 副作用判定）：探测前是基线，
+   * 探测点击后窗口被置顶/变透明且没恢复。只写 `windowState` 不够，因为
+   * 前后两次采样都会读到同一个覆盖值，对比结果永远是“无变化”。
+   */
+  windowStateAfterFirstSend?: Partial<Omit<WindowState, 'sampledAt'>>;
 };
 
 /** 预设断言求值器：返回固定结果，供探测链测试使用（§6.8）。 */
@@ -345,6 +353,7 @@ export class MockDevice implements DevicePort {
   private readonly acceptedModes: Set<InputMode>;
   private readonly verifier: ProbeVerifier | undefined;
   private readonly windowStateOverrides: Partial<Omit<WindowState, 'sampledAt'>>;
+  private readonly windowStateAfterFirstSend: Partial<Omit<WindowState, 'sampledAt'>>;
   private readonly faults: MockFault[];
   private readonly calls: MockCall[] = [];
   private readonly cancellation = new AbortController();
@@ -371,6 +380,7 @@ export class MockDevice implements DevicePort {
     this.acceptedModes = new Set(options.acceptedModes ?? ['post_message']);
     this.verifier = options.verifier;
     this.windowStateOverrides = options.windowState ?? {};
+    this.windowStateAfterFirstSend = options.windowStateAfterFirstSend ?? {};
     this.faults = [...(options.faults ?? [])];
     this.frame = {
       width: options.frame?.width ?? 960,
@@ -683,6 +693,7 @@ export class MockDevice implements DevicePort {
         dpi: this.windowDef.dpi,
         sampledAt: this.nowIso(),
         ...this.windowStateOverrides,
+        ...(this.sendCount > 0 ? this.windowStateAfterFirstSend : {}),
       });
     });
   }
