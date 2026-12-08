@@ -1,0 +1,110 @@
+import type { ReactNode } from 'react';
+import { fill, T } from '../i18n/zh-CN.js';
+import type { AuthorizationCardView } from '../state/stores.js';
+import { Badge, Button } from './ui.js';
+
+/**
+ * 危险动作确认卡（设计规范 §5.3、TRD §7.5.3）。
+ *
+ * 首版只有「允许本次执行」与「拒绝」两种决策（TRD §7.10A），不提供版本内复用。
+ * 卡片状态只来自 `AuthorizationCardView.status`；运行结束/版本变化/摘要不匹配由状态层
+ * 置为 `invalid`，组件只显示原因，不自行推断。
+ */
+export type ConfirmCardProps = {
+  view: AuthorizationCardView;
+  actionLabel: string;
+  anchorLabel: string;
+  riskRule: string;
+  blockingRun: boolean;
+  onApprove: () => void;
+  onDeny: () => void;
+};
+
+export function ConfirmCard(props: ConfirmCardProps): ReactNode {
+  const { view } = props;
+  const pending = view.status === 'pending';
+  const tone = pending ? 'danger' : view.status === 'approved' ? 'accent' : 'neutral';
+  const statusText =
+    view.status === 'pending'
+      ? T.confirmCard.title
+      : view.status === 'approved'
+        ? T.confirmCard.approved
+        : view.status === 'denied'
+          ? T.confirmCard.denied
+          : T.confirmCard.invalid;
+
+  return (
+    <section
+      className="card"
+      data-tone={pending ? 'danger' : undefined}
+      data-card="authorization"
+      data-card-id={view.authId}
+      data-status={view.status}
+      role="region"
+      aria-label={`${T.confirmCard.title} · ${statusText}`}
+      aria-live={pending ? 'assertive' : 'polite'}
+    >
+      <header className="card-head">
+        <Badge tone={tone}>{statusText}</Badge>
+        {props.blockingRun && pending ? (
+          <Badge tone="danger">{T.confirmCard.blocking}</Badge>
+        ) : null}
+        <span className="card-head-spacer" />
+        <span className="card-meta">
+          {view.stepId} · {view.runId} · <code>{view.authId}</code>
+        </span>
+      </header>
+
+      <div className="action-summary">
+        <div>
+          <strong>{props.actionLabel}</strong> <Badge tone="danger">{T.sideEffect[view.sideEffect]}</Badge>
+        </div>
+        <div className="risk-line">{fill('{label}', { label: props.anchorLabel })}</div>
+      </div>
+
+      <div className="risk-line">
+        {T.confirmCard.scope}：{T.confirmCard.scopeOnce}
+      </div>
+      <div className="risk-line">
+        {T.confirmCard.risk}：<b>{props.riskRule}</b>
+        {T.confirmCard.riskIrreversible}，{T.confirmCard.riskImmediate}
+      </div>
+
+      {view.status === 'invalid' ? (
+        <div className="banner" data-severity="error" role="alert">
+          {T.confirmCard.invalid}
+          {view.invalidReason === undefined
+            ? null
+            : `：${T.confirmCard.invalidReason[view.invalidReason]}`}
+        </div>
+      ) : null}
+
+      {view.recordedAt === undefined ? null : (
+        <div className="card-meta">
+          {fill(T.confirmCard.approvedAt, {
+            time: new Date(view.recordedAt).toLocaleTimeString('zh-CN'),
+          })}
+        </div>
+      )}
+
+      <div className="button-row">
+        <Button variant="danger" onClick={props.onApprove} disabled={!pending}>
+          {T.confirmCard.allow}
+        </Button>
+        <Button onClick={props.onDeny} disabled={!pending}>
+          {T.confirmCard.deny}
+        </Button>
+        <span className="card-head-spacer" />
+        <span className="card-meta">
+          {view.workflowVersion === undefined
+            ? T.confirmCard.noAutoTimeout
+            : fill(T.confirmCard.boundVersion, { version: view.workflowVersion })}
+        </span>
+      </div>
+
+      <button type="button" className="evidence-toggle">
+        {T.confirmCard.evidence}
+      </button>
+    </section>
+  );
+}

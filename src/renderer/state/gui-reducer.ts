@@ -1,0 +1,344 @@
+import type {
+  CandidateView,
+  CapabilityEvent,
+  ConversationItem,
+  ProgressLine,
+  RunEventBatch,
+  SessionView,
+} from '../../contracts/ipc.js';
+import type { ActionDescriptor } from './action-labels.js';
+import { recordActionLabel } from './action-labels.js';
+import { applyRunEvent, rebuildRunView } from './apply-run-event.js';
+import {
+  appendProgressLines,
+  applyAuthReceipt,
+  applyCapabilityEvent,
+  applyPublishedReceipt,
+  applyRejectedReceipt,
+  type CandidateCardView,
+  deriveCandidateCard,
+  type GuiState,
+  initialGuiState,
+  initialRunView,
+  type RunViewState,
+  setCurrentSession,
+  setSessions,
+  upsertCandidateCard,
+  upsertConversationItem,
+} from './stores.js';
+
+/**
+ * GUI 应用状态与归并（TRD §7.8）：所有跨窗口事实来自 IPC，归并全部是纯函数。
+ *
+ * 组件不写状态机：事件先经 `applyRunEvent` 折叠成 `RunViewState`，卡片再经 `derive*`
+ * 投影。这里只负责「IPC 载荷 → store」，不做任何视觉判断，因此可以脱离浏览器测试。
+ */
+
+export type GuiDialog =
+  | { kind: 'publish'; candidateId: string }
+  | { kind: 'interrupt'; runId: string };
+
+export type GuiAppState = {
+  gui: GuiState;
+  /** 候选原始视图：卡片投影之外还需要 diff、版本链与危险步骤数。 */
+  candidateViews: Readonly<Record<string, CandidateView>>;
+  /** 步骤 → 动作描述（危险卡与运行卡的摘要文案）。 */
+  actionLabels: Readonly<Record<string, ActionDescriptor>>;
+  expanded: Readonly<Record<string, boolean>>;
+  runMenuOpen: string | undefined;
+  dialog: GuiDialog | undefined;
+  streamNotice: string | undefined;
+  /** 事件缺口无法补齐：App 收到后调用 `run:snapshot` 全量重建。 */
+  snapshotRequested: string | undefined;
+  ready: boolean;
+};
+
+export function initialAppState(): GuiAppState {
+  return {
+    gui: initialGuiState(),
+    candidateViews: {},
+    actionLabels: {},
+    expanded: {},
+    runMenuOpen: undefined,
+    dialog: undefined,
+    streamNotice: undefined,
+    snapshotRequested: undefined,
+    ready: false,
+  };
+}
+
+/** `session:open` 结果 → 会话、对话项、运行摘要与候选。 */
+export function applySessionView(state: GuiAppState, view: SessionView): GuiAppState {
+  let items: ConversationItem[] = [...view.items];
+  const runs: Record<string, RunViewState> = { ...state.gui.run.runs };
+  const candidates: Record<string, CandidateCardView> = { ...state.gui.candidate.cards };
+  const candidateViews: Record<string, CandidateView> = { ...state.candidateViews };
+  let actionLabels: Record<string, ActionDescriptor> = { ...state.actionLabels };
+
+  const active = view.activeRun;
+  if (active !== undefined) {
+    const rebuilt = rebuildRunView(
+      initialRunView(active.report.runId),
+      active.report,
+      active.recent,
+    );
+    runs[active.report.runId] = rebuilt;
+    for (const entry of active.recent) {
+      actionLabels = { ...recordActionLabel(actionLabels, entry.event) };
+    }
+    if (!items.some((item) => item.kind === 'card' && item.cardRef.cardType === 'run')) {
+      items = [
+        ...items,
+        {
+          kind: 'card',
+          itemId: `card-run-${active.report.runId}`,
+          cardRef: { cardType: 'run', id: active.report.runId },
+        },
+      ];
+    }
+  }
+
+  for (const candidate of view.candidates) {
+    candidates[candidate.candidate.candidateId] = deriveCandidateCard(candidate);
+    candidateViews[candidate.candidate.candidateId] = candidate;
+    if (
+      !items.some(
+        (item) =>
+          item.kind === 'card' &&
+          item.cardRef.cardType === 'candidate' &&
+          item.cardRef.id === candidate.candidate.candidateId,
+      )
+    ) {
+      items = [
+        ...items,
+        {
+          kind: 'card',
+          itemId: `card-candidate-${candidate.candidate.candidateId}`,
+          cardRef: { cardType: 'candidate', id: candidate.candidate.candidateId },
+        },
+      ];
+    }
+  }
+
+  return {
+    ...state,
+    ready: true,
+    gui: {
+      ...state.gui,
+      session: {
+        ...setSessions(state.gui.session, [view.session]),
+        ...setCurrentSession(state.gui.session, view.session.sessionId),
+        items,
+        draft: state.gui.session.draft,
+      },
+      run: { ...state.gui.run, runs },
+      candidate: { ...state.gui.candidate, cards: candidates },
+    },
+    candidateViews,
+    actionLabels,
+  };
+}
+
+export type RunBatchResult = {
+  state: GuiAppState;
+  /** 本次批次真正推进的 seq，便于测试断言「事件按序只应用一次」。 */
+  applied: number[];
+  buffered: number[];
+};
+
+/**
+ * 事件批 → 状态。批内 seq 必须连续（主进程已保证）；不连续时进入「最后已知状态」并
+ * 请求快照，不伪造推进。
+ */
+export function applyRunBatch(state: GuiAppState, batch: RunEventBatch): RunBatchResult {
+  let run = state.gui.run.runs[batch.runId] ?? initialRunView(batch.runId);
+  let actionLabels: Readonly<Record<string, ActionDescriptor>> = state.actionLabels;
+  const applied: number[] = [];
+  const buffered: number[] = [];
+  let snapshotRequested = state.snapshotRequested;
+  let streamNotice = state.streamNotice;
+
+  for (const entry of batch.events) {
+    const outcome = applyRunEvent(run, entry);
+    run = outcome.state;
+    switch (outcome.kind) {
+      case 'applied':
+        applied.push(...outcome.appliedSeqs);
+        actionLabels = recordActionLabel(actionLabels, entry.event);
+        streamNotice = undefined;
+        break;
+      case 'duplicate':
+      case 'frozen':
+        break;
+      case 'buffered':
+        buffered.push(entry.seq);
+        streamNotice = '与运行服务的连接中断，正在恢复';
+        break;
+      case 'rebuild_requested':
+        buffered.push(entry.seq);
+        streamNotice = '与运行服务的连接中断，正在恢复';
+        snapshotRequested = batch.runId;
+        break;
+    }
+  }
+
+  // 事件里出现的授权卡要进对话流（`authorization.required` 是卡片唯一来源）。
+  const items = withAuthorizationCards(state.gui.session.items, run);
+
+  return {
+    state: {
+      ...state,
+      gui: {
+        ...state.gui,
+        session: { ...state.gui.session, items },
+        run: { ...state.gui.run, runs: { ...state.gui.run.runs, [batch.runId]: run } },
+      },
+      actionLabels,
+      streamNotice,
+      snapshotRequested,
+    },
+    applied,
+    buffered,
+  };
+}
+
+/** 授权卡按 `authId` 唯一；版本变化/运行结束时状态层已置为 invalid，卡片仍在原位。 */
+function withAuthorizationCards(
+  items: readonly ConversationItem[],
+  run: RunViewState,
+): ConversationItem[] {
+  const next = [...items];
+  for (const authId of Object.keys(run.authorizationCards)) {
+    const exists = next.some(
+      (item) =>
+        item.kind === 'card' &&
+        item.cardRef.cardType === 'authorization' &&
+        item.cardRef.id === authId,
+    );
+    if (!exists) {
+      next.push({
+        kind: 'card',
+        itemId: `card-auth-${authId}`,
+        cardRef: { cardType: 'authorization', id: authId },
+      });
+    }
+  }
+  return next;
+}
+
+export function applyCapability(state: GuiAppState, event: CapabilityEvent): GuiAppState {
+  return {
+    ...state,
+    gui: { ...state.gui, capability: applyCapabilityEvent(state.gui.capability, event) },
+  };
+}
+
+export function applyCandidateView(state: GuiAppState, view: CandidateView): GuiAppState {
+  const candidateId = view.candidate.candidateId;
+  return {
+    ...state,
+    gui: {
+      ...state.gui,
+      candidate: upsertCandidateCard(state.gui.candidate, view),
+    },
+    candidateViews: { ...state.candidateViews, [candidateId]: view },
+  };
+}
+
+export function applyProgress(
+  state: GuiAppState,
+  itemId: string,
+  lines: readonly ProgressLine[],
+): GuiAppState {
+  return {
+    ...state,
+    gui: { ...state.gui, session: appendProgressLines(state.gui.session, itemId, lines) },
+  };
+}
+
+export function applyAuth(
+  state: GuiAppState,
+  runId: string,
+  authId: string,
+  decision: 'approve_once' | 'deny',
+  recordedAt: string,
+): GuiAppState {
+  const run = state.gui.run.runs[runId];
+  if (run === undefined) return state;
+  const next = applyAuthReceipt(run, authId, decision, recordedAt);
+  if (next === run) return state;
+  return {
+    ...state,
+    gui: {
+      ...state.gui,
+      run: { ...state.gui.run, runs: { ...state.gui.run.runs, [runId]: next } },
+    },
+  };
+}
+
+export function applyPublished(
+  state: GuiAppState,
+  candidateId: string,
+  version: string,
+  publishedAt: string,
+): GuiAppState {
+  const cards = applyPublishedReceipt(state.gui.candidate, {
+    candidateId,
+    version,
+    publishedAt,
+  });
+  if (cards === state.gui.candidate) return state;
+  return { ...state, gui: { ...state.gui, candidate: cards } };
+}
+
+export function applyRejected(
+  state: GuiAppState,
+  candidateId: string,
+  reason: string | undefined,
+): GuiAppState {
+  const cards = applyRejectedReceipt(state.gui.candidate, candidateId, reason);
+  if (cards === state.gui.candidate) return state;
+  return { ...state, gui: { ...state.gui, candidate: cards } };
+}
+
+export function toggleExpanded(state: GuiAppState, id: string): GuiAppState {
+  return { ...state, expanded: { ...state.expanded, [id]: state.expanded[id] !== true } };
+}
+
+export function setRunMenu(state: GuiAppState, id: string | undefined): GuiAppState {
+  return { ...state, runMenuOpen: id };
+}
+
+export function setDialog(state: GuiAppState, dialog: GuiDialog | undefined): GuiAppState {
+  return { ...state, dialog };
+}
+
+export function setDraft(state: GuiAppState, draft: string): GuiAppState {
+  return { ...state, gui: { ...state.gui, session: { ...state.gui.session, draft } } };
+}
+
+export function upsertItem(state: GuiAppState, item: ConversationItem): GuiAppState {
+  return {
+    ...state,
+    gui: { ...state.gui, session: upsertConversationItem(state.gui.session, item) },
+  };
+}
+
+/** 授权卡查询：卡片只存 authId，动作摘要与版本信息在运行状态里。 */
+export function authorizationCardOf(
+  state: GuiAppState,
+  authId: string,
+): RunViewState['authorizationCards'][string] | undefined {
+  for (const run of Object.values(state.gui.run.runs)) {
+    const card = run.authorizationCards[authId];
+    if (card !== undefined) return card;
+  }
+  return undefined;
+}
+
+/** 危险步骤数：迁移候选与 Skill 候选不计（后者没有可执行步骤）。 */
+export function dangerStepsOf(state: GuiAppState, candidateId: string): number {
+  const view = state.candidateViews[candidateId];
+  if (view === undefined || view.candidate.candidateType !== 'workflow') return 0;
+  return view.candidate.proposed.steps.filter((step) => step.sideEffect === 'dangerous').length;
+}

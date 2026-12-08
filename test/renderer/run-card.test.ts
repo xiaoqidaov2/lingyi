@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { RunEventBatch } from '../../src/contracts/ipc.js';
+import type { RunEvent } from '../../src/contracts/run.js';
+import { demoRunEvents } from '../../src/main/services/demo-fixtures.js';
+import { ConfirmCard } from '../../src/renderer/components/ConfirmCard.js';
+import { RunCard } from '../../src/renderer/components/RunCard.js';
+import {
+  applyRunBatch,
+  authorizationCardOf,
+  type GuiAppState,
+  initialAppState,
+} from '../../src/renderer/state/gui-reducer.js';
+import {
+  deriveRunCard,
+  type RunViewState,
+  runCardStatus,
+} from '../../src/renderer/state/stores.js';
+
+/**
+ * 运行卡与危险动作卡的事件绑定（Issue #14 验收：三张卡片按事件原位更新）。
+ *
+ * 断言分两层：状态层折叠结果（哪个事件改了哪个字段）与静态渲染输出（用户看到什么）。
+ * 不重复 `apply-run-event.ts` 已有测试覆盖的幂等/缺口语义。
+ */
+
+const START = '2026-12-09T10:00:00.000Z';
+
+function batch(runId: string, events: readonly RunEvent[], fromSeq: number): RunEventBatch {
+  const entries = events.map((event, index) => ({ seq: fromSeq + index, event }));
+  const first = entries[0];
+  const last = entries[entries.length - 1];
+  assert.ok(first !== undefined && last !== undefined);
+  return {
+    runId,
+    seqFrom: first.seq,
+    seqTo: last.seq,
+    events: entries,
+    emittedAt: START,
+  };
+}
+
+function feed(state: GuiAppState, runId: string, events: readonly RunEvent[]): GuiAppState {
+  const next = applyRunBatch(state, batch(runId, events, 1));
+  return next.state;
+}
+
+function runOf(state: GuiAppState, runId: string): RunViewState {
+  const run = state.gui.run.runs[runId];
+  assert.ok(run !== undefined, `运行 ${runId} 应存在`);
+  return run;
+}
+
+function renderRun(state: GuiAppState, runId: string, expanded = false): string {
+  const run = runOf(state, runId);
+  return renderToStaticMarkup(
+    RunCard({
+      view: deriveRunCard(run),
+      budgetPolicy: run.budgetPolicy,
+      stepLabel: state.actionLabels[run.currentStep?.stepId ?? '']?.label,
+      expanded,
+      menuOpen: false,
+      onToggleEvidence: () => undefined,
+      onToggleMenu: () => undefined,
+      onStop: () => undefined,
+      onResume: () => undefined,
+      onInterrupt: () => undefined,
+    }),
+  );
+}
+
+const scripted = demoRunEvents();
+
+test('run.started 建立运行卡：状态「运行中」、预算上限来自策略', () => {
+  const started = scripted[0];
+  assert.ok(started !== undefined);
+  const state = feed(initialAppState(), 'run-01', [started]);
+  const run = runOf(state, 'run-01');
+
+  assert.equal(run.phase, 'Probing');
+  assert.equal(runCardStatus(run), 'running');
+  assert.equal(run.budgetPolicy?.maxSteps, 40);
+  assert.equal(run.budget?.stepsUsed, 0);
+  assert.equal(run.budget?.costUsed, null, '费用未知时必须是 null，界面显示「—」');
+
+  const html = renderRun(state, 'run-01');
+  assert.match(html, /运行状态/);
+  assert.match(html, /运行中/);
+  assert.match(html, /模型探索/);
+  assert.match(html, /费用/);
+  assert.match(html, /—/);
+});
+
+test('七步进度随 run.state 推进，卡片不新增第二张', () => {
+  const state = feed(initialAppState(), 'run-01', scripted.slice(0, 7));
+  const run = runOf(state, 'run-01');
+  assert.equal(run.phase, 'Guarding');
+  assert.equal(run.barIndex, 3);
+
+  const html = renderRun(state, 'run-01');
+  assert.equal((html.match(/data-card="run"/g) ?? []).length, 1);
+  assert.match(html, /data-state="current"/);
+  // 已完成阶段与当前阶段各一份，未来阶段不带 done/current。
+  assert.equal((html.match(/data-state="done"/g) ?? []).length, 3);
+});
+
+test('decision.ready 写入当前步骤与动作类型，attempt 从 0 起', () => {
+  const state = feed(initialAppState(), 'run-01', scripted.slice(0, 6));
+  const run = runOf(state, 'run-01');
+  assert.equal(run.currentStep?.stepId, 'S07');
+  assert.equal(run.currentStep?.actionKind, 'tap');
+  assert.equal(run.currentStep?.sideEffect, 'readOnly');
+  assert.equal(run.currentStep?.attempt, 0);
+  assert.equal(run.counters.decisions, 1);
+
+  const html = renderRun(state, 'run-01');
+  assert.match(html, /S07/);
+  assert.match(html, /只读/);
+  assert.match(html, /第 0 次尝试/);
+  // 动作摘要来自 decision.ready，界面显示中文动作而不是原始 kind。
+  assert.match(html, /点击「每日任务」/);
+});
+
+test('budget.updated 原位更新四条预算，不新增卡片', () => {
+  const state = feed(initialAppState(), 'run-01', scripted.slice(0, 10));
+  const run = runOf(state, 'run-01');
+  assert.equal(run.budget?.stepsUsed, 18);
+  assert.equal(run.budget?.tokensUsed, 24_600);
+  assert.equal(run.budget?.costUsed, 0.32);
+
+  const html = renderRun(state, 'run-01');
+  assert.equal((html.match(/data-card="run"/g) ?? []).length, 1);
+  assert.match(html, /18 \/ 40/);
+  assert.match(html, /24600 \/ 60000/);
+  assert.match(html, /¥0\.32 \/ ¥0\.80/);
+});
+
+test('authorization.required 生成唯一危险动作卡，驱动「等待授权」状态', () => {
+  const state = feed(initialAppState(), 'run-01', scripted);
+  const run = runOf(state, 'run-01');
+
+  assert.deepEqual(run.pendingAuthIds, ['auth_7f3a']);
+  assert.equal(runCardStatus(run), 'awaiting_authorization');
+  const card = run.authorizationCards.auth_7f3a;
+  assert.ok(card !== undefined);
+  assert.equal(card.status, 'pending');
+  assert.equal(card.stepId, 'S12');
+  assert.equal(card.sideEffect, 'dangerous');
+  assert.equal(card.workflowVersion, '1.5.0');
+
+  const authItems = state.gui.session.items.filter(
+    (item) => item.kind === 'card' && item.cardRef.cardType === 'authorization',
+  );
+  assert.equal(authItems.length, 1, '同一 authId 只插入一张卡');
+
+  const html = renderToStaticMarkup(
+    ConfirmCard({
+      view: card,
+      actionLabel: '点击「购买」',
+      anchorLabel: '锚点：OCR「购买」· 区域 10%,20% 30%×10%',
+      riskRule: '真实支付',
+      blockingRun: true,
+      onApprove: () => undefined,
+      onDeny: () => undefined,
+    }),
+  );
+  assert.match(html, /危险动作待确认/);
+  assert.match(html, /阻塞运行/);
+  assert.match(html, /点击「购买」/);
+  assert.match(html, /危险/);
+  assert.match(html, /仅本次执行/);
+  assert.match(html, /允许本次执行/);
+  assert.match(html, /绑定 1\.5\.0 · 版本变化即失效/);
+  assert.match(html, /aria-live="assertive"/);
+});
+
+test('运行卡在等待授权时显示等待徽标并可定位授权卡', () => {
+  const state = feed(initialAppState(), 'run-01', scripted);
+  const html = renderRun(state, 'run-01');
+  assert.match(html, /等待授权/);
+  assert.equal(authorizationCardOf(state, 'auth_7f3a')?.status, 'pending');
+});
+
+test('run.ended 冻结运行卡并显示终止态与原因码', () => {
+  const ended: RunEvent = {
+    type: 'run.ended',
+    runId: 'run-01',
+    stepId: '',
+    state: 'Failed',
+    timestamp: START,
+    terminal: 'Failed',
+    errorCode: 'WORKFLOW_ASSERTION_FAILED',
+    reason: '后置断言未通过',
+  };
+  const state = feed(initialAppState(), 'run-01', [...scripted, ended]);
+  const run = runOf(state, 'run-01');
+  assert.equal(run.terminal?.state, 'Failed');
+  assert.equal(runCardStatus(run), 'failed');
+
+  const html = renderRun(state, 'run-01');
+  assert.match(html, /失败/);
+  assert.match(html, /WORKFLOW_ASSERTION_FAILED/);
+  assert.match(html, /生成修复 Candidate/);
+  assert.match(html, /再次复跑/);
+  // 停止入口在终止后消失（TRD §7.5.1）。
+  assert.doesNotMatch(html, />停止</);
+});
+
+test('运行结束后授权卡失效为只读，不随新事件复活', () => {
+  const ended: RunEvent = {
+    type: 'run.ended',
+    runId: 'run-01',
+    stepId: '',
+    state: 'Aborted',
+    timestamp: START,
+    terminal: 'Aborted',
+  };
+  const state = feed(initialAppState(), 'run-01', [...scripted, ended]);
+  const card = authorizationCardOf(state, 'auth_7f3a');
+  assert.equal(card?.status, 'invalid');
+  assert.equal(card?.invalidReason, 'run_ended');
+
+  const html = renderToStaticMarkup(
+    ConfirmCard({
+      view: card ?? {
+        authId: 'auth_7f3a',
+        runId: 'run-01',
+        stepId: 'S12',
+        actionDigest: 'x',
+        sideEffect: 'dangerous',
+        workflowVersion: '1.5.0',
+        status: 'invalid',
+        issuedAt: START,
+        recordedAt: undefined,
+        invalidReason: 'run_ended',
+      },
+      actionLabel: '点击「购买」',
+      anchorLabel: '锚点：OCR「购买」',
+      riskRule: '真实支付',
+      blockingRun: false,
+      onApprove: () => undefined,
+      onDeny: () => undefined,
+    }),
+  );
+  assert.match(html, /授权已失效/);
+  assert.match(html, /运行已结束/);
+  assert.match(html, /disabled/);
+});
+
+test('同一事件重放不改变卡片内容（原位更新，不重复插入）', () => {
+  const once = feed(initialAppState(), 'run-01', scripted);
+  const twice = applyRunBatch(once, batch('run-01', [scripted[3] as RunEvent], 4)).state;
+  assert.equal(twice.gui.run.runs['run-01']?.lastSeq, once.gui.run.runs['run-01']?.lastSeq);
+  assert.equal(twice.gui.session.items.length, once.gui.session.items.length);
+});
+
+test('seq 缺口时卡片保持最后已知状态并请求快照', () => {
+  const state = feed(initialAppState(), 'run-01', scripted.slice(0, 2));
+  const gap = applyRunBatch(state, batch('run-01', [scripted[5] as RunEvent], 9));
+  assert.equal(gap.state.gui.run.runs['run-01']?.lastSeq, 2);
+  assert.match(gap.state.streamNotice ?? '', /连接中断/);
+  assert.deepEqual(gap.buffered, [9]);
+});
+
+test('运行卡键盘可达：停止与更多是原生按钮，证据展开可 Tab 到达', () => {
+  const state = feed(initialAppState(), 'run-01', scripted);
+  const html = renderRun(state, 'run-01', true);
+  assert.match(html, /<button type="button" class="button" data-variant="stop"/);
+  assert.match(html, /aria-label="更多"/);
+  assert.match(html, /展开证据|收起证据/);
+  assert.match(html, /role="progressbar"/);
+});

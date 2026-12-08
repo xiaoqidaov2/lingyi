@@ -1,0 +1,34 @@
+/** 展示格式化：时间、时长、百分比、哈希截断。纯函数，便于静态渲染测试断言。 */
+
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatClock(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatPercent(rate: number): string {
+  return `${Math.round(rate * 1000) / 10}%`;
+}
+
+export function formatCost(cost: number | null): string {
+  return cost === null ? '—' : `¥${cost.toFixed(2)}`;
+}
+
+export function shortHash(hash: string | undefined): string {
+  return hash === undefined ? '—' : hash.slice(0, 10);
+}
+
+/** 预算条比例；上限缺失或非法时返回 0，不伪造进度。 */
+export function ratio(used: number, max: number | undefined): number {
+  if (max === undefined || max <= 0) return 0;
+  return Math.min(1, Math.max(0, used / max));
+}

@@ -1,0 +1,14 @@
+appId: com.lingyi.gui
+productName: 灵弈
+asar: true
+npmRebuild: false
+directories:
+  output: dist-gui
+files:
+  - dist/src/main/**
+  - dist/src/contracts/**
+  - dist/renderer/**
+  - dist/preload/**
+  - package.json
+  - "!node_modules/@maaxyz/**"
+  - "!node_modules/@earendil-works/**"

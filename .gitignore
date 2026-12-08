@@ -13,3 +13,8 @@ Thumbs.db
 # MaaFramework binaries are fetched per release, never committed.
 resources/maa/*
 !resources/maa/.gitkeep
+
+# GUI build outputs (electron-builder --dir) and the renderer/preload tsc passes.
+dist-gui/
+dist-renderer/
+dist-preload/

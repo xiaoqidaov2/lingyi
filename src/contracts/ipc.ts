@@ -336,7 +336,7 @@ export type AuthReceipt = z.infer<typeof authReceiptSchema>;
 
 /* ------------------------------------------------------------------ candidate */
 
-export const candidateEvidenceSchema = evidenceRefSchema.extend({
+export const candidateEvidenceSchema = evidenceRefSchema.safeExtend({
   available: z.boolean(),
   frameSha256: contentHashSchema.optional(),
 });

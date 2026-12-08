@@ -1,0 +1,307 @@
+import { ERROR, LingyiError } from '../../contracts/errors.js';
+import type {
+  AuthReceipt,
+  CandidateView,
+  CapabilitySnapshot,
+  GoalAcceptance,
+  InvokeRequestOf,
+  InvokeResponseOf,
+  SequencedRunEvent,
+  SessionSummary,
+  SessionView,
+  StopReceipt,
+} from '../../contracts/ipc.js';
+import type { RunEvent, RunReport } from '../../contracts/run.js';
+import {
+  DEMO_NOW,
+  demoActivity,
+  demoBudgetPolicy,
+  demoBudgetSnapshot,
+  demoCandidateView,
+  demoCapability,
+  demoEnvFingerprint,
+  demoGameProfileRef,
+  demoRunEvents,
+  demoSchedules,
+  demoSessions,
+  demoSessionsView,
+} from './demo-fixtures.js';
+import type { EventSink, GuiService } from './gui-service.js';
+
+/**
+ * 首版 GUI 服务（示例数据）：把 `docs/ui/DESIGN.md` 的三卡场景跑成一条可回放的事件流。
+ *
+ * 它是真实服务层（app/*）接线前的替身，契约不变：所有返回值都会在路由层过
+ * `validateInvokeResponse`，因此示例数据不合规会当场失败而不是被界面悄悄吞掉。
+ * 事件按 120ms 一条推送，seq 从 1 连续递增，渲染进程只用 `applyRunEvent` 折叠。
+ */
+export class DemoGuiService implements GuiService {
+  private readonly sessions: SessionSummary[] = [...demoSessions];
+  private readonly events: SequencedRunEvent[] = demoRunEvents().map((event, index) => ({
+    seq: index + 1,
+    event,
+  }));
+  private readonly delivered = new Set<string>();
+  private readonly sink: EventSink;
+  private candidate: CandidateView = demoCandidateView;
+  private authStatus: 'pending' | 'approved' | 'denied' | 'invalid' = 'pending';
+  private authRecordedAt: string | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private cursor = 0;
+  private stoppedAt: string | undefined;
+
+  constructor(sink: EventSink) {
+    this.sink = sink;
+  }
+
+  listSessions(): SessionSummary[] {
+    return [...this.sessions];
+  }
+
+  openSession(_payload: InvokeRequestOf<'lingyi:session:open'>): SessionView {
+    return demoSessionsView();
+  }
+
+  submitGoal(payload: InvokeRequestOf<'lingyi:goal:submit'>): GoalAcceptance {
+    if (payload.mode === 'explore' && payload.budget === undefined) {
+      return {
+        sessionId: payload.sessionId ?? 'ses-01',
+        messageId: 'msg-rejected',
+        accepted: false,
+        code: ERROR.CONTRACT_PARAM_INVALID,
+      };
+    }
+    return {
+      sessionId: payload.sessionId ?? 'ses-01',
+      messageId: 'msg-01',
+      runId: 'run-01',
+      accepted: true,
+    };
+  }
+
+  subscribeRun(
+    payload: InvokeRequestOf<'lingyi:run:subscribe'>,
+  ): InvokeResponseOf<'lingyi:run:subscribe'> {
+    const lastSeq = this.events.at(-1)?.seq ?? 0;
+    this.cursor = Math.max(this.cursor, payload.fromSeq);
+    this.schedule();
+    return { lastSeq };
+  }
+
+  runSnapshot(
+    _payload: InvokeRequestOf<'lingyi:run:snapshot'>,
+  ): InvokeResponseOf<'lingyi:run:snapshot'> {
+    return {
+      report: this.buildReport(),
+      lastSeq: this.events.at(-1)?.seq ?? 0,
+      recent: this.events,
+      pendingSideEffects: [],
+    };
+  }
+
+  correctRun(
+    payload: InvokeRequestOf<'lingyi:run:correct'>,
+  ): InvokeResponseOf<'lingyi:run:correct'> {
+    return {
+      accepted: true,
+      boundary: this.stoppedAt === undefined ? 'before_input' : 'after_input',
+      effectAt: this.stoppedAt === undefined ? 'next_decision' : 'after_verify',
+      maxWaitMs: payload.text.length > 0 ? 8000 : undefined,
+    };
+  }
+
+  stopRun(_payload: InvokeRequestOf<'lingyi:run:stop'>): StopReceipt {
+    this.stoppedAt = new Date().toISOString();
+    this.clearTimer();
+    return { stopRequestedAt: this.stoppedAt, boundary: 'before_input' };
+  }
+
+  interruptStep(
+    _payload: InvokeRequestOf<'lingyi:run:interruptStep'>,
+  ): InvokeResponseOf<'lingyi:run:interruptStep'> {
+    return 'cancelled_before_input';
+  }
+
+  pauseRun(_payload: InvokeRequestOf<'lingyi:run:pause'>): null {
+    return null;
+  }
+
+  resumeRun(_payload: InvokeRequestOf<'lingyi:run:resume'>): InvokeResponseOf<'lingyi:run:resume'> {
+    return { resumed: true, pendingSideEffects: [] };
+  }
+
+  getCandidate(_payload: InvokeRequestOf<'lingyi:candidate:get'>): CandidateView {
+    return this.candidate;
+  }
+
+  editCandidate(payload: InvokeRequestOf<'lingyi:candidate:edit'>): { candidateId: string } {
+    // 编辑生成新候选（TRD §7.5.2）：只允许 Workflow 候选；Skill 候选走进化或导入。
+    const source = this.candidate.candidate;
+    if (source.candidateType !== 'workflow') {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, 'Skill 候选不能在卡片内直接编辑');
+    }
+    const nextId = `${payload.candidateId}-edit`;
+    this.candidate = {
+      ...this.candidate,
+      candidate: { ...source, candidateId: nextId, status: 'ready_for_review' },
+    };
+    return { candidateId: nextId };
+  }
+
+  publishCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:publish'>,
+  ): InvokeResponseOf<'lingyi:candidate:publish'> {
+    const blocker = this.candidate.publishBlockers[0];
+    if (blocker !== undefined) {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, '存在发布阻塞项，不能发布', {
+        detail: blocker.detail ?? blocker.code,
+      });
+    }
+    const source = this.candidate.candidate;
+    if (source.candidateType !== 'workflow') {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, 'Skill 候选不能在卡片内发布');
+    }
+    this.candidate = {
+      ...this.candidate,
+      candidate: { ...source, status: 'published' },
+    };
+    return {
+      candidateId: payload.candidateId,
+      version: source.proposed.version,
+      publishedAt: new Date().toISOString(),
+    };
+  }
+
+  rejectCandidate(_payload: InvokeRequestOf<'lingyi:candidate:reject'>): null {
+    const source = this.candidate.candidate;
+    if (source.candidateType === 'workflow') {
+      this.candidate = { ...this.candidate, candidate: { ...source, status: 'rejected' } };
+    }
+    return null;
+  }
+
+  respondAuthorization(payload: InvokeRequestOf<'lingyi:auth:respond'>): AuthReceipt {
+    const recordedAt = new Date().toISOString();
+    this.authStatus = payload.decision === 'approve_once' ? 'approved' : 'denied';
+    this.authRecordedAt = recordedAt;
+    return { authId: payload.authId, decision: payload.decision, recordedAt };
+  }
+
+  getCapability(_payload: InvokeRequestOf<'lingyi:capability:get'>): CapabilitySnapshot {
+    return demoCapability;
+  }
+
+  listWindows(
+    _payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
+  ): InvokeResponseOf<'lingyi:capability:listWindows'> {
+    return [
+      {
+        hwndHex: '0x1a2b3c',
+        pid: 4242,
+        title: '示例游戏窗口',
+        className: 'DemoGameWindow',
+        processName: 'demo-game.exe',
+        clientArea: { width: 1920, height: 1080 },
+        dpi: 100,
+        minimized: false,
+      },
+    ];
+  }
+
+  bindWindow(_payload: InvokeRequestOf<'lingyi:capability:bind'>): { jobId: string } {
+    return { jobId: 'job-bind-01' };
+  }
+
+  reprobe(_payload: InvokeRequestOf<'lingyi:capability:reprobe'>): { jobId: string } {
+    return { jobId: 'job-reprobe-01' };
+  }
+
+  getBudget(_payload: InvokeRequestOf<'lingyi:budget:get'>): InvokeResponseOf<'lingyi:budget:get'> {
+    return { policy: demoBudgetPolicy, snapshot: demoBudgetSnapshot };
+  }
+
+  listSchedules(
+    _payload: InvokeRequestOf<'lingyi:schedule:list'>,
+  ): InvokeResponseOf<'lingyi:schedule:list'> {
+    return [...demoSchedules];
+  }
+
+  todayActivity(
+    _payload: InvokeRequestOf<'lingyi:activity:today'>,
+  ): InvokeResponseOf<'lingyi:activity:today'> {
+    return demoActivity;
+  }
+
+  /** 授权卡与运行卡的状态由事件流驱动；测试与手工评审用只读快照。 */
+  debugState(): {
+    authStatus: 'pending' | 'approved' | 'denied' | 'invalid';
+    authRecordedAt: string | undefined;
+    candidateStatus: string;
+    delivered: number;
+    total: number;
+    stoppedAt: string | undefined;
+  } {
+    return {
+      authStatus: this.authStatus,
+      authRecordedAt: this.authRecordedAt,
+      candidateStatus: this.candidate.candidate.status,
+      delivered: this.delivered.size,
+      total: this.events.length,
+      stoppedAt: this.stoppedAt,
+    };
+  }
+
+  /** 每 120ms 推一条事件，批内 seq 连续；停止后不再推送。 */
+  private schedule(): void {
+    if (this.timer !== undefined || this.stoppedAt !== undefined) return;
+    const step = (): void => {
+      this.timer = undefined;
+      if (this.stoppedAt !== undefined) return;
+      const next = this.events[this.cursor];
+      if (next === undefined) return;
+      this.cursor += 1;
+      this.delivered.add(`run-01:${next.seq}`);
+      this.sink.runEvent({
+        runId: 'run-01',
+        seqFrom: next.seq,
+        seqTo: next.seq,
+        events: [next],
+        emittedAt: new Date().toISOString(),
+      });
+      this.timer = setTimeout(step, 120);
+    };
+    this.timer = setTimeout(step, 120);
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private buildReport(): RunReport {
+    return {
+      schemaVersion: 1,
+      runId: 'run-01',
+      sessionId: 'ses-01',
+      mode: 'explore',
+      gameProfileRef: demoGameProfileRef,
+      startedAt: '2026-12-09T10:00:00.000Z',
+      terminal: this.stoppedAt === undefined ? 'Done' : 'Aborted',
+      modelCalls: 3,
+      steps: { total: 18, succeeded: 17, failed: 0, interrupted: 0, skipped: 1 },
+      budget: demoBudgetSnapshot,
+      envFingerprint: demoEnvFingerprint,
+      traceRef: { traceId: 'trace-01', path: 'traces/trace-01.jsonl' },
+      pendingSideEffects: [],
+    };
+  }
+}
+
+/** 事件脚本的公开只读视图，供测试断言「哪条事件驱动哪张卡」。 */
+export function demoEventScript(): readonly RunEvent[] {
+  return demoRunEvents();
+}
+
+export const DEMO_TIMESTAMP = DEMO_NOW;

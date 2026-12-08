@@ -1,0 +1,88 @@
+import type { AgentAction } from '../../contracts/model.js';
+import type { RunEvent } from '../../contracts/run.js';
+
+/**
+ * 动作描述（设计规范 §5.3「动作摘要」）：把结构化动作翻成一句中文，并保留锚点说明。
+ *
+ * 危险动作确认卡只拿到 `authId`，而动作摘要在前一条 `decision.ready` 上；这里按 `stepId`
+ * 缓存描述，卡片按步骤取。不参与状态机，只影响文案。
+ */
+export type ActionDescriptor = {
+  stepId: string;
+  kind: AgentAction['kind'];
+  /** 例：点击「购买」、按键 W × 2、等待条件成立 */
+  label: string;
+  /** 例：锚点：OCR「购买」· 区域 10%,20% 30%×10% */
+  anchor: string;
+};
+
+function regionText(region: { x: number; y: number; width: number; height: number }): string {
+  const pct = (value: number): string => `${Math.round(value * 100)}%`;
+  return `${pct(region.x)},${pct(region.y)} ${pct(region.width)}×${pct(region.height)}`;
+}
+
+function anchorOf(action: AgentAction): string {
+  switch (action.kind) {
+    case 'tap':
+      switch (action.target.strategy) {
+        case 'ocr':
+          return `锚点：OCR「${action.target.text}」· 区域 ${regionText(action.target.region)}`;
+        case 'template':
+          return `锚点：模板 ${action.target.templateId} · 区域 ${regionText(action.target.region)}`;
+        case 'normalized':
+          return `锚点：归一化坐标 (${action.target.x.toFixed(2)}, ${action.target.y.toFixed(2)})`;
+        case 'fixed':
+          return `锚点：固定坐标 (${action.target.x.toFixed(2)}, ${action.target.y.toFixed(2)}) · 已审查`;
+      }
+      return '锚点：—';
+    case 'key':
+      return `输入：按键 ${action.keys.join(' + ')}`;
+    case 'wait':
+      return `输入：等待 ${action.until.length} 条断言成立`;
+    case 'queryState':
+      return '输入：只读查询状态账本';
+    case 'screenshot':
+      return '输入：截取当前画面';
+    case 'fetchEvidence':
+      return `输入：取证 ${action.refs.length} 条`;
+    case 'done':
+      return '输入：无（结束运行）';
+  }
+}
+
+export function describeAction(action: AgentAction, stepId: string): ActionDescriptor {
+  let label: string;
+  switch (action.kind) {
+    case 'tap':
+      label = action.target.strategy === 'ocr' ? `点击「${action.target.text}」` : '点击目标锚点';
+      break;
+    case 'key':
+      label = `按键 ${action.keys.join(' + ')}`;
+      break;
+    case 'wait':
+      label = '等待条件成立';
+      break;
+    case 'queryState':
+      label = '查询状态';
+      break;
+    case 'screenshot':
+      label = '截图';
+      break;
+    case 'fetchEvidence':
+      label = '取证';
+      break;
+    case 'done':
+      label = '结束运行';
+      break;
+  }
+  return { stepId, kind: action.kind, label, anchor: anchorOf(action) };
+}
+
+/** 只对 `decision.ready` 记录描述；其余事件原样返回同一个 Map。 */
+export function recordActionLabel(
+  labels: Readonly<Record<string, ActionDescriptor>>,
+  event: RunEvent,
+): Readonly<Record<string, ActionDescriptor>> {
+  if (event.type !== 'decision.ready') return labels;
+  return { ...labels, [event.stepId]: describeAction(event.action, event.stepId) };
+}

@@ -1,0 +1,281 @@
+import type { ReactNode } from 'react';
+import type { BudgetPolicy } from '../../contracts/run.js';
+import { formatCost, formatDuration, ratio, shortHash } from '../format.js';
+import { fill, T } from '../i18n/zh-CN.js';
+import { type RunCardStatus, type RunCardView, SEVEN_PHASES } from '../state/stores.js';
+import { Badge, Button, StatusDot, type Tone } from './ui.js';
+
+/**
+ * 运行状态卡（设计规范 §5.1、TRD §7.5.1）。
+ *
+ * 只消费 `deriveRunCard()` 的投影：可用操作、状态、七步下标都在状态层算好，组件不复制
+ * 状态机判断。终止后卡片冻结由 `applyRunEvent` 保证，组件不再接受后续事件。
+ */
+
+const STATUS_TONE: Readonly<Record<RunCardStatus, Tone>> = {
+  running: 'accent',
+  awaiting_authorization: 'warning',
+  paused: 'neutral',
+  pending_side_effect: 'danger',
+  done: 'accent',
+  failed: 'danger',
+  aborted: 'neutral',
+  budget_exhausted: 'warning',
+};
+
+const SIDE_EFFECT_TONE: Readonly<Record<string, Tone>> = {
+  readOnly: 'neutral',
+  reversible: 'info',
+  irreversible: 'warning',
+  dangerous: 'danger',
+};
+
+function PhaseBar(props: { barIndex: number; status: RunCardStatus }): ReactNode {
+  return (
+    <ol className="phases" aria-label="七步进度">
+      {SEVEN_PHASES.map((phase, index) => {
+        const state =
+          props.barIndex < 0
+            ? 'future'
+            : index < props.barIndex
+              ? 'done'
+              : index === props.barIndex
+                ? 'current'
+                : 'future';
+        return (
+          <li key={phase} className="phase" data-state={state}>
+            <span className="phase-bar" aria-hidden="true" />
+            <span>{T.phases[index] ?? phase}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function BudgetRow(props: {
+  label: string;
+  used: number;
+  max: number | undefined;
+  value: string;
+  warn: boolean;
+}): ReactNode {
+  return (
+    <div className="budget">
+      <div className="budget-value">
+        <span>{props.label}</span>
+        <span>{props.value}</span>
+      </div>
+      <div
+        className="budget-track"
+        role="progressbar"
+        aria-label={props.label}
+        aria-valuenow={Math.round(ratio(props.used, props.max) * 100)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div
+          className="budget-fill"
+          data-warn={props.warn}
+          style={{ width: `${Math.round(ratio(props.used, props.max) * 100)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+export type RunCardProps = {
+  view: RunCardView;
+  budgetPolicy: BudgetPolicy | undefined;
+  /** 当前步骤的中文动作摘要（来自 `decision.ready`），缺失时退回动作类型。 */
+  stepLabel: string | undefined;
+  expanded: boolean;
+  menuOpen: boolean;
+  onToggleEvidence: () => void;
+  onToggleMenu: () => void;
+  onStop: () => void;
+  onResume: () => void;
+  onInterrupt: () => void;
+};
+
+export function RunCard(props: RunCardProps): ReactNode {
+  const { view } = props;
+  const terminal = view.terminal;
+  const statusText = T.runStatus[view.status];
+  const tone = STATUS_TONE[view.status];
+  const step = view.currentStep;
+  const budget = view.budget;
+  const policy = props.budgetPolicy;
+
+  return (
+    <section
+      className="card"
+      data-tone={view.status === 'pending_side_effect' ? 'danger' : undefined}
+      role="region"
+      aria-label={`${T.runCard.title} · ${statusText}`}
+      data-card="run"
+      data-card-id={view.runId}
+      data-status={view.status}
+    >
+      <header className="card-head">
+        <StatusDot tone={tone} />
+        <h3>{T.runCard.title}</h3>
+        <span aria-live="polite">
+          <Badge tone={tone}>{statusText}</Badge>
+        </span>
+        <Badge>{view.workflowLabel ?? T.runCard.modelExplore}</Badge>
+        {view.mode === undefined ? null : <Badge tone="info">{T.modes[view.mode]}</Badge>}
+        {view.stream === 'reconnecting' ? (
+          <Badge tone="warning">{T.runCard.lastKnown}</Badge>
+        ) : null}
+        <span className="card-head-spacer" />
+        {view.correction === undefined ? null : (
+          <Badge tone="warning">
+            {view.correction.pending
+              ? T.runCard.correctionPending
+              : fill(T.runCard.correctionPendingWait, {
+                  seconds: Math.round((view.correction.maxWaitMs ?? 0) / 1000),
+                })}
+          </Badge>
+        )}
+        <Button variant="quiet" onClick={props.onToggleEvidence}>
+          {props.expanded ? T.runCard.collapseEvidence : T.runCard.expandEvidence}
+        </Button>
+        {view.canStop ? (
+          <Button variant="stop" onClick={props.onStop} title={T.runCard.stopHint}>
+            {T.runCard.stop}
+          </Button>
+        ) : null}
+        {view.canResume ? (
+          <Button variant="primary" onClick={props.onResume}>
+            {T.runCard.resume}
+          </Button>
+        ) : null}
+        <Button
+          variant="quiet"
+          onClick={props.onToggleMenu}
+          ariaLabel={T.runCard.more}
+          title={T.runCard.more}
+        >
+          ⋯
+        </Button>
+      </header>
+
+      {view.stream === 'reconnecting' ? (
+        <div className="banner" data-severity="warning" role="status">
+          {T.runCard.reconnecting}
+        </div>
+      ) : null}
+
+      {view.pendingSideEffects.length === 0 ? (
+        <PhaseBar barIndex={view.barIndex} status={view.status} />
+      ) : (
+        <div className="banner" data-severity="error" role="alert">
+          {fill(T.runCard.sideEffectBlock, { step: view.pendingSideEffects[0]?.stepId ?? '—' })}
+          {T.runCard.sideEffectBlockTail}
+        </div>
+      )}
+
+      {step === undefined ? null : (
+        <div className="card-meta">
+          <span data-step={step.stepId}>
+            {step.stepId} · {props.stepLabel ?? step.actionKind ?? '—'}
+          </span>
+          <Badge tone={SIDE_EFFECT_TONE[step.sideEffect] ?? 'neutral'}>
+            {T.sideEffect[step.sideEffect]}
+          </Badge>
+          <span>{fill(T.runCard.attempt, { n: step.attempt })}</span>
+          {step.dispatched ? <Badge tone="accent">已发送输入</Badge> : null}
+        </div>
+      )}
+
+      {view.noProgress === undefined ? null : (
+        <div className="banner" data-severity="warning" role="status">
+          {fill(T.runCard.noProgress, {
+            steps: view.noProgress.windowStepCount,
+            repeats: view.noProgress.repeatedActionCount,
+          })}
+        </div>
+      )}
+
+      <div className="budgets">
+        <BudgetRow
+          label={T.budget.steps}
+          used={budget?.stepsUsed ?? 0}
+          max={policy?.maxSteps}
+          value={`${budget?.stepsUsed ?? 0} / ${policy?.maxSteps ?? '—'}`}
+          warn={ratio(budget?.stepsUsed ?? 0, policy?.maxSteps) >= 0.8}
+        />
+        <BudgetRow
+          label={T.budget.duration}
+          used={budget?.durationMs ?? 0}
+          max={policy?.maxDurationMs}
+          value={`${formatDuration(budget?.durationMs ?? 0)} / ${formatDuration(policy?.maxDurationMs ?? 0)}`}
+          warn={ratio(budget?.durationMs ?? 0, policy?.maxDurationMs) >= 0.8}
+        />
+        <BudgetRow
+          label={T.budget.tokens}
+          used={budget?.tokensUsed ?? 0}
+          max={policy?.maxTokens}
+          value={`${budget?.tokensUsed ?? 0} / ${policy?.maxTokens ?? '—'}`}
+          warn={ratio(budget?.tokensUsed ?? 0, policy?.maxTokens) >= 0.8}
+        />
+        <BudgetRow
+          label={T.budget.cost}
+          used={budget?.costUsed ?? 0}
+          max={policy?.maxCost?.amount}
+          value={`${formatCost(budget?.costUsed ?? null)} / ${formatCost(policy?.maxCost?.amount ?? null)}`}
+          warn={ratio(budget?.costUsed ?? 0, policy?.maxCost?.amount) >= 0.8}
+        />
+      </div>
+
+      {terminal === undefined ? null : (
+        <div className="card-meta" data-terminal={terminal.state}>
+          <Badge tone={tone}>{T.terminal[terminal.state]}</Badge>
+          {terminal.errorCode === undefined ? null : <span>{terminal.errorCode}</span>}
+          {terminal.reason === undefined ? null : <span>{terminal.reason}</span>}
+          {terminal.reportRef === undefined ? (
+            <span>{T.runCard.reportPending}</span>
+          ) : (
+            <span>报告 {terminal.reportRef}</span>
+          )}
+        </div>
+      )}
+
+      <div className="button-row">
+        {view.canRerun ? <Button variant="primary">{T.runCard.rerun}</Button> : null}
+        {view.canGenerateRepair ? <Button>{T.runCard.repair}</Button> : null}
+        {view.canExportDiagnostics ? (
+          <Button variant="quiet" title="诊断导出在 CLI 执行">
+            {T.runCard.diagnostics}
+          </Button>
+        ) : null}
+      </div>
+
+      {props.menuOpen && view.canInterruptStep ? (
+        <div className="button-row" role="menu" aria-label="运行卡更多">
+          <Button variant="danger" onClick={props.onInterrupt}>
+            {T.runCard.interruptStep}
+          </Button>
+          <Button variant="quiet">{T.runCard.openTrace}</Button>
+        </div>
+      ) : null}
+
+      {props.expanded ? (
+        <div className="evidence">
+          <div>
+            {T.runCard.evidence} · 当前帧{' '}
+            <code>{shortHash(view.lastFrameSha256)}</code>
+          </div>
+          {view.pendingSideEffects.map((pending) => (
+            <div key={`${pending.stepId}:${pending.actionDigest}`}>
+              {pending.stepId} · {pending.status === 'possibly_executed' ? T.runCard.sideEffectPossibly : T.runCard.sideEffectUnknown}
+              {' · '}
+              {T.sideEffect[pending.sideEffect]}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}

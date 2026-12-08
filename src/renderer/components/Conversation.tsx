@@ -1,0 +1,192 @@
+import type { ReactNode } from 'react';
+import type {
+  CandidateView,
+  ConversationItem,
+  SessionSummary,
+} from '../../contracts/ipc.js';
+import type { RunMode } from '../../contracts/common.js';
+import { fill, T } from '../i18n/zh-CN.js';
+import { formatClock } from '../format.js';
+import type { CandidateCardView, RunViewState } from '../state/stores.js';
+import { CandidateCard } from './CandidateCard.js';
+import { RunCard } from './RunCard.js';
+import { ConfirmCard } from './ConfirmCard.js';
+import type { GuiActions } from './actions.js';
+import { Badge } from './ui.js';
+
+/**
+ * 对话流（TRD §7.4）：按 `ConversationItem` 顺序渲染，卡片按 `cardRef` 原位更新。
+ *
+ * 卡片本身不持有状态：运行卡与危险卡从 `runStore` 取，Candidate 卡从 `candidateStore`
+ * 取。同一次运行只插入一张运行卡，后续事件只替换该卡内容。
+ */
+export type ConversationProps = {
+  items: readonly ConversationItem[];
+  runs: Readonly<Record<string, RunViewState>>;
+  candidates: Readonly<Record<string, CandidateCardView>>;
+  candidateViews: Readonly<Record<string, CandidateView>>;
+  actions: GuiActions;
+  expandedCards: Readonly<Record<string, boolean>>;
+  runMenuOpen: string | undefined;
+  empty: boolean;
+  unbound: boolean;
+  streamNotice: string | undefined;
+};
+
+export function Conversation(props: ConversationProps): ReactNode {
+  if (props.empty) {
+    return (
+      <div className="flow" data-empty="true">
+        <div className="empty-state">
+          <h2>{T.empty.title}</h2>
+          <p>{T.empty.body}</p>
+          <div className="button-row">
+            <Badge tone="accent">{T.modes.explore}</Badge>
+            <Badge>{T.modes.record}</Badge>
+            <Badge>{T.modes.rerun}</Badge>
+          </div>
+          {props.unbound ? (
+            <div className="banner" data-severity="warning" role="status">
+              {T.empty.unbound}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flow">
+      {props.streamNotice === undefined ? null : (
+        <div className="banner" data-severity="warning" role="status">
+          {props.streamNotice}
+        </div>
+      )}
+      {props.items.map((item) => (
+        <Item key={item.itemId} item={item} {...props} />
+      ))}
+    </div>
+  );
+}
+
+function Item(props: ConversationProps & { item: ConversationItem }): ReactNode {
+  const { item } = props;
+  switch (item.kind) {
+    case 'user_goal':
+      return (
+        <div className="bubble-user" data-item="user_goal">
+          {item.text}
+        </div>
+      );
+    case 'user_correction':
+      return (
+        <div className="bubble-user" data-item="user_correction">
+          {item.text}
+        </div>
+      );
+    case 'agent_progress':
+      return (
+        <div className="progress-group" data-item="agent_progress" data-run={item.runId}>
+          {item.lines.map((line) => (
+            <div className="progress-line" key={`${line.at}:${line.text}`}>
+              <time>{formatClock(line.at)}</time>
+              <div>
+                <div>{line.text}</div>
+                {line.modelReason === undefined ? null : (
+                  <div className="progress-reason">模型理由：{line.modelReason}</div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    case 'agent_conclusion':
+      return (
+        <div className="conclusion" data-item="agent_conclusion">
+          <Badge tone={item.terminal === 'Done' ? 'accent' : 'danger'}>
+            {T.terminal[item.terminal]}
+          </Badge>
+          <span>{item.summary}</span>
+        </div>
+      );
+    case 'system_notice':
+      return (
+        <div className="banner" data-severity={item.severity} role="status">
+          {item.text}
+        </div>
+      );
+    case 'card':
+      return <CardItem {...props} cardRef={item.cardRef} />;
+    default:
+      return null;
+  }
+}
+
+function CardItem(
+  props: ConversationProps & {
+    cardRef: { cardType: 'run' | 'candidate' | 'authorization'; id: string };
+  },
+): ReactNode {
+  const { cardRef } = props;
+
+  if (cardRef.cardType === 'run') {
+    const run = props.runs[cardRef.id];
+    if (run === undefined) return null;
+    const card = props.actions.deriveRun(run);
+    return (
+      <RunCard
+        view={card}
+        budgetPolicy={run.budgetPolicy}
+        stepLabel={run.currentStep === undefined ? undefined : props.actions.stepLabel(run.currentStep.stepId)}
+        expanded={props.expandedCards[cardRef.id] === true}
+        menuOpen={props.runMenuOpen === cardRef.id}
+        onToggleEvidence={() => props.actions.toggleCard(cardRef.id)}
+        onToggleMenu={() => props.actions.toggleRunMenu(cardRef.id)}
+        onStop={() => props.actions.stopRun(cardRef.id)}
+        onResume={() => props.actions.resumeRun(cardRef.id)}
+        onInterrupt={() => props.actions.requestInterrupt(cardRef.id)}
+      />
+    );
+  }
+
+  if (cardRef.cardType === 'candidate') {
+    const view = props.candidates[cardRef.id];
+    const raw = props.candidateViews[cardRef.id];
+    if (view === undefined) return null;
+    return (
+      <CandidateCard
+        view={view}
+        versionFrom={raw?.candidate.candidateType === 'workflow' ? raw.candidate.baseRef?.version : undefined}
+        versionTo={raw?.candidate.candidateType === 'workflow' ? raw.candidate.proposed.version : undefined}
+        dangerStepCount={props.actions.dangerStepsOf(cardRef.id)}
+        ops={raw?.candidate.candidateType === 'workflow' ? raw.candidate.diff : []}
+        expanded={props.expandedCards[cardRef.id] === true}
+        onToggleExpanded={() => props.actions.toggleCard(cardRef.id)}
+        onPublish={() => props.actions.publishCandidate(cardRef.id)}
+        onReject={() => props.actions.rejectCandidate(cardRef.id)}
+      />
+    );
+  }
+
+  const auth = props.actions.authorizationCard(cardRef.id);
+  if (auth === undefined) return null;
+  return (
+    <ConfirmCard
+      view={auth}
+      actionLabel={props.actions.authorizationActionLabel(cardRef.id)}
+      anchorLabel={props.actions.authorizationAnchorLabel(cardRef.id)}
+      riskRule={T.confirmCard.riskRule}
+      blockingRun={auth.status === 'pending'}
+      onApprove={() => props.actions.respondAuthorization(cardRef.id, 'approve_once')}
+      onDeny={() => props.actions.respondAuthorization(cardRef.id, 'deny')}
+    />
+  );
+}
+
+/** 会话标题行：目标全文 + 模式 + 轮次（设计规范 §3.2）。 */
+export function sessionHeading(session: SessionSummary | undefined, round: number): string {
+  if (session === undefined) return T.empty.title;
+  return `${session.title} · ${fill('第 {n} 轮', { n: round })}`;
+}
+
+export type ModeOf = RunMode;
