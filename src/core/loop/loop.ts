@@ -248,10 +248,12 @@ function raceWithTimeout<T>(
     clearTimeout(timer);
     return true;
   };
+  // Do not unref: the timer is what keeps the process alive while a call hangs.
+  // With unref, a stalled model call lets Node exit instead of firing the timeout,
+  // which is the opposite of what a timeout is for.
   const timer = setTimeout(() => {
     if (finishOnce()) reject(new LingyiError(code, message, { retryable: true }));
   }, timeoutMs);
-  timer.unref();
   const onAbort = (): void => {
     if (finishOnce()) reject(abortError());
   };
