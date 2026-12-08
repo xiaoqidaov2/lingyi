@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { release as osRelease } from 'node:os';
 import { deflateSync, inflateSync } from 'node:zlib';
 import type {
@@ -142,6 +143,34 @@ const INPUT_ENUM: Record<InputMode, string> = {
 
 const BINDING_PACKAGE = '@maaxyz/maa-node';
 
+/**
+ * `@maaxyz/maa-node` 的 `exports` 只暴露 `.` 与 `./server`，`require.resolve` 子路径
+ * `./package.json` 会抛 `ERR_PACKAGE_PATH_NOT_EXPORTED`。改为定位入口文件后向上找
+ * 包根，读同一份 package.json；拿不到就返回 undefined，由调用方按未锚定处理。
+ */
+function readBindingVersion(require: NodeRequire): string | undefined {
+  try {
+    const entry = require.resolve(BINDING_PACKAGE);
+    let dir = dirname(entry);
+    for (let depth = 0; depth < 4; depth += 1) {
+      const candidate = join(dir, 'package.json');
+      if (existsSync(candidate)) {
+        const pkg = JSON.parse(readFileSync(candidate, 'utf8')) as {
+          name?: string;
+          version?: string;
+        };
+        if (pkg.name === BINDING_PACKAGE && typeof pkg.version === 'string') return pkg.version;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    // 版本读不到时保持 undefined；environment() 会退回 0.0.0 并在 G0 锚定表里暴露。
+  }
+  return undefined;
+}
+
 /** 解析 `v5.14.2` / `5.14.2-beta.1`；读不到完整四段返回 null（§6.6 版本锚定）。 */
 export function parseMaaVersion(raw: string): MaaFrameworkVersion | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(raw.trim());
@@ -175,11 +204,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
     try {
       const require = createRequire(import.meta.url);
       loaded = require(BINDING_PACKAGE);
-      this.bindingVersion = (
-        JSON.parse(readFileSync(require.resolve(`${BINDING_PACKAGE}/package.json`), 'utf8')) as {
-          version: string;
-        }
-      ).version;
+      this.bindingVersion = readBindingVersion(require);
     } catch (error) {
       throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'failed to load @maaxyz/maa-node', {
         cause: error,
