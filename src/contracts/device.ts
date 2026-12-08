@@ -216,7 +216,7 @@ export const inputDispatchResultSchema = z.strictObject({
 });
 export type InputDispatchResult = z.infer<typeof inputDispatchResultSchema>;
 
-/** 探测前后对比项（PRD §5.1、§6.4）。`opacity` 比例随绑定层（Win32 为 0–255）。 */
+/** 探测前后对比项（PRD §5.1、§6.4）。`opacity` 归一化为 0–1；非分层窗口为 null。 */
 export const windowStateSchema = z.strictObject({
   windowExists: z.boolean(),
   minimized: z.boolean(),
@@ -224,7 +224,7 @@ export const windowStateSchema = z.strictObject({
   topmost: z.boolean(),
   zOrderKey: z.string().min(1),
   layered: z.boolean(),
-  opacity: z.number().nullable(),
+  opacity: z.number().min(0).max(1).nullable(),
   cursor: z.strictObject({ x: z.number(), y: z.number() }),
   clientArea: clientAreaSchema,
   dpi: z.number().positive(),

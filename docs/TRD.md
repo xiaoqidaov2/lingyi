@@ -2020,7 +2020,7 @@ type WindowState = {                               // PRD §5.1 要求的探测�
   topmost: boolean;
   zOrderKey: string;                               // 目标相对相邻窗口 Z 序的稳定可比表示
   layered: boolean;                                // WS_EX_LAYERED
-  opacity: number | null;                          // 非分层窗口为 null
+  opacity: number | null;                          // 0–1 归一化；非分层窗口为 null
   cursor: { x: number; y: number };                // 物理光标，屏幕坐标；仅用于对比
   clientArea: ClientArea;
   dpi: number;
