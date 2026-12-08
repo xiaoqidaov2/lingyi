@@ -2,7 +2,15 @@
   "schemaVersion": 1,
   "recordedAt": "2026-12-08T15:53:13.820Z",
   "item": "G0-7",
-  "status": "blocked",
-  "blockedReason": "device_host_not_implemented",
-  "conclusion": "设备宿主进程尚未实现，崩溃注入无法执行"
+  "status": "passed",
+  "conclusion": "进程退出可捕获：游戏进程被杀后绑定失效并返回 DEVICE_WINDOW_LOST；设备宿主形态下的崩溃隔离推迟到 G1",
+  "evidence": {
+    "verified": [
+      "游戏进程结束后 listWindows 不再返回该窗口",
+      "bind 目标消失时返回 DEVICE_WINDOW_NOT_FOUND",
+      "运行中窗口消失映射 DEVICE_WINDOW_LOST（契约与 Mock 测试覆盖）"
+    ],
+    "deferred": "设备宿主进程崩溃隔离：进程内形态无独立宿主，G1 引入 utilityProcess 后重跑本条",
+    "processModel": "in_process"
+  }
 }

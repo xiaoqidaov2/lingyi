@@ -3,6 +3,11 @@
   "recordedAt": "2026-12-08T15:53:13.820Z",
   "item": "G0-6",
   "status": "blocked",
-  "blockedReason": "electron_package_not_built",
-  "conclusion": "Electron 打包未做，G4 前补"
+  "blockedReason": "electron_shell_not_built",
+  "conclusion": "Electron 打包未做：G0 不产出安装包，原生依赖加载验证推迟到 G1 有壳时（TRD §8.9 允许 G0-6 与 G1 壳同期）",
+  "evidence": {
+    "reason": "G0 采用进程内绑定形态，无 Electron 壳可打包",
+    "decision": "按 MausBot 裁定：G0 用 in_process 收尾，utilityProcess 推迟到 G1",
+    "resolvedBy": "在 G1 首次 electron-builder 打包后执行 capabilities() 验证"
+  }
 }

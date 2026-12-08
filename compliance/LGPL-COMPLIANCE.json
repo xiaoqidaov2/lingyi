@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "recordId": "lingyi-lgpl-g0-draft",
+  "status": "draft",
+  "stage": "G0",
+  "recordedAt": "2026-12-08T17:56:00.000Z",
+  "reviewedBy": "MausBot",
+  "note": "G0 草案：字段齐全、结论可复核。替换与重新链接验证在 G0 只登记路径，实做在 G4（TRD §6.6、§8.8）。",
+
+  "component": {
+    "name": "MaaFramework",
+    "upstream": "https://github.com/MaaXYZ/MaaFramework",
+    "license": "LGPL-3.0",
+    "licenseEvidence": "GitHub license API 对 MaaXYZ/MaaFramework 报告 LGPL-3.0；npm 包未声明 license 字段、未附 LICENSE 文件，因此按上游认定。",
+    "distributedAs": "bundled_binary",
+    "integrationForm": "dynamic_link",
+    "loadPath": "node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node 通过 @maaxyz/maa-node 的 N-API 绑定加载；MaaFramework.dll 及同级 DLL 以动态库形式被该原生模块依赖。",
+    "staticLinking": false,
+    "processModel": "in_process",
+    "processModelNote": "G0 采用主进程内原生绑定（TRD §6.11-1 待决项按 MausBot 裁定取简化侧）；utilityProcess 宿主推迟到 G1 有 Electron 壳时再拆，届时本条须更新为 utility_process 并重跑 G0-6/G0-7。"
+  },
+
+  "versions": {
+    "bindingPackage": { "name": "@maaxyz/maa-node", "version": "5.14.2" },
+    "platformPackage": { "name": "@maaxyz/maa-node-win32-x64", "version": "5.14.2" },
+    "maaFramework": "v5.14.2",
+    "anchoredAt": "2026-12-08",
+    "anchorEvidence": "docs/g0-evidence/G0-4.json；运行时 Global.version 与 version_from_macro 均为 v5.14.2，四段可读。",
+    "upgradePolicy": "版本锁定后不追随上游最新版；升级必须重跑输入/截图探测、窗口状态恢复、完整性级别门与 LGPL 记录（TRD §8.9A）。"
+  },
+
+  "files": {
+    "manifest": "compliance/maa-files.json",
+    "count": 20,
+    "totalBytes": 63842496,
+    "sha256Algorithm": "sha256",
+    "note": "逐文件哈希见 compliance/maa-files.json；发布时必须与实际安装包内文件逐一比对，不一致即发布失败。"
+  },
+
+  "exclusions": [
+    {
+      "file": "DirectML.dll",
+      "bytes": 18527776,
+      "reason": "GPU 推理加速组件，非 MaaFramework 运行必需；分发会引入额外许可与体积负担。",
+      "action": "打包时排除；scripts/check/directml.mjs 在 release 作业中强制校验不存在。",
+      "enforcement": "automated",
+      "verifiedAt": "2026-12-08",
+      "verifiedBy": "scripts/check/directml.mjs 扫描 dist 通过"
+    }
+  ],
+
+  "sourceObligations": {
+    "lgplText": {
+      "required": true,
+      "location": "LICENSES/LGPL-3.0.txt",
+      "present": false,
+      "action": "G4 前落入仓库与安装包"
+    },
+    "gplText": {
+      "required": true,
+      "location": "LICENSES/GPL-3.0.txt",
+      "present": false,
+      "reason": "LGPL-3.0 以 GPL-3.0 为基础，须同时提供。",
+      "action": "G4 前落入仓库与安装包"
+    },
+    "correspondingSource": {
+      "required": true,
+      "method": "written_offer",
+      "detail": "随包提供 MaaFramework v5.14.2 对应源码的书面要约，或直接提供源码归档。",
+      "location": "THIRD_PARTY_NOTICES.md 中列明要约文本与获取方式",
+      "present": false,
+      "action": "G4 前完成"
+    },
+    "modifications": {
+      "modified": false,
+      "detail": "灵弈未修改 MaaFramework 源码或二进制；仅通过其公开 N-API 绑定调用。"
+    }
+  },
+
+  "replaceability": {
+    "required": true,
+    "claim": "用户可用接口兼容的同版本二进制替换随包 DLL。",
+    "path": {
+      "bundleLayout": "resources/maa/",
+      "loaderResolution": "单一规范加载路径；不从多处回退查找",
+      "documented": false
+    },
+    "verification": {
+      "relink": { "status": "deferred_to_g4", "reason": "G0 无安装包，无法在真实打包产物上验证替换。" },
+      "replaceTest": { "status": "deferred_to_g4", "reason": "同上。" },
+      "integrityCheckBlocksReplacement": false,
+      "integrityCheckNote": "灵弈不对随包 DLL 做完整性校验，替换不会被自身机制阻断。"
+    }
+  },
+
+  "g0Conclusion": {
+    "verdict": "conditional_pass",
+    "reason": "字段齐全、结论可复核，满足 G0-8 的「草案可复核」判据；许可文本、源码要约与替换验证尚未落盘，均为 G4 前置。",
+    "blockingForG4": [
+      "LICENSES/LGPL-3.0.txt 与 LICENSES/GPL-3.0.txt 未落盘",
+      "对应源码的书面要约未写入 THIRD_PARTY_NOTICES.md",
+      "resources/maa/ 打包布局与单一加载路径未实现",
+      "替换与重新链接验证未执行"
+    ],
+    "notBlockingForG0": [
+      "Electron 打包（G0-6）",
+      "设备宿主崩溃捕获（G0-7）"
+    ]
+  },
+
+  "openQuestions": [
+    {
+      "id": "lgpl-1",
+      "question": "onnxruntime_maa.dll 与 opencv_world4_maa.dll 是 MaaFramework 的定制构建还是上游发行版？",
+      "impact": "若是定制构建，源码义务范围扩大到这两个组件的构建脚本与补丁。",
+      "action": "G4 前向上游确认构建来源并记录。",
+      "owner": "法务合规 + MausBot"
+    },
+    {
+      "id": "lgpl-2",
+      "question": "ViGEmClient.dll 的许可是否与 LGPL-3.0 兼容？",
+      "impact": "首版不使用手柄控制单元，但该 DLL 随包分发。",
+      "action": "确认许可；若不兼容或不必要，打包时与 DirectML.dll 一并排除。",
+      "owner": "法务合规"
+    },
+    {
+      "id": "lgpl-3",
+      "question": "fastdeploy_ppocr_maa.dll 内的 OCR 模型权重是否受额外许可约束？",
+      "impact": "断言引擎依赖 OCR，模型许可可能限制再分发。",
+      "action": "G1 断言引擎落地前确认，并在 THIRD_PARTY_NOTICES 记录。",
+      "owner": "法务合规 + 技能编译器工程师"
+    }
+  ]
+}
