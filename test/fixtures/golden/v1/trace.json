@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 1,
+  "traceId": "golden-syn-001",
+  "source": "exploration",
+  "gameProfileRef": {
+    "id": "game.lingyi.golden-syn",
+    "version": "1.0.0",
+    "contentHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "goal": {
+    "text": "open the inventory and return to the HUD",
+    "taskGoalType": "open_inventory",
+    "goalAssertions": [
+      {
+        "kind": "ocr",
+        "mode": "contains",
+        "text": "Inventory",
+        "region": {
+          "x": 0.2,
+          "y": 0.15,
+          "width": 0.6,
+          "height": 0.7
+        },
+        "threshold": 0.86,
+        "ledgerField": "screen"
+      }
+    ]
+  },
+  "env": {
+    "schemaVersion": 1,
+    "gameProfileRef": {
+      "id": "game.lingyi.golden-syn",
+      "version": "1.0.0",
+      "contentHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "windowClass": "GoldenSynWindow",
+    "windowMode": "windowed",
+    "clientArea": {
+      "width": 1920,
+      "height": 1080
+    },
+    "dpi": 96,
+    "screenshotSpace": {
+      "width": 960,
+      "height": 540
+    },
+    "captureMode": "frame_pool",
+    "displayHandleResolution": "matched",
+    "monitorTopologySignature": "mono-1920x1080",
+    "contentProtected": false,
+    "inputMode": "post_message",
+    "maaFrameworkVersion": {
+      "major": 5,
+      "minor": 14,
+      "patch": 2
+    },
+    "piVersion": "1.8.0",
+    "binding": {
+      "package": "@maaxyz/maa-node",
+      "version": "5.14.2"
+    },
+    "hostIntegrity": "medium",
+    "gameIntegrity": "medium",
+    "windowsBuild": "10.0.26100",
+    "recordedAt": "2026-12-08T06:59:00.000Z"
+  },
+  "startedAt": "2026-12-08T07:00:00.000Z",
+  "endedAt": "2026-12-08T07:00:09.000Z",
+  "result": "success",
+  "steps": [
+    {
+      "seq": 1,
+      "startedAt": "2026-12-08T07:00:01.000Z",
+      "durationMs": 420,
+      "beforeFrame": {
+        "sha256": "182fd9e83aeb0de111dc2ddf142c42e52210ee929ebde7847be0f47e44b55b75",
+        "relPath": "frames/182fd9e83aeb0de111dc2ddf142c42e52210ee929ebde7847be0f47e44b55b75.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:01.000Z"
+      },
+      "afterFrame": {
+        "sha256": "1c8e0270ebcf94a1bc02f6d6d80717dc69e566e8b3f3d7b8cefa2141c080ed4e",
+        "relPath": "frames/1c8e0270ebcf94a1bc02f6d6d80717dc69e566e8b3f3d7b8cefa2141c080ed4e.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:01.420Z"
+      },
+      "action": {
+        "kind": "tap",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.5,
+          "y": 0.81,
+          "region": {
+            "x": 0.35,
+            "y": 0.74,
+            "width": 0.3,
+            "height": 0.14
+          }
+        },
+        "sideEffect": "reversible"
+      },
+      "assertionResults": [
+        {
+          "index": 0,
+          "kind": "element",
+          "passed": true,
+          "elapsedMs": 55
+        }
+      ],
+      "ledgerDiff": {
+        "quest.stage": {
+          "from": "idle",
+          "to": "starting"
+        }
+      },
+      "status": "success"
+    },
+    {
+      "seq": 2,
+      "startedAt": "2026-12-08T07:00:02.000Z",
+      "durationMs": 900,
+      "beforeFrame": {
+        "sha256": "1c8e0270ebcf94a1bc02f6d6d80717dc69e566e8b3f3d7b8cefa2141c080ed4e",
+        "relPath": "frames/1c8e0270ebcf94a1bc02f6d6d80717dc69e566e8b3f3d7b8cefa2141c080ed4e.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:02.000Z"
+      },
+      "afterFrame": {
+        "sha256": "2ea43bc0f5f815037b0d51c9fc6eb15826c6b39b7524b4a32501b4662679002a",
+        "relPath": "frames/2ea43bc0f5f815037b0d51c9fc6eb15826c6b39b7524b4a32501b4662679002a.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:02.900Z"
+      },
+      "action": {
+        "kind": "wait",
+        "sideEffect": "readOnly",
+        "until": [
+          {
+            "kind": "ocr",
+            "mode": "contains",
+            "text": "Quest Started",
+            "region": {
+              "x": 0.05,
+              "y": 0.05,
+              "width": 0.6,
+              "height": 0.1
+            },
+            "threshold": 0.8
+          }
+        ]
+      },
+      "assertionResults": [
+        {
+          "index": 0,
+          "kind": "ocr",
+          "passed": true,
+          "elapsedMs": 780
+        }
+      ],
+      "ledgerDiff": {
+        "quest.stage": {
+          "from": "starting",
+          "to": "started"
+        }
+      },
+      "status": "success"
+    },
+    {
+      "seq": 3,
+      "startedAt": "2026-12-08T07:00:04.000Z",
+      "durationMs": 380,
+      "beforeFrame": {
+        "sha256": "2ea43bc0f5f815037b0d51c9fc6eb15826c6b39b7524b4a32501b4662679002a",
+        "relPath": "frames/2ea43bc0f5f815037b0d51c9fc6eb15826c6b39b7524b4a32501b4662679002a.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:04.000Z"
+      },
+      "afterFrame": {
+        "sha256": "076524e154f4d646bd906a21a0ac1085e979772dd3a5117c49d4550e12d4c8c3",
+        "relPath": "frames/076524e154f4d646bd906a21a0ac1085e979772dd3a5117c49d4550e12d4c8c3.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:04.380Z"
+      },
+      "action": {
+        "kind": "tap",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.07,
+          "y": 0.84,
+          "region": {
+            "x": 0.02,
+            "y": 0.78,
+            "width": 0.1,
+            "height": 0.12
+          }
+        },
+        "sideEffect": "reversible"
+      },
+      "assertionResults": [
+        {
+          "index": 0,
+          "kind": "element",
+          "passed": true,
+          "elapsedMs": 48
+        }
+      ],
+      "ledgerDiff": {
+        "screen": {
+          "from": "hud",
+          "to": "inventory"
+        }
+      },
+      "status": "success"
+    },
+    {
+      "seq": 4,
+      "startedAt": "2026-12-08T07:00:06.000Z",
+      "durationMs": 300,
+      "beforeFrame": {
+        "sha256": "076524e154f4d646bd906a21a0ac1085e979772dd3a5117c49d4550e12d4c8c3",
+        "relPath": "frames/076524e154f4d646bd906a21a0ac1085e979772dd3a5117c49d4550e12d4c8c3.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:06.000Z"
+      },
+      "afterFrame": {
+        "sha256": "7f88b6f4ad725fa7c8cec0ced1cd1da865f90c70070ad3bcc1af812e159088f9",
+        "relPath": "frames/7f88b6f4ad725fa7c8cec0ced1cd1da865f90c70070ad3bcc1af812e159088f9.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:06.300Z"
+      },
+      "action": {
+        "kind": "key",
+        "keys": [
+          "Escape"
+        ],
+        "sideEffect": "readOnly",
+        "until": [
+          {
+            "kind": "element",
+            "state": "disappears",
+            "target": {
+              "strategy": "normalized",
+              "x": 0.5,
+              "y": 0.5
+            },
+            "region": {
+              "x": 0.2,
+              "y": 0.15,
+              "width": 0.6,
+              "height": 0.7
+            }
+          }
+        ]
+      },
+      "assertionResults": [
+        {
+          "index": 0,
+          "kind": "element",
+          "passed": true,
+          "elapsedMs": 120
+        }
+      ],
+      "ledgerDiff": {
+        "screen": {
+          "from": "inventory",
+          "to": "hud"
+        }
+      },
+      "status": "success"
+    },
+    {
+      "seq": 5,
+      "startedAt": "2026-12-08T07:00:08.000Z",
+      "durationMs": 60,
+      "beforeFrame": {
+        "sha256": "7f88b6f4ad725fa7c8cec0ced1cd1da865f90c70070ad3bcc1af812e159088f9",
+        "relPath": "frames/7f88b6f4ad725fa7c8cec0ced1cd1da865f90c70070ad3bcc1af812e159088f9.png",
+        "width": 960,
+        "height": 540,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-08T07:00:08.000Z"
+      },
+      "action": {
+        "kind": "done",
+        "sideEffect": "readOnly"
+      },
+      "assertionResults": [
+        {
+          "index": 0,
+          "kind": "all",
+          "passed": true,
+          "elapsedMs": 20
+        }
+      ],
+      "status": "success"
+    }
+  ],
+  "modelCalls": [],
+  "userMarks": [
+    {
+      "seq": 1,
+      "mark": "success",
+      "note": "golden synthetic flow"
+    }
+  ],
+  "retention": {
+    "pinned": true,
+    "referencePins": [
+      "golden-syn-001"
+    ]
+  }
+}
