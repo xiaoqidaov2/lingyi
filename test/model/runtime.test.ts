@@ -408,6 +408,44 @@ test('extractJsonObject finds a balanced object and ignores trailing prose', () 
   assert.deepEqual(extractJsonObject('{"text":"a } b"}'), { text: 'a } b' });
 });
 
+/**
+ * 一次成功的调用不能在完成后继续持有超时定时器。
+ *
+ * 之前 `complete()` 只在 abort 时 clearTimeout，成功路径漏了——CLI 每次调用后
+ * 都要空等到 `modelTimeoutMs` 才能退出，测试里也因此被迫用很短的超时值。
+ * 用 `process.getActiveResourcesInfo()` 直接看还有没有挂着的 Timeout。
+ */
+test('a settled call leaves no timeout handle behind', async () => {
+  const stub = await startStub();
+  try {
+    const runtime = createModelRuntime({
+      baseUrl: stub.baseUrl,
+      apiKey: 'stub-key',
+      endpointId: 'stub',
+      modelId: 'auto',
+    });
+    const choice = runtime.select('auto', await runtime.list());
+    const port = new PiModelPort({
+      runtime,
+      choice,
+      frameBytes: async () => undefined,
+      nextCallId: () => 'call-timer',
+    });
+
+    const before = process.getActiveResourcesInfo().filter((name) => name === 'Timeout').length;
+    await port.act(decisionInput(), { signal, timeoutMs: 30_000, parseRetries: 1 });
+    const after = process.getActiveResourcesInfo().filter((name) => name === 'Timeout').length;
+
+    assert.equal(
+      after,
+      before,
+      `a finished call must not hold a timer (before ${before}, after ${after})`,
+    );
+  } finally {
+    await stub.close();
+  }
+});
+
 /** 在没有任何密钥来源时断言失败：环境变量清空，私有目录指向一个不存在的路径。 */
 test('a missing api key fails loudly instead of pretending to work', async () => {
   const saved = {

@@ -269,6 +269,12 @@ export class PiModelPort implements ModelPort {
       }
     })();
 
-    return Promise.race([call, timeout]);
+    // 成功或失败都必须清掉定时器：一个已 settle 的调用不该把进程挂到 timeoutMs。
+    // 之前漏了这一步，CLI 每次成功调用后都要空等到超时才退出。
+    try {
+      return await Promise.race([call, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
