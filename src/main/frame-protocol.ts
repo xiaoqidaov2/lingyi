@@ -107,17 +107,13 @@ export async function serveFrame(frameRoot: string, rawUrl: string): Promise<Fra
 
   let bytes: Uint8Array;
   try {
-    bytes = await readFile(file);
+    // 先解析真实路径并校验，再读文件：避免检查后被符号链接替换的 TOCTOU。
+    const [realRoot, realFile] = await Promise.all([realpath(frameRoot), realpath(file)]);
+    if (!insideRoot(realRoot, realFile)) return failure(403, 'frame path rejected');
+    bytes = await readFile(realFile);
   } catch (error) {
     if (isErrnoCode(error, 'ENOENT')) return failure(404, 'frame not found');
     return failure(500, 'frame could not be read');
-  }
-
-  try {
-    const [realRoot, realFile] = await Promise.all([realpath(frameRoot), realpath(file)]);
-    if (!insideRoot(realRoot, realFile)) return failure(403, 'frame path rejected');
-  } catch {
-    return failure(404, 'frame not found');
   }
 
   if (

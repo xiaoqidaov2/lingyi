@@ -184,6 +184,42 @@ test('调度：创建后列表可见、JSON 落盘，重建服务后仍在', asy
   }
 });
 
+test('调度：并发创建不丢任务（多窗口同时写同一文件）', async () => {
+  const dataRoot = await tempDataRoot();
+  const clock = mutableClock(Date.UTC(2026, 11, 9, 1, 0, 0));
+  try {
+    const config = await configOf(dataRoot);
+    const service = new RealGuiService({ sink: SINK, dataRoot, runtimeConfig: config, clock });
+    const [first, second] = await Promise.all([
+      service.createSchedule({
+        name: '并发 A',
+        cron: '0 9 * * *',
+        timeZone: 'Asia/Hong_Kong',
+        goalText: 'A',
+      }),
+      service.createSchedule({
+        name: '并发 B',
+        cron: '0 10 * * *',
+        timeZone: 'Asia/Hong_Kong',
+        goalText: 'B',
+      }),
+    ]);
+    assert.notEqual(first.scheduleId, second.scheduleId);
+    const listed = await service.listSchedules();
+    assert.deepEqual(
+      listed.map((entry) => entry.scheduleId).sort(),
+      [first.scheduleId, second.scheduleId].sort(),
+    );
+    const raw = JSON.parse(await readFile(path.join(dataRoot, 'schedules.json'), 'utf8')) as {
+      schedules: { scheduleId: string }[];
+    };
+    assert.equal(raw.schedules.length, 2);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test('调度：含 dangerous 步骤的 Workflow 拒绝创建，不写文件', async () => {
   const dataRoot = await tempDataRoot();
   try {

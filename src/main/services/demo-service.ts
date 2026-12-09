@@ -45,6 +45,7 @@ export class DemoGuiService implements GuiService {
   private readonly sink: EventSink;
   private candidate: CandidateView = demoCandidateView;
   private demoSchedules: InvokeResponseOf<'lingyi:schedule:list'> = [...demoSchedules];
+  private demoScheduleSequence = demoSchedules.length;
   private authStatus: 'pending' | 'approved' | 'denied' | 'invalid' = 'pending';
   private authRecordedAt: string | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -230,7 +231,7 @@ export class DemoGuiService implements GuiService {
   createSchedule(
     payload: InvokeRequestOf<'lingyi:schedule:create'>,
   ): InvokeResponseOf<'lingyi:schedule:create'> {
-    const scheduleId = `sch-demo-${this.demoSchedules.length + 1}`;
+    const scheduleId = `sch-demo-${++this.demoScheduleSequence}`;
     const summary = {
       scheduleId,
       name: payload.name,

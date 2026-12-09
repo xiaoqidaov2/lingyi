@@ -614,6 +614,7 @@ export class RealGuiService implements GuiService {
   private schedules: StoredSchedule[] | undefined;
   private schedulesReady: Promise<void> | undefined;
   private scheduleSequence = 0;
+  private scheduleMutation: Promise<void> = Promise.resolve();
   private scheduleTicker: NodeJS.Timeout | undefined;
   private pendingStarts = 0;
   private writeChain: Promise<void> = Promise.resolve();
@@ -1207,7 +1208,12 @@ export class RealGuiService implements GuiService {
     payload: ScheduleCreateRequest,
   ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
     await this.ensureSchedulesLoaded();
+    return this.serializeScheduleMutation(() => this.createScheduleLocked(payload));
+  }
 
+  private async createScheduleLocked(
+    payload: ScheduleCreateRequest,
+  ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
     let steps: readonly WorkflowStep[] = [];
     if (payload.workflowRef !== undefined) {
       const workflow = await this.resolveWorkflow(payload.workflowRef);
@@ -1249,19 +1255,25 @@ export class RealGuiService implements GuiService {
     payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
   ): Promise<InvokeResponseOf<'lingyi:schedule:cancel'>> {
     await this.ensureSchedulesLoaded();
+    return this.serializeScheduleMutation(() => this.cancelScheduleLocked(payload.scheduleId));
+  }
+
+  private async cancelScheduleLocked(
+    scheduleId: string,
+  ): Promise<InvokeResponseOf<'lingyi:schedule:cancel'>> {
     const previous = this.schedules ?? [];
-    const next = previous.filter((record) => record.scheduleId !== payload.scheduleId);
+    const next = previous.filter((record) => record.scheduleId !== scheduleId);
     if (next.length === previous.length) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务不存在：${payload.scheduleId}`);
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务不存在：${scheduleId}`);
     }
-    if (!this.scheduler.remove(payload.scheduleId)) {
-      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务未注册：${payload.scheduleId}`);
+    if (!this.scheduler.remove(scheduleId)) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务未注册：${scheduleId}`);
     }
     try {
       await this.scheduleStore.save(next, this.nowIso());
     } catch (error) {
       // 写盘失败时恢复内存调度，避免界面显示已取消而重启后又回来。
-      const record = previous.find((entry) => entry.scheduleId === payload.scheduleId);
+      const record = previous.find((entry) => entry.scheduleId === scheduleId);
       if (record !== undefined) this.scheduler.add(this.jobOf(record, []));
       throw error;
     }
@@ -1369,6 +1381,16 @@ export class RealGuiService implements GuiService {
 
   /* ----------------------------------------------------------------- scheduling */
 
+  /** 串行化创建/取消：多窗口同时写 schedules.json 时不能各自基于旧数组覆盖对方。 */
+  private serializeScheduleMutation<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.scheduleMutation.then(work, work);
+    this.scheduleMutation = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   private ensureSchedulesLoaded(): Promise<void> {
     this.schedulesReady ??= (async () => {
       const stored = await this.scheduleStore.load();
@@ -1461,12 +1483,8 @@ export class RealGuiService implements GuiService {
         `Workflow ${ref.id}@${ref.version} 的内容哈希不匹配`,
       );
     }
-    if (version.status !== 'published') {
-      throw new LingyiError(
-        ERROR.CANDIDATE_INVALID,
-        `Workflow ${ref.id}@${ref.version} 尚未发布，不能创建定时任务`,
-      );
-    }
+    // `get(id)` 读 CURRENT 指针；能对上版本即当前已发布版本。索引里的 status
+    // 只是缓存，索引损坏时不能据此把已发布 Workflow 误判为候选。
     const file = version.files.find((entry) => entry.path === 'workflow.json');
     if (file === undefined) {
       throw new LingyiError(ERROR.CANDIDATE_INVALID, `Workflow ${ref.id} 缺少 workflow.json`);

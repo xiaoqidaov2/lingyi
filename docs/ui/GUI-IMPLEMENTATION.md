@@ -99,8 +99,8 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
-| 5 | 资源/版本/日志/设置 Sheet | 只保留入口按钮，不打开 Sheet | TRD §7.10A：入口无完整通道时不得进入首版 |
-| 6 | 帧缩略图 | 证据区显示哈希占位 | 帧协议 `lingyi-frame://` 未落地；设计稿已允许哈希占位、不渲染破图 |
+| 5 | 资源/版本/日志/设置 Sheet | 只保留入口按钮，不打开 Sheet | TRD §7.10A：入口无完整通道时不得进入首版（定时任务已有 `schedule:list/create/cancel`，走右栏「管理」） |
+| 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 未实现（模式切换禁用态已就位） | TRD §7.12 #11 未定稿 |
 
 ## 6. 复现
@@ -108,7 +108,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 ```bash
 npm run verify      # lint + typecheck(3 份 tsconfig) + boundaries + directml + node --test
 npm run build:gui   # tsc → preload → 渲染包 → electron-builder --dir → dist-gui/
-npm run dev:gui     # 构建后用示例数据启动窗口
+npm run dev:gui     # 构建后用真实服务启动窗口（示例数据用 npm run dev:gui:demo）
 ```
 
 - 渲染进程无打包器：`scripts/build/prepare-gui.mjs` 把 CommonJS 产物与 React/ReactDOM/Scheduler 的 production 构建注册进一个极小模块表，拼成单个 `dist/renderer/app.js`（`<script src>` 加载，不 eval）。
