@@ -258,40 +258,138 @@ test('import restores an exported package and rejects a non-package file', async
   assert.match(rejected.err.join('\n'), new RegExp(ERROR.SKILL_PACKAGE_INVALID));
 });
 
-test('run delegates to the injected runner and fails clearly without the run implementation wired', async (t) => {
+test('run forwards every user flag to run.main and maps --root', async (t) => {
   const root = await tempRoot(t);
-  let received: { executable: string; goal: string; root: string } | undefined;
+  let received: readonly string[] | undefined;
+  const assertion = JSON.stringify({
+    kind: 'ocr',
+    mode: 'contains',
+    text: 'Settings',
+    region: { x: 0, y: 0, width: 1, height: 1 },
+  });
   const ok = capture();
   assert.equal(
-    await runCli(['--root', root, 'run', '--executable', 'C:\\game.exe', '--goal', '领委托'], {
-      io: ok.io,
-      now: NOW,
+    await runCli(
+      [
+        '--root',
+        root,
+        'run',
+        '--executable',
+        'C:\\game.exe',
+        '--game-profile',
+        'docs/g0-evidence/game-profile.json',
+        '--goal',
+        '领委托',
+        '--goal-assertion',
+        assertion,
+        '--recognizer',
+        'maa',
+        '--dry-run',
+        '--exe-arg',
+        '--rendering-driver',
+        '--mode',
+        'explore',
+      ],
+      {
+        io: ok.io,
+        now: NOW,
+        run: async (args) => {
+          received = args.argv;
+          return 0;
+        },
+      },
+    ),
+    0,
+  );
+
+  // 全局 `--root` 只以数据根映射出现；其余参数连同顺序、重复项原样送达。
+  assert.deepEqual(received, [
+    '--data-root',
+    root,
+    '--allow-root',
+    root,
+    '--executable',
+    'C:\\game.exe',
+    '--game-profile',
+    'docs/g0-evidence/game-profile.json',
+    '--goal',
+    '领委托',
+    '--goal-assertion',
+    assertion,
+    '--recognizer',
+    'maa',
+    '--dry-run',
+    '--exe-arg',
+    '--rendering-driver',
+    '--mode',
+    'explore',
+  ]);
+});
+
+test('run leaves explicit data-root flags alone and keeps unknown flags', async () => {
+  let received: readonly string[] | undefined;
+  const ok = capture();
+  assert.equal(
+    await runCli(
+      [
+        'run',
+        '--data-root',
+        'D:\\runs',
+        '--allow-root',
+        'D:\\runs',
+        '--executable',
+        'C:\\game.exe',
+        '--goal',
+        '领委托',
+        '--unknown-flag',
+        'kept',
+      ],
+      {
+        io: ok.io,
+        run: async (args) => {
+          received = args.argv;
+          return 0;
+        },
+      },
+    ),
+    0,
+  );
+  assert.deepEqual(received, [
+    '--data-root',
+    'D:\\runs',
+    '--allow-root',
+    'D:\\runs',
+    '--executable',
+    'C:\\game.exe',
+    '--goal',
+    '领委托',
+    '--unknown-flag',
+    'kept',
+  ]);
+});
+
+test('run --help delegates to run.ts so the flag list has one owner', async () => {
+  let received: readonly string[] | undefined;
+  const help = capture();
+  assert.equal(
+    await runCli(['run', '--help'], {
+      io: help.io,
       run: async (args) => {
-        received = args;
+        received = args.argv;
         return 0;
       },
     }),
     0,
   );
-  assert.deepEqual(received, {
-    root,
-    executable: 'C:\\game.exe',
-    goal: '领委托',
-  });
+  assert.deepEqual(received, ['--help']);
+});
 
-  const failing = capture();
-  assert.equal(
-    await runCli(['--root', root, 'run', '--executable', 'C:\\game.exe', '--goal', '领委托'], {
-      io: failing.io,
-      now: NOW,
-      run: async () => 1,
-    }),
-    1,
-  );
+test('run fails with exit 2 when the real implementation gets no game profile', async (t) => {
+  const root = await tempRoot(t);
 
-  // `run` 的真实实现（src/cli/run.ts，Issue #25）要求自己的参数；这里只给三个
-  // 基础项，缺 `--game-profile` 与至少一条 `--goal-assertion`。它按用法错误
-  // 返回 2（不是 1：1 是运行失败，2 是调用方式不对），且不启动、不绑定。
+  // `run` 的真实实现（src/cli/run.ts，Issue #25）要求 `--game-profile` 与至少
+  // 一条 `--goal-assertion`。缺参按用法错误返回 2（1 是运行失败，2 是调用方式
+  // 不对），且不启动、不绑定。这里验证 index 的转发没有替 run.ts 吞掉校验。
   const unwired = capture();
   assert.equal(
     await runCli(['--root', root, 'run', '--executable', 'C:\\game.exe', '--goal', '领委托'], {
@@ -300,9 +398,8 @@ test('run delegates to the injected runner and fails clearly without the run imp
     }),
     2,
   );
-  // 退出码 2 = 用法错误。`run` 的实现直接写 console（它本来是一个独立可执行
-  // 入口），所以这里不断言具体文案，只断言「拒绝了，且没有假装跑过」。
-  // 文案断言属于 `run.ts` 自己的测试（test/cli/composition.test.ts 的 --dry-run）。
+  // `run` 的实现直接写 console（它本来是一个独立可执行入口），所以这里不断言
+  // 具体文案，只断言「拒绝了，且没有假装跑过」。文案断言属于 run.ts 自己的测试。
 });
 
 test('help exits 0 and an unknown command exits 1', async () => {
