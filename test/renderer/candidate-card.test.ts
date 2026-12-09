@@ -140,6 +140,23 @@ test('展开后渲染 diff 分组（+/~ 标签，不只靠颜色）', () => {
   assert.match(html, /data-op="replace"/);
   assert.match(html, /新增步骤/);
   assert.match(html, /证据与验证/);
+  assert.match(html, /class="frame-thumb"/);
+  assert.match(html, /src="lingyi-frame:\/\/sha256\/a{64}"/);
+  assert.match(html, /loading="lazy"/);
+});
+
+test('证据帧不可用时不渲染 img，只显示不可用文案', () => {
+  const unavailable: CandidateView = {
+    ...demoCandidateView,
+    evidence: demoCandidateView.evidence.map((entry) => ({ ...entry, available: false })),
+  };
+  const state = applyCandidateView(initialAppState(), unavailable);
+  const view = state.gui.candidate.cards['cand-01'];
+  assert.ok(view !== undefined);
+  const html = render(view, unavailable, true);
+  assert.doesNotMatch(html, /frame-thumb/);
+  assert.doesNotMatch(html, /lingyi-frame:/);
+  assert.match(html, /帧不可用/);
 });
 
 test('发布后卡片只读并显示发布时间', () => {

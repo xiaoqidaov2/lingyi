@@ -44,6 +44,8 @@ export class DemoGuiService implements GuiService {
   private readonly delivered = new Set<string>();
   private readonly sink: EventSink;
   private candidate: CandidateView = demoCandidateView;
+  private demoSchedules: InvokeResponseOf<'lingyi:schedule:list'> = [...demoSchedules];
+  private demoScheduleSequence = demoSchedules.length;
   private authStatus: 'pending' | 'approved' | 'denied' | 'invalid' = 'pending';
   private authRecordedAt: string | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -223,7 +225,32 @@ export class DemoGuiService implements GuiService {
   listSchedules(
     _payload: InvokeRequestOf<'lingyi:schedule:list'>,
   ): InvokeResponseOf<'lingyi:schedule:list'> {
-    return [...demoSchedules];
+    return [...this.demoSchedules];
+  }
+
+  createSchedule(
+    payload: InvokeRequestOf<'lingyi:schedule:create'>,
+  ): InvokeResponseOf<'lingyi:schedule:create'> {
+    const scheduleId = `sch-demo-${++this.demoScheduleSequence}`;
+    const summary = {
+      scheduleId,
+      name: payload.name,
+      enabled: true,
+      nextRunAt: new Date(Date.parse(DEMO_NOW) + 60_000).toISOString(),
+    };
+    this.demoSchedules = [...this.demoSchedules, summary];
+    return summary;
+  }
+
+  cancelSchedule(
+    payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
+  ): InvokeResponseOf<'lingyi:schedule:cancel'> {
+    const next = this.demoSchedules.filter((entry) => entry.scheduleId !== payload.scheduleId);
+    if (next.length === this.demoSchedules.length) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '示例调度任务不存在');
+    }
+    this.demoSchedules = next;
+    return null;
   }
 
   todayActivity(

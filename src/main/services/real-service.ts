@@ -25,9 +25,11 @@ import type {
   InvokeRequestOf,
   InvokeResponseOf,
   RunSnapshot,
+  ScheduleCreateRequest,
   SessionSummary,
   SessionView,
   StopReceipt,
+  StoredSchedule,
 } from '../../contracts/ipc.js';
 import { authorizationDecisionSchema } from '../../contracts/ipc.js';
 import type {
@@ -35,12 +37,13 @@ import type {
   BudgetSnapshot,
   PendingSideEffect,
   RunEvent,
+  RunRequest,
   RunState,
 } from '../../contracts/run.js';
 import { runRequestSchema } from '../../contracts/run.js';
-import type { Assertion } from '../../contracts/workflow.js';
-import { assertionSchema } from '../../contracts/workflow.js';
-import { RunController } from '../../core/loop/controller.js';
+import type { Assertion, Workflow, WorkflowRef, WorkflowStep } from '../../contracts/workflow.js';
+import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
+import { RunController, type RunHandle } from '../../core/loop/controller.js';
 import type { LoopResult } from '../../core/loop/loop.js';
 import type {
   AuthorizationDecision,
@@ -49,6 +52,12 @@ import type {
   Clock,
   EventSink as LoopEventSink,
 } from '../../core/loop/ports.js';
+import { ScheduleHistory } from '../../core/scheduler/history.js';
+import {
+  findUnattendedViolation,
+  type ScheduleJob,
+  Scheduler,
+} from '../../core/scheduler/scheduler.js';
 import { AssetStore } from '../../core/store/asset-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
@@ -56,6 +65,7 @@ import { Win32Query } from '../../device/windows/win32-query.js';
 import { WindowsDevice } from '../../device/windows/windows-device.js';
 import type { EventSink, GuiService } from './gui-service.js';
 import { RunEventBroker } from './run-broker.js';
+import { ScheduleStore } from './schedule-store.js';
 
 /**
  * 真实 GUI 服务（Issue #27）：把 `GuiService` 接到真实运行、设备与资产库。
@@ -561,6 +571,8 @@ type ActiveRun = {
   readonly sessionId: string;
   readonly startedAt: string;
   readonly config: GuiRuntimeConfig;
+  readonly goalText: string;
+  readonly budget: BudgetPolicy;
   readonly gate: GuiAuthorizationGate;
   readonly controller: RunController;
   readonly stopActions: (() => void)[];
@@ -577,6 +589,8 @@ export type RealGuiServiceOptions = {
   readonly executor?: GuiRunExecutor;
   /** 测试注入配置；缺省时从 `<dataRoot>/gui-runtime.json` 读取。 */
   readonly runtimeConfig?: GuiRuntimeConfig;
+  /** 测试注入 Workflow 解析；缺省从本地资产库读取已发布版本。 */
+  readonly resolveWorkflow?: (ref: WorkflowRef) => Promise<Workflow>;
 };
 
 type DevicePortLike = Pick<
@@ -592,7 +606,17 @@ export class RealGuiService implements GuiService {
   private readonly broker: RunEventBroker;
   private readonly sessionsFile: string;
   private readonly assetStore: AssetStore;
+  private readonly scheduleStore: ScheduleStore;
+  private readonly scheduler: Scheduler;
+  private readonly schedulerController: RunController;
+  private readonly resolveWorkflowOverride: ((ref: WorkflowRef) => Promise<Workflow>) | undefined;
   private sessions: StoredSession[] | undefined;
+  private schedules: StoredSchedule[] | undefined;
+  private schedulesReady: Promise<void> | undefined;
+  private scheduleSequence = 0;
+  private scheduleMutation: Promise<void> = Promise.resolve();
+  private scheduleTicker: NodeJS.Timeout | undefined;
+  private pendingStarts = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly activeRuns = new Map<string, ActiveRun>();
   private readonly finishing = new Set<Promise<void>>();
@@ -615,12 +639,34 @@ export class RealGuiService implements GuiService {
     this.executor = options.executor ?? defaultGuiRunExecutor;
     this.injectedDevice = options.device;
     this.injectedConfig = options.runtimeConfig;
+    this.resolveWorkflowOverride = options.resolveWorkflow;
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
     this.assetStore = new AssetStore(this.dataRoot);
     this.broker = new RunEventBroker({
       sink: options.sink,
       now: () => this.clock.now(),
       log: (message) => console.error(message),
+    });
+
+    this.scheduleStore = new ScheduleStore(path.join(this.dataRoot, 'schedules.json'));
+    this.schedulerController = new RunController({
+      clock: this.clock,
+      run: (args) =>
+        this.startReserved(() =>
+          this.beginExploreRun({
+            text: args.request.goal.text,
+            mode: 'explore',
+            budget: args.request.budget,
+            ...(args.options.runId === undefined ? {} : { runId: args.options.runId }),
+          }),
+        ).then((started) => started.done),
+    });
+    this.scheduler = new Scheduler({
+      controller: this.schedulerController,
+      clock: this.clock,
+      history: new ScheduleHistory({
+        filePath: path.join(this.dataRoot, 'schedule-history.jsonl'),
+      }),
     });
   }
 
@@ -644,34 +690,52 @@ export class RealGuiService implements GuiService {
   }
 
   async submitGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
-    const sessions = await this.loadSessions();
+    const started = await this.startReserved(() =>
+      this.beginExploreRun({
+        text: payload.text,
+        mode: payload.mode,
+        ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
+        ...(payload.budget === undefined ? {} : { budget: payload.budget }),
+      }),
+    );
+    return started.acceptance;
+  }
 
-    if (this.activeRuns.size > 0) {
-      throw new LingyiError(ERROR.RUN_ALREADY_ACTIVE, '已有运行在进行，停止后才能发送新目标');
-    }
-    if (payload.mode !== 'explore') {
+  /**
+   * 目标运行与定时触发的共同入口：会话、运行卡、事件代理、授权门、运行锁与
+   * `finishRun` 都在这里装配。调用方必须先通过 `startReserved` 取得启动名额。
+   */
+  private async beginExploreRun(input: {
+    readonly text: string;
+    readonly mode: GoalSubmitRequest['mode'];
+    readonly sessionId?: string;
+    readonly budget?: BudgetPolicy;
+    readonly runId?: string;
+  }): Promise<{ acceptance: GoalAcceptance; done: Promise<LoopResult> }> {
+    if (input.mode !== 'explore') {
       throw new LingyiError(
         ERROR.CONTRACT_PARAM_INVALID,
         '未接线：录制与复跑模式尚未接入组合根（当前 runLoop 只装配 explore）',
       );
     }
 
+    const sessions = await this.loadSessions();
     const config = await this.configOrThrow();
-
+    const sequence = ++this.runSequence;
     const session: StoredSession =
-      payload.sessionId === undefined
-        ? this.newSession(payload.text, payload.mode)
-        : this.mustSessionIn(sessions, payload.sessionId);
+      input.sessionId === undefined
+        ? this.newSession(input.text, input.mode, sequence)
+        : this.mustSessionIn(sessions, input.sessionId);
 
-    const runId = `run-${this.clock.now().toString(36)}-${++this.runSequence}`;
-    const messageId = `msg-${this.clock.now().toString(36)}-${this.runSequence}`;
+    const runId = input.runId ?? `run-${this.clock.now().toString(36)}-${sequence}`;
+    const messageId = `msg-${this.clock.now().toString(36)}-${sequence}`;
     const startedAt = this.nowIso();
-    const budget = payload.budget ?? config.budget;
+    const budget = input.budget ?? config.budget;
     const item: ConversationItem = {
       kind: 'user_goal',
       itemId: messageId,
-      text: payload.text,
-      mode: payload.mode,
+      text: input.text,
+      mode: input.mode,
       at: startedAt,
     };
     const card: ConversationItem = {
@@ -691,35 +755,7 @@ export class RealGuiService implements GuiService {
     });
     const controller = new RunController({
       clock: this.clock,
-      run: async (args) => {
-        const active = this.activeRuns.get(args.runId);
-        if (active === undefined) {
-          throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '运行上下文丢失');
-        }
-        const outcome = await this.executor({
-          runId: args.runId,
-          sessionId: active.sessionId,
-          goalText: payload.text,
-          taskGoalType: config.taskGoalType,
-          goalAssertions: config.goalAssertions,
-          budget,
-          config,
-          events: {
-            emit: (event: RunEvent) => {
-              this.emitRunEvent(gate, event);
-            },
-          },
-          authorization: gate,
-          clock: this.clock,
-          signal: args.options.signal,
-          onStop: (action) => {
-            const current = this.activeRuns.get(runId);
-            current?.stopActions.push(action);
-          },
-        });
-        active.tracePath = outcome.tracePath;
-        return outcome.result;
-      },
+      run: (args) => this.executeActiveRun(args),
     });
 
     // 控制器只拿这份请求做类型与范围检查；真正的请求由组合根在绑定完成后重建，
@@ -727,8 +763,8 @@ export class RealGuiService implements GuiService {
     const request = runRequestSchema.parse({
       schemaVersion: 1,
       sessionId: session.sessionId,
-      mode: payload.mode,
-      goal: { text: payload.text, taskGoalType: config.taskGoalType },
+      mode: input.mode,
+      goal: { text: input.text, taskGoalType: config.taskGoalType },
       gameProfileRef: config.gameProfileRef,
       windowBindingId: 'gui-pending-binding',
       params: {},
@@ -743,23 +779,24 @@ export class RealGuiService implements GuiService {
       sessionId: session.sessionId,
       startedAt,
       config,
+      goalText: input.text,
+      budget,
       gate,
       controller,
       stopActions: [],
       stopReceipt: undefined,
       tracePath: undefined,
     };
-    this.activeRuns.set(runId, active);
 
     const updated: StoredSession = {
       ...session,
       items: [...session.items, item, card],
-      runs: [...session.runs, { runId, mode: payload.mode, startedAt }],
+      runs: [...session.runs, { runId, mode: input.mode, startedAt }],
       runExtras: {
         ...session.runExtras,
         [runId]: {
           sessionId: session.sessionId,
-          mode: payload.mode,
+          mode: input.mode,
           startedAt,
           gameProfileRef: config.gameProfileRef,
         },
@@ -769,37 +806,96 @@ export class RealGuiService implements GuiService {
     };
     await this.commitSession(updated);
 
-    const handle = controller.start({
-      request,
-      options: { runId, signal: new AbortController().signal },
-      state: {
-        inputSent: () => this.inputSent(runId),
-        waiting: () => this.broker.lastState(runId) === 'Guarding',
-        sideEffect: () => this.currentSideEffect(runId),
-      },
-    });
-
-    const finishing = handle.done
-      .then(
-        (result) => this.finishRun(active, result, undefined),
-        (error: unknown) => this.finishRun(active, undefined, error),
-      )
-      .catch((error: unknown) => {
-        console.error(
-          `[gui] run ${active.runId} could not be finalized: ${error instanceof Error ? error.message : String(error)}`,
-        );
+    this.activeRuns.set(runId, active);
+    let handle: RunHandle;
+    try {
+      handle = controller.start({
+        request,
+        options: { runId, signal: new AbortController().signal },
+        state: {
+          inputSent: () => this.inputSent(runId),
+          waiting: () => this.broker.lastState(runId) === 'Guarding',
+          sideEffect: () => this.currentSideEffect(runId),
+        },
       });
-    this.finishing.add(finishing);
-    void finishing.finally(() => {
-      this.finishing.delete(finishing);
+    } catch (error) {
+      this.activeRuns.delete(runId);
+      throw error;
+    }
+
+    const done = handle.done.then(
+      async (result) => {
+        await this.finishRun(active, result, undefined);
+        return result;
+      },
+      async (error: unknown) => {
+        await this.finishRun(active, undefined, error);
+        throw error;
+      },
+    );
+    // 手动入口不等待 done；预先挂一个空处理器，避免失败运行变成未处理拒绝。
+    void done.catch(() => undefined);
+    const tracked = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.finishing.add(tracked);
+    void tracked.finally(() => {
+      this.finishing.delete(tracked);
     });
 
     return {
-      sessionId: session.sessionId,
-      messageId,
-      runId,
-      accepted: true,
+      acceptance: {
+        sessionId: session.sessionId,
+        messageId,
+        runId,
+        accepted: true,
+      },
+      done,
     };
+  }
+
+  private async executeActiveRun(args: {
+    readonly runId: string;
+    readonly options: { readonly signal: AbortSignal };
+  }): Promise<LoopResult> {
+    const active = this.activeRuns.get(args.runId);
+    if (active === undefined) {
+      throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '运行上下文丢失');
+    }
+    const outcome = await this.executor({
+      runId: args.runId,
+      sessionId: active.sessionId,
+      goalText: active.goalText,
+      taskGoalType: active.config.taskGoalType,
+      goalAssertions: active.config.goalAssertions,
+      budget: active.budget,
+      config: active.config,
+      events: {
+        emit: (event: RunEvent) => {
+          this.emitRunEvent(active.gate, event);
+        },
+      },
+      authorization: active.gate,
+      clock: this.clock,
+      signal: args.options.signal,
+      onStop: (action) => {
+        this.activeRuns.get(args.runId)?.stopActions.push(action);
+      },
+    });
+    active.tracePath = outcome.tracePath;
+    return outcome.result;
+  }
+
+  /** 同步占用启动名额：定时与手动同时到达时后到者立刻得到 RUN_ALREADY_ACTIVE。 */
+  private startReserved<T>(work: () => Promise<T>): Promise<T> {
+    if (this.pendingStarts > 0 || this.activeRuns.size > 0) {
+      throw new LingyiError(ERROR.RUN_ALREADY_ACTIVE, '已有运行在进行，停止后才能启动新目标');
+    }
+    this.pendingStarts += 1;
+    return work().finally(() => {
+      this.pendingStarts = Math.max(0, this.pendingStarts - 1);
+    });
   }
 
   async subscribeRun(
@@ -1104,9 +1200,119 @@ export class RealGuiService implements GuiService {
   }
 
   async listSchedules(): Promise<InvokeResponseOf<'lingyi:schedule:list'>> {
-    // 调度器尚未接进 GUI：没有存储、没有创建入口，因此这里没有可列出的任务。
-    // 返回空数组是事实，不是演示数据；写入型入口在首版不存在。
-    return [];
+    await this.ensureSchedulesLoaded();
+    return [...this.scheduler.list()];
+  }
+
+  async createSchedule(
+    payload: ScheduleCreateRequest,
+  ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
+    await this.ensureSchedulesLoaded();
+    return this.serializeScheduleMutation(() => this.createScheduleLocked(payload));
+  }
+
+  private async createScheduleLocked(
+    payload: ScheduleCreateRequest,
+  ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
+    let steps: readonly WorkflowStep[] = [];
+    if (payload.workflowRef !== undefined) {
+      const workflow = await this.resolveWorkflow(payload.workflowRef);
+      const violation = findUnattendedViolation(workflow.steps);
+      if (violation !== undefined) {
+        throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, `定时任务未创建：${violation}`, {
+          detail: 'dangerous_step_unconfirmed',
+        });
+      }
+      steps = workflow.steps;
+    }
+
+    const scheduleId = `sch-${this.clock.now().toString(36)}-${++this.scheduleSequence}`;
+    const record: StoredSchedule = {
+      scheduleId,
+      name: payload.name,
+      cron: payload.cron,
+      timeZone: payload.timeZone,
+      goalText: payload.goalText,
+      ...(payload.workflowRef === undefined ? {} : { workflowRef: payload.workflowRef }),
+      ...(payload.budget === undefined ? {} : { budget: payload.budget }),
+      createdAt: this.nowIso(),
+    };
+
+    // `add` 会在这里校验 cron 与时区；失败时尚未写文件，不会留下半条任务。
+    const summary = this.scheduler.add(this.jobOf(record, steps));
+    const next = [...(this.schedules ?? []), record];
+    try {
+      await this.scheduleStore.save(next, this.nowIso());
+    } catch (error) {
+      this.scheduler.remove(scheduleId);
+      throw error;
+    }
+    this.schedules = next;
+    return summary;
+  }
+
+  async cancelSchedule(
+    payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
+  ): Promise<InvokeResponseOf<'lingyi:schedule:cancel'>> {
+    await this.ensureSchedulesLoaded();
+    return this.serializeScheduleMutation(() => this.cancelScheduleLocked(payload.scheduleId));
+  }
+
+  private async cancelScheduleLocked(
+    scheduleId: string,
+  ): Promise<InvokeResponseOf<'lingyi:schedule:cancel'>> {
+    const previous = this.schedules ?? [];
+    const next = previous.filter((record) => record.scheduleId !== scheduleId);
+    if (next.length === previous.length) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务不存在：${scheduleId}`);
+    }
+    if (!this.scheduler.remove(scheduleId)) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `定时任务未注册：${scheduleId}`);
+    }
+    try {
+      await this.scheduleStore.save(next, this.nowIso());
+    } catch (error) {
+      // 写盘失败时恢复内存调度，避免界面显示已取消而重启后又回来。
+      const record = previous.find((entry) => entry.scheduleId === scheduleId);
+      if (record !== undefined) this.scheduler.add(this.jobOf(record, []));
+      throw error;
+    }
+    this.schedules = next;
+    return null;
+  }
+
+  /** 由主进程定时器调用：触发所有到期任务，并对未启动的尝试写日志。 */
+  async tickSchedules(): Promise<void> {
+    await this.ensureSchedulesLoaded();
+    const results = this.scheduler.tick(this.clock.now());
+    for (const result of results) {
+      if (result.started) continue;
+      console.warn(
+        `[gui] 定时任务 ${result.scheduleId} 未启动：${result.errorCode ?? result.outcome ?? 'unknown'}`,
+      );
+    }
+  }
+
+  /** 启动 GUI 进程内的调度轮询；返回停止函数。测试不调用，手工驱动 `tickSchedules`。 */
+  startScheduleTicker(intervalMs = 15_000): () => void {
+    if (this.scheduleTicker !== undefined) {
+      return () => this.stopScheduleTicker();
+    }
+    this.scheduleTicker = setInterval(() => {
+      void this.tickSchedules().catch((error: unknown) => {
+        console.error(
+          `[gui] 定时任务轮询失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }, intervalMs);
+    this.scheduleTicker.unref();
+    return () => this.stopScheduleTicker();
+  }
+
+  private stopScheduleTicker(): void {
+    if (this.scheduleTicker === undefined) return;
+    clearInterval(this.scheduleTicker);
+    this.scheduleTicker = undefined;
   }
 
   async todayActivity(): Promise<InvokeResponseOf<'lingyi:activity:today'>> {
@@ -1173,6 +1379,134 @@ export class RealGuiService implements GuiService {
     });
   }
 
+  /* ----------------------------------------------------------------- scheduling */
+
+  /** 串行化创建/取消：多窗口同时写 schedules.json 时不能各自基于旧数组覆盖对方。 */
+  private serializeScheduleMutation<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.scheduleMutation.then(work, work);
+    this.scheduleMutation = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private ensureSchedulesLoaded(): Promise<void> {
+    this.schedulesReady ??= (async () => {
+      const stored = await this.scheduleStore.load();
+      const added: string[] = [];
+      try {
+        for (const record of stored) {
+          this.scheduler.add(this.jobOf(record, []));
+          added.push(record.scheduleId);
+        }
+      } catch (error) {
+        // 文件里只要有一条 cron/时区不合法，整个加载失败；不留下半份内存调度。
+        for (const scheduleId of added) this.scheduler.remove(scheduleId);
+        throw error;
+      }
+      this.schedules = stored;
+      this.scheduleSequence = stored.reduce((max, record) => {
+        const suffix = Number(record.scheduleId.slice(record.scheduleId.lastIndexOf('-') + 1));
+        return Number.isInteger(suffix) ? Math.max(max, suffix) : max;
+      }, 0);
+    })().catch((error: unknown) => {
+      // 读取失败不缓存：下一次调用重新尝试，并再次把明确错误带回界面。
+      this.schedulesReady = undefined;
+      throw error;
+    });
+    return this.schedulesReady;
+  }
+
+  private jobOf(record: StoredSchedule, steps: readonly WorkflowStep[]): ScheduleJob {
+    return {
+      id: record.scheduleId,
+      name: record.name,
+      cron: record.cron,
+      timeZone: record.timeZone,
+      workflow: { steps },
+      request: this.scheduleRequest(record),
+      state: {
+        inputSent: () => false,
+        waiting: () => false,
+        sideEffect: () => 'readOnly',
+      },
+    };
+  }
+
+  /**
+   * 调度核心要求一个 `RunRequest` 才能取锁；首版触发仍由 `beginExploreRun`
+   * 用真实 `gui-runtime.json` 重建请求，这里的字段只用于类型与历史留档。
+   */
+  private scheduleRequest(record: StoredSchedule): RunRequest {
+    return runRequestSchema.parse({
+      schemaVersion: 1,
+      sessionId: `schedule:${record.scheduleId}`,
+      mode: 'explore',
+      goal: { text: record.goalText, taskGoalType: 'scheduled' },
+      gameProfileRef: { id: 'scheduled', version: '0.0.0', contentHash: '0'.repeat(64) },
+      windowBindingId: 'scheduled',
+      params: {},
+      goalAssertions: [
+        {
+          kind: 'pixel',
+          mode: 'point',
+          color: '#000000',
+          region: { x: 0, y: 0, width: 1, height: 1 },
+          point: { x: 0, y: 0 },
+        },
+      ],
+      authorizationRefs: [],
+      budget: record.budget ?? DEFAULT_BUDGET,
+      modelProfileId: 'gui-runtime',
+    });
+  }
+
+  /** 只接受本地资产库中「已发布且为当前版本」的 Workflow（PRD §11.2）。 */
+  private async resolveWorkflow(ref: WorkflowRef): Promise<Workflow> {
+    if (this.resolveWorkflowOverride !== undefined) {
+      return this.resolveWorkflowOverride(ref);
+    }
+    const version = await this.assetStore.get(ref.id);
+    if (version.kind !== 'workflow') {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, `${ref.id} 不是 Workflow 资产`);
+    }
+    if (version.version !== ref.version) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `定时任务只能绑定当前版本：当前 ${version.version}，请求 ${ref.version}`,
+      );
+    }
+    if (version.contentHash !== ref.contentHash) {
+      throw new LingyiError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `Workflow ${ref.id}@${ref.version} 的内容哈希不匹配`,
+      );
+    }
+    // `get(id)` 读 CURRENT 指针；能对上版本即当前已发布版本。索引里的 status
+    // 只是缓存，索引损坏时不能据此把已发布 Workflow 误判为候选。
+    const file = version.files.find((entry) => entry.path === 'workflow.json');
+    if (file === undefined) {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, `Workflow ${ref.id} 缺少 workflow.json`);
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(new TextDecoder().decode(file.data));
+    } catch (cause) {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, 'workflow.json 不是合法 JSON', { cause });
+    }
+    const parsed = workflowSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new LingyiError(
+        ERROR.CANDIDATE_INVALID,
+        `workflow.json 不符合契约：${parsed.error.issues
+          .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+          .join('; ')}`,
+      );
+    }
+    return parsed.data;
+  }
+
   private async loadSessions(): Promise<StoredSession[]> {
     if (this.sessions !== undefined) return this.sessions;
     try {
@@ -1208,11 +1542,11 @@ export class RealGuiService implements GuiService {
     await this.writeChain;
   }
 
-  private newSession(title: string, mode: SessionSummary['mode']): StoredSession {
+  private newSession(title: string, mode: SessionSummary['mode'], sequence: number): StoredSession {
     const at = this.nowIso();
     const clipped = title.length > 24 ? `${title.slice(0, 24)}…` : title;
     return {
-      sessionId: `ses-${this.clock.now().toString(36)}-${this.runSequence + 1}`,
+      sessionId: `ses-${this.clock.now().toString(36)}-${sequence}`,
       title: clipped,
       mode,
       createdAt: at,
@@ -1546,13 +1880,21 @@ export class RealGuiService implements GuiService {
 
   /** 等待所有运行收尾（报告、会话落盘）完成；测试与退出流程用。 */
   async waitForIdle(): Promise<void> {
-    while (this.finishing.size > 0) {
-      await Promise.all([...this.finishing]);
+    while (this.pendingStarts > 0 || this.finishing.size > 0 || this.activeRuns.size > 0) {
+      if (this.finishing.size > 0) {
+        await Promise.all([...this.finishing]);
+      } else {
+        // 启动中的任务还没登记 `finishing`；让出一轮事件循环等它进入运行。
+        const yielded = Promise.withResolvers<void>();
+        setImmediate(yielded.resolve);
+        await yielded.promise;
+      }
     }
     await this.writeChain;
   }
 
   async dispose(): Promise<void> {
+    this.stopScheduleTicker();
     for (const active of this.activeRuns.values()) {
       active.gate.denyAll();
       active.controller.cancel();
