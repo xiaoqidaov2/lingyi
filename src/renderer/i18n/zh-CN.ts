@@ -55,6 +55,7 @@ export const T = {
     collapseEvidence: '收起证据',
     stop: '停止',
     stopHint: '停止运行 Ctrl+Shift+S',
+    pause: '暂停',
     more: '更多',
     paused: '已暂停',
     resume: '恢复',
@@ -267,6 +268,12 @@ export const T = {
     interruptB: '等待中：结束等待，重新观察',
     interruptC: '已发送输入：不撤回；可逆则观察后继续，危险则安全停止并阻断',
     confirmInterrupt: '确认中断',
+    editTitle: '编辑候选参数',
+    editHint:
+      '只允许参数默认值、断言阈值、超时、重试、窗口与进展字段；提交后生成新候选并回到草稿。',
+    editPlaceholder: '[{"op":"replace","path":"/steps/0/timeoutMs","value":8000}]',
+    editInvalid: '编辑内容不是合法的 JSON Patch 数组（需要至少一条 / 开头的路径）',
+    confirmEdit: '生成新候选',
   },
   terminal: {
     Done: '已完成',
@@ -277,6 +284,7 @@ export const T = {
   notice: {
     goalRejected: '目标未被接受',
     goalRejectedWithCode: '目标未被接受（{code}）',
+    badResponse: '主进程返回了不合法的响应',
   },
 } as const;
 

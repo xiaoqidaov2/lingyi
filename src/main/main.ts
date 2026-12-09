@@ -83,7 +83,10 @@ function createWindow(options: MainWindowOptions = {}): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    win.show();
+    console.log('[gui] window ready');
+  });
 
   const allowedRoot = path.resolve(options.rendererDir ?? rendererDir);
   win.webContents.on('will-navigate', (event, url) => {

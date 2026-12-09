@@ -4,6 +4,7 @@ import type {
   ConversationItem,
   ProgressLine,
   RunEventBatch,
+  RunSnapshot,
   SessionView,
 } from '../../contracts/ipc.js';
 import type { ActionDescriptor } from './action-labels.js';
@@ -12,6 +13,7 @@ import { applyRunEvent, rebuildRunView } from './apply-run-event.js';
 import {
   appendProgressLines,
   applyAuthReceipt,
+  applyCandidateEditResult,
   applyCapabilityEvent,
   applyPublishedReceipt,
   applyRejectedReceipt,
@@ -36,6 +38,7 @@ import {
 
 export type GuiDialog =
   | { kind: 'publish'; candidateId: string }
+  | { kind: 'edit'; candidateId: string }
   | { kind: 'interrupt'; runId: string };
 
 export type GuiAppState = {
@@ -242,6 +245,40 @@ export function applyCandidateView(state: GuiAppState, view: CandidateView): Gui
       candidate: upsertCandidateCard(state.gui.candidate, view),
     },
     candidateViews: { ...state.candidateViews, [candidateId]: view },
+  };
+}
+
+/** 编辑成功：旧卡指向新候选；新候选随后由 `candidate:get` 填充。 */
+export function applyCandidateEdit(
+  state: GuiAppState,
+  fromCandidateId: string,
+  newCandidateId: string,
+): GuiAppState {
+  const candidate = applyCandidateEditResult(state.gui.candidate, fromCandidateId, newCandidateId);
+  if (candidate === state.gui.candidate) return state;
+  return { ...state, gui: { ...state.gui, candidate } };
+}
+
+/** 事件缺口无法补齐时，用 `run:snapshot` 全量替换该运行卡（TRD §7.8）。 */
+export function applySnapshot(
+  state: GuiAppState,
+  runId: string,
+  snapshot: RunSnapshot,
+): GuiAppState {
+  const rebuilt = rebuildRunView(initialRunView(runId), snapshot.report, snapshot.recent);
+  let actionLabels: Readonly<Record<string, ActionDescriptor>> = state.actionLabels;
+  for (const entry of snapshot.recent) {
+    actionLabels = recordActionLabel(actionLabels, entry.event);
+  }
+  return {
+    ...state,
+    snapshotRequested: undefined,
+    streamNotice: undefined,
+    actionLabels,
+    gui: {
+      ...state.gui,
+      run: { ...state.gui.run, runs: { ...state.gui.run.runs, [runId]: rebuilt } },
+    },
   };
 }
 

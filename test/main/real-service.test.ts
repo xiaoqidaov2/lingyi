@@ -7,12 +7,20 @@ import type { DeviceCapabilities, WindowSummary } from '../../src/contracts/devi
 import { envFingerprintSchema } from '../../src/contracts/device.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import type { RunEventBatch } from '../../src/contracts/ipc.js';
-import type { RunEvent } from '../../src/contracts/run.js';
+import type {
+  PendingSideEffect,
+  RunEvent,
+  RunProgress,
+  RunState,
+} from '../../src/contracts/run.js';
+import { CandidateStore } from '../../src/core/store/candidate-store.js';
 import { createGuiService } from '../../src/main/services/create-service.js';
+import { demoCandidateView } from '../../src/main/services/demo-fixtures.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import {
   type GuiRunExecutor,
+  type GuiRunExecutorArgs,
   type GuiRunExecutorResult,
   type GuiRuntimeConfig,
   loadGuiRuntimeConfig,
@@ -59,9 +67,40 @@ function runStateEvent(
   };
 }
 
+/** 让出一轮事件循环（不等待墙钟时间）：给测试线程机会设置暂停/纠正请求。 */
+async function nextTurn(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  await promise;
+}
+
 async function envFingerprint() {
   const raw = await readFile('test/fixtures/golden/v1/env.json', 'utf8');
   return envFingerprintSchema.parse(JSON.parse(raw));
+}
+
+/** 测试替身的最小进度投影：与服务层消费的 `RunProgress` 契约一致。 */
+function liveProgress(
+  args: GuiRunExecutorArgs,
+  state: RunState,
+  fingerprint: RunProgress['envFingerprint'],
+  pendingSideEffects: PendingSideEffect[] = [],
+): RunProgress {
+  return {
+    schemaVersion: 1,
+    runId: args.runId,
+    sessionId: args.sessionId,
+    mode: 'explore',
+    gameProfileRef: args.config.gameProfileRef,
+    startedAt: new Date(args.clock.now()).toISOString(),
+    state,
+    stepId: 'S07',
+    modelCalls: 0,
+    steps: { total: 0, succeeded: 0, failed: 0, interrupted: 0, skipped: 0 },
+    budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+    envFingerprint: fingerprint,
+    pendingSideEffects,
+  };
 }
 
 async function tempDataRoot(): Promise<string> {
@@ -344,29 +383,381 @@ test('执行器启动前失败：仍发一条真实的 run.ended，会话记录�
   }
 });
 
-test('未接线：纠正/暂停/恢复/中断显式失败，不回退演示数据', async () => {
+test('控制通道：暂停→快照 paused→恢复→纠正→中断→停止', async () => {
   const dataRoot = await tempDataRoot();
   try {
     const config = await loadedConfig(dataRoot);
+    const fingerprint = await envFingerprint();
+    const captured: Captured = { batches: [], capability: [] };
+    const ready = Promise.withResolvers<void>();
+    const paused = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    const correctionSeen = Promise.withResolvers<string | undefined>();
+    const interrupted = Promise.withResolvers<void>();
+    const at = new Date(1_700_000_000_000).toISOString();
+
+    const abortedResult = (args: GuiRunExecutorArgs): GuiRunExecutorResult => ({
+      result: {
+        runId: args.runId,
+        terminal: 'Aborted',
+        reason: 'user_stop',
+        modelCalls: 0,
+        steps: 1,
+        budget: { stepsUsed: 1, durationMs: 1000, tokensUsed: 0, costUsed: null },
+        ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+        pendingSideEffects: [],
+      },
+      tracePath: `traces/${args.runId}/trace.jsonl`,
+    });
+
+    const executor: GuiRunExecutor = async (args) => {
+      args.events.emit({
+        runId: args.runId,
+        stepId: '',
+        state: 'Idle',
+        timestamp: at,
+        type: 'run.started',
+        mode: 'explore',
+        budgetPolicy: args.budget,
+        envFingerprint: fingerprint,
+      });
+      args.events.emit(runStateEvent(args.runId, 'Observing', 'Deciding'));
+      args.control.bind(
+        { inputSent: () => false, waiting: () => true, sideEffect: () => 'readOnly' },
+        () => interrupted.resolve(),
+      );
+      args.control.publish(liveProgress(args, 'Observing', fingerprint));
+      ready.resolve();
+
+      while (!args.control.pauseRequested() && !args.signal.aborted) await nextTurn();
+      if (args.signal.aborted) return abortedResult(args);
+      args.events.emit({
+        runId: args.runId,
+        stepId: '',
+        state: 'Paused',
+        timestamp: at,
+        type: 'run.state',
+        from: 'Deciding',
+        to: 'Paused',
+        reason: 'pause',
+      });
+      args.control.publish(liveProgress(args, 'Paused', fingerprint));
+      paused.resolve();
+      try {
+        await args.control.whenResumed(args.signal);
+      } catch {
+        return abortedResult(args);
+      }
+      args.events.emit({
+        runId: args.runId,
+        stepId: '',
+        state: 'Observing',
+        timestamp: at,
+        type: 'run.state',
+        from: 'Paused',
+        to: 'Observing',
+        reason: 'resume',
+      });
+      args.control.publish(liveProgress(args, 'Observing', fingerprint));
+      resumed.resolve();
+
+      while (args.control.pendingCorrection() === undefined && !args.signal.aborted)
+        await nextTurn();
+      if (args.signal.aborted) return abortedResult(args);
+      correctionSeen.resolve(args.control.consumeCorrection()?.text);
+      while (!args.signal.aborted) await nextTurn();
+      return abortedResult(args);
+    };
+
+    const service = new RealGuiService({
+      sink: sinkOf(captured),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+    const acceptance = await service.submitGoal({
+      text: '暂停走查',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    const runId = acceptance.runId;
+    assert.ok(runId);
+    await ready.promise;
+
+    // 运行中快照：无终态、事件水位与最近事件来自代理，状态取事件流。
+    const running = await service.runSnapshot({ runId });
+    assert.equal(running.report.terminal, undefined);
+    assert.equal('terminal' in running.report, false);
+    assert.equal(running.report.state, 'Deciding');
+    assert.ok(running.lastSeq >= 2);
+    assert.ok(running.recent.length >= 2);
+    assert.deepEqual(running.pendingSideEffects, []);
+
+    await service.pauseRun({ runId });
+    await paused.promise;
+    const pausedSnapshot = await service.runSnapshot({ runId });
+    assert.equal(pausedSnapshot.report.state, 'Paused');
+    const reopened = await service.openSession({ sessionId: acceptance.sessionId });
+    assert.equal(reopened.activeRun?.report.state, 'Paused');
+
+    const resumeReceipt = await service.resumeRun({ runId });
+    assert.deepEqual(resumeReceipt, { resumed: true, pendingSideEffects: [] });
+    await resumed.promise;
+
+    const correction = await service.correctRun({ runId, text: '先打开设置' });
+    assert.deepEqual(correction, {
+      accepted: true,
+      boundary: 'before_input',
+      effectAt: 'next_decision',
+    });
+    assert.equal(await correctionSeen.promise, '先打开设置');
+
+    const boundary = await service.interruptStep({ runId });
+    assert.equal(boundary, 'wait_ended');
+    await interrupted.promise;
+
+    const stopReceipt = await service.stopRun({ runId });
+    assert.equal(stopReceipt.boundary, 'before_input');
+    await service.waitForIdle();
+    const sessions = await service.listSessions();
+    assert.equal(sessions[0]?.lastRun?.terminal, 'Aborted');
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const fingerprint = await envFingerprint();
+    const ready = Promise.withResolvers<void>();
+    const paused = Promise.withResolvers<void>();
+    const cleared = Promise.withResolvers<void>();
+    const clearApplied = Promise.withResolvers<void>();
+    const at = new Date(1_700_000_000_000).toISOString();
+    const pending: PendingSideEffect = {
+      stepId: 'S12',
+      actionDigest: 'digest-s12',
+      sideEffect: 'dangerous',
+      status: 'possibly_executed',
+      confirmation: 'pending',
+      recordedAt: at,
+    };
+
+    const executor: GuiRunExecutor = async (args) => {
+      args.events.emit({
+        runId: args.runId,
+        stepId: '',
+        state: 'Idle',
+        timestamp: at,
+        type: 'run.started',
+        mode: 'explore',
+        budgetPolicy: args.budget,
+        envFingerprint: fingerprint,
+      });
+      args.control.publish(liveProgress(args, 'Observing', fingerprint));
+      ready.resolve();
+      while (!args.control.pauseRequested() && !args.signal.aborted) await nextTurn();
+      args.control.publish(liveProgress(args, 'Paused', fingerprint, [pending]));
+      paused.resolve();
+      await cleared.promise;
+      args.control.publish(liveProgress(args, 'Paused', fingerprint));
+      clearApplied.resolve();
+      await args.control.whenResumed(args.signal);
+      while (!args.signal.aborted) await nextTurn();
+      return {
+        result: {
+          runId: args.runId,
+          terminal: 'Aborted',
+          reason: 'user_stop',
+          modelCalls: 0,
+          steps: 0,
+          budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+          ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+          pendingSideEffects: [],
+        },
+        tracePath: `traces/${args.runId}/trace.jsonl`,
+      };
+    };
+
     const service = new RealGuiService({
       sink: sinkOf({ batches: [], capability: [] }),
       dataRoot,
       runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
     });
+    const acceptance = await service.submitGoal({
+      text: '副作用阻断',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    const runId = acceptance.runId;
+    assert.ok(runId);
+    await ready.promise;
+    await service.pauseRun({ runId });
+    await paused.promise;
+
+    await assert.rejects(
+      () => service.resumeRun({ runId }),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.RUN_RESUME_BLOCKED);
+        assert.match(error.detail ?? '', /S12/);
+        return true;
+      },
+    );
+
+    cleared.resolve();
+    await clearApplied.promise;
+    const receipt = await service.resumeRun({ runId });
+    assert.deepEqual(receipt, { resumed: true, pendingSideEffects: [] });
+    await service.stopRun({ runId });
+    await service.waitForIdle();
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('控制通道：没有活跃运行时报明确错误，不回退演示数据', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const executor: GuiRunExecutor = async (args) => ({
+      result: {
+        runId: args.runId,
+        terminal: 'Done',
+        modelCalls: 0,
+        steps: 0,
+        budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+        ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+        pendingSideEffects: [],
+      },
+      tracePath: `traces/${args.runId}/trace.jsonl`,
+    });
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+    });
+
     for (const call of [
-      () => service.correctRun(),
-      () => service.pauseRun(),
-      () => service.resumeRun(),
-      () => service.interruptStep(),
+      () => service.correctRun({ runId: 'run-missing', text: '纠正' }),
+      () => service.pauseRun({ runId: 'run-missing' }),
+      () => service.resumeRun({ runId: 'run-missing' }),
+      () => service.interruptStep({ runId: 'run-missing' }),
     ]) {
       await assert.rejects(call, (error: unknown) => {
         assert.ok(error instanceof LingyiError);
-        assert.equal(error.code, ERROR.IPC_INTERNAL_ERROR);
-        assert.equal(error.detail, 'unwired');
-        assert.match(error.message, /未接线/);
+        assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
         return true;
       });
     }
+
+    const acceptance = await service.submitGoal({
+      text: '很快结束',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    const runId = acceptance.runId;
+    assert.ok(runId);
+    await service.waitForIdle();
+    for (const call of [
+      () => service.correctRun({ runId, text: '太晚了' }),
+      () => service.pauseRun({ runId }),
+      () => service.resumeRun({ runId }),
+      () => service.interruptStep({ runId }),
+    ]) {
+      await assert.rejects(call, (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.RUN_TRANSITION_INVALID);
+        return true;
+      });
+    }
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('候选审查：get/edit/reject 走审查库并落盘审计', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const candidate = demoCandidateView.candidate;
+    assert.equal(candidate.candidateType, 'workflow');
+    if (candidate.candidateType !== 'workflow') return;
+    const store = new CandidateStore(dataRoot, { clock: { now: () => 1_700_000_000_000 } });
+    await store.save(candidate, {
+      actor: 'test:compiler',
+      at: new Date(1_700_000_000_000).toISOString(),
+    });
+
+    const executor: GuiRunExecutor = async (args) => ({
+      result: {
+        runId: args.runId,
+        terminal: 'Done',
+        modelCalls: 0,
+        steps: 0,
+        budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+        ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+        pendingSideEffects: [],
+      },
+      tracePath: `traces/${args.runId}/trace.jsonl`,
+    });
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    const view = await service.getCandidate({ candidateId: candidate.candidateId });
+    assert.equal(view.candidate.candidateId, candidate.candidateId);
+    assert.ok(view.publishBlockers.length > 0, '验证通过率不足时必须带发布阻塞项');
+    assert.ok(
+      view.evidence.every((entry) => entry.available === false),
+      '不存在的帧不可声称可用',
+    );
+
+    const edited = await service.editCandidate({
+      candidateId: candidate.candidateId,
+      edits: [{ op: 'replace', path: '/steps/0/timeoutMs', value: 12_000 }],
+    });
+    assert.notEqual(edited.candidateId, candidate.candidateId);
+    const child = await store.get(edited.candidateId);
+    assert.equal(child.parentCandidateId, candidate.candidateId);
+    assert.equal(child.status, 'draft');
+    const firstStep = child.proposed.steps[0];
+    assert.equal(firstStep?.timeoutMs, 12_000);
+
+    await service.rejectCandidate({ candidateId: candidate.candidateId, reason: '参数不合规' });
+    const rejected = await store.get(candidate.candidateId);
+    assert.equal(rejected.status, 'rejected');
+    assert.equal(rejected.review?.reason, '参数不合规');
+    const audit = await store.audit(candidate.candidateId);
+    assert.deepEqual(
+      audit.map((entry) => entry.action),
+      ['created', 'edited', 'rejected'],
+    );
+
+    const acceptance = await service.submitGoal({
+      text: '候选会话',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    await service.waitForIdle();
+    const session = await service.openSession({ sessionId: acceptance.sessionId });
+    assert.ok(
+      session.candidates.some((entry) => entry.candidate.candidateId === candidate.candidateId),
+      '会话重开时审查库候选必须出现在候选卡数据里',
+    );
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });

@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import type { JsonPatchOp } from '../../contracts/common.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { Badge, Button } from './ui.js';
 
@@ -112,6 +113,94 @@ export function InterruptDialog(props: InterruptDialogProps): ReactNode {
           <Button onClick={props.onCancel}>{T.dialogs.cancel}</Button>
           <Button variant="danger" onClick={props.onConfirm}>
             {T.dialogs.confirmInterrupt}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 只接受 JSON Patch 数组；渲染层先做形状检查，路径白名单由审查库判定。 */
+function parseEdits(text: string): readonly JsonPatchOp[] | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const edits: JsonPatchOp[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) return undefined;
+    const op = (entry as Record<string, unknown>).op;
+    const pointer = (entry as Record<string, unknown>).path;
+    if (op !== 'add' && op !== 'remove' && op !== 'replace') return undefined;
+    if (typeof pointer !== 'string' || !pointer.startsWith('/') || pointer.length < 2) {
+      return undefined;
+    }
+    const value = (entry as Record<string, unknown>).value;
+    edits.push({
+      op,
+      path: pointer,
+      ...(value === undefined ? {} : { value }),
+    });
+  }
+  return edits;
+}
+
+export type EditCandidateDialogProps = {
+  candidateId: string;
+  onCancel: () => void;
+  onConfirm: (edits: readonly JsonPatchOp[]) => void;
+};
+
+/** 候选参数编辑（TRD §7.5.2）：生成新候选并回到草稿，父候选保留。 */
+export function EditCandidateDialog(props: EditCandidateDialogProps): ReactNode {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const submit = (): void => {
+    const edits = parseEdits(text);
+    if (edits === undefined) {
+      setError(T.dialogs.editInvalid);
+      return;
+    }
+    props.onConfirm(edits);
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-candidate-title"
+        data-dialog="edit-candidate"
+        data-candidate-id={props.candidateId}
+      >
+        <h2 id="edit-candidate-title">{T.dialogs.editTitle}</h2>
+        <p>{T.dialogs.editHint}</p>
+        <textarea
+          className="edit-input"
+          aria-label={T.dialogs.editTitle}
+          placeholder={T.dialogs.editPlaceholder}
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value);
+            setError(undefined);
+          }}
+          rows={8}
+          autoFocus
+        />
+        {error === undefined ? null : (
+          <div className="blocker" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="button-row" style={{ justifyContent: 'flex-end' }}>
+          <Button onClick={props.onCancel}>{T.dialogs.cancel}</Button>
+          <Button variant="primary" onClick={submit}>
+            {T.dialogs.confirmEdit}
           </Button>
         </div>
       </div>

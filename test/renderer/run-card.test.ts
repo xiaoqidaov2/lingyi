@@ -64,6 +64,7 @@ function renderRun(state: GuiAppState, runId: string, expanded = false): string 
       onToggleEvidence: () => undefined,
       onToggleMenu: () => undefined,
       onStop: () => undefined,
+      onPause: () => undefined,
       onResume: () => undefined,
       onInterrupt: () => undefined,
     }),
@@ -90,6 +91,30 @@ test('run.started 建立运行卡：状态「运行中」、预算上限来自�
   assert.match(html, /模型探索/);
   assert.match(html, /费用/);
   assert.match(html, /—/);
+});
+
+test('运行中显示暂停按钮，Paused 时只显示恢复', () => {
+  const start = scripted[0];
+  assert.ok(start !== undefined);
+  const runningHtml = renderRun(feed(initialAppState(), 'run-01', [start]), 'run-01');
+  assert.match(runningHtml, /<button[^>]*>暂停<\/button>/);
+
+  const paused: RunEvent = {
+    runId: 'run-01',
+    stepId: '',
+    state: 'Paused',
+    timestamp: START,
+    type: 'run.state',
+    from: 'Observing',
+    to: 'Paused',
+    reason: 'pause',
+  };
+  const state = feed(initialAppState(), 'run-01', [start, paused]);
+  assert.equal(runCardStatus(runOf(state, 'run-01')), 'paused');
+  const pausedHtml = renderRun(state, 'run-01');
+  assert.match(pausedHtml, /已暂停/);
+  assert.match(pausedHtml, /<button[^>]*>恢复<\/button>/);
+  assert.doesNotMatch(pausedHtml, /<button[^>]*>暂停<\/button>/);
 });
 
 test('七步进度随 run.state 推进，卡片不新增第二张', () => {

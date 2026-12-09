@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useReducer, useState, type ReactNode } from 'react';
 import type {
+  CandidateView,
   CapabilityEvent,
   GoalAcceptance,
+  PublishedRef,
+  RunSnapshot,
   ScheduleSummary,
   SessionSummary,
   SessionView,
@@ -10,7 +13,7 @@ import type { RunMode } from '../contracts/common.js';
 import { Badge, Button, StatusDot } from './components/ui.js';
 import { Conversation, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
-import { PublishDialog, InterruptDialog } from './components/Dialogs.js';
+import { EditCandidateDialog, PublishDialog, InterruptDialog } from './components/Dialogs.js';
 import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
 import { Composer } from './components/Composer.js';
 import { RightRail } from './components/RightRail.js';
@@ -20,12 +23,14 @@ import { intentForComposerKey } from './state/keyboard.js';
 import { loadInitialState, type Snapshots } from './state/initial-load.js';
 import {
   applyAuth,
+  applyCandidateEdit,
   applyCandidateView,
   applyCapability,
   applyPublished,
   applyRejected,
   applyRunBatch,
   applySessionView,
+  applySnapshot,
   authorizationCardOf,
   dangerStepsOf,
   type GuiAppState,
@@ -53,6 +58,8 @@ type AppAction =
   | { kind: 'auth'; runId: string; authId: string; decision: 'approve_once' | 'deny'; at: string }
   | { kind: 'published'; candidateId: string; version: string; at: string }
   | { kind: 'rejected'; candidateId: string; reason: string | undefined }
+  | { kind: 'candidateEdit'; from: string; to: string }
+  | { kind: 'snapshot'; runId: string; snapshot: RunSnapshot }
   | { kind: 'toggle'; id: string }
   | { kind: 'menu'; id: string | undefined }
   | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
@@ -80,6 +87,10 @@ function reduce(state: GuiAppState, action: AppAction): GuiAppState {
       return applyPublished(state, action.candidateId, action.version, action.at);
     case 'rejected':
       return applyRejected(state, action.candidateId, action.reason);
+    case 'candidateEdit':
+      return applyCandidateEdit(state, action.from, action.to);
+    case 'snapshot':
+      return applySnapshot(state, action.runId, action.snapshot);
     case 'toggle':
       return toggleExpanded(state, action.id);
     case 'menu':
@@ -198,12 +209,25 @@ export function App(): ReactNode {
       toggleCard: (id) => dispatch({ kind: 'toggle', id }),
       toggleRunMenu: (id) => dispatch({ kind: 'menu', id: state.runMenuOpen === id ? undefined : id }),
       stopRun: (runId) => send('lingyi:run:stop', { runId }),
+      pauseRun: (runId) => send('lingyi:run:pause', { runId }),
       resumeRun: (runId) => send('lingyi:run:resume', { runId }),
       requestInterrupt: (runId) => dispatch({ kind: 'dialog', dialog: { kind: 'interrupt', runId } }),
       publishCandidate: (candidateId) => dispatch({ kind: 'dialog', dialog: { kind: 'publish', candidateId } }),
+      requestEditCandidate: (candidateId) =>
+        dispatch({ kind: 'dialog', dialog: { kind: 'edit', candidateId } }),
       rejectCandidate: (candidateId) => {
-        send('lingyi:candidate:reject', { candidateId, reason: '用户拒绝' });
-        dispatch({ kind: 'rejected', candidateId, reason: '用户拒绝' });
+        if (bridge === undefined) return;
+        void (async () => {
+          const rejected = await bridge.invoke('lingyi:candidate:reject', {
+            candidateId,
+            reason: '用户拒绝',
+          });
+          if (!rejected.ok) {
+            dispatch({ kind: 'notice', severity: 'error', text: rejected.message });
+            return;
+          }
+          dispatch({ kind: 'rejected', candidateId, reason: '用户拒绝' });
+        })();
       },
       respondAuthorization: (authId, decision) => {
         const card = authorizationCardOf(state, authId);
@@ -343,6 +367,34 @@ export function App(): ReactNode {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [actions, bridge, run]);
+
+  // 事件流出现无法补齐的缺口时，用主进程快照全量重建这张运行卡（TRD §7.8）。
+  useEffect(() => {
+    if (bridge === undefined) {
+      return;
+    }
+    const runId = state.snapshotRequested;
+    if (runId === undefined) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const snapshot = await bridge.invoke('lingyi:run:snapshot', { runId });
+      if (cancelled) {
+        return;
+      }
+      if (!snapshot.ok) {
+        dispatch({ kind: 'notice', severity: 'error', text: snapshot.message });
+        return;
+      }
+      // 主进程路由按契约校验每个响应（validateInvokeResponse）；渲染层只做类型收窄。
+      const live = snapshot.data as RunSnapshot;
+      dispatch({ kind: 'snapshot', runId, snapshot: live });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, state.snapshotRequested]);
 
   const dialog = state.dialog;
   const candidate = dialog?.kind === 'publish' ? state.gui.candidate.cards[dialog.candidateId] : undefined;
@@ -487,21 +539,76 @@ export function App(): ReactNode {
           blockers={candidate.blockers.map((blocker) => blocker.message)}
           onCancel={() => dispatch({ kind: 'dialog', dialog: undefined })}
           onConfirm={() => {
-            if (bridge !== undefined) {
-              void bridge.invoke('lingyi:candidate:publish', {
-                candidateId: dialog.candidateId,
+            if (bridge === undefined) {
+              return;
+            }
+            const candidateId = dialog.candidateId;
+            void (async () => {
+              const published = await bridge.invoke('lingyi:candidate:publish', {
+                candidateId,
                 acknowledgedBadges: [...candidate.badges],
               });
+              if (!published.ok) {
+                dispatch({ kind: 'notice', severity: 'error', text: published.message });
+                return;
+              }
+              const ref = published.data as PublishedRef;
+              dispatch({
+                kind: 'published',
+                candidateId,
+                version: ref.version,
+                at: ref.publishedAt,
+              });
+              dispatch({ kind: 'dialog', dialog: undefined });
+            })();
+          }}
+        />
+      ) : null}
+
+      {dialog?.kind === 'edit' ? (
+        <EditCandidateDialog
+          candidateId={dialog.candidateId}
+          onCancel={() => dispatch({ kind: 'dialog', dialog: undefined })}
+          onConfirm={(edits) => {
+            if (bridge === undefined) {
+              return;
             }
-            dispatch({
-              kind: 'published',
-              candidateId: dialog.candidateId,
-              version: publishView?.candidate.candidateType === 'workflow'
-                ? publishView.candidate.proposed.version
-                : '—',
-              at: new Date().toISOString(),
-            });
-            dispatch({ kind: 'dialog', dialog: undefined });
+            const from = dialog.candidateId;
+            void (async () => {
+              const edited = await bridge.invoke('lingyi:candidate:edit', {
+                candidateId: from,
+                edits: [...edits],
+              });
+              if (!edited.ok) {
+                dispatch({ kind: 'notice', severity: 'error', text: edited.message });
+                return;
+              }
+              const created = edited.data;
+              if (
+                typeof created !== 'object' ||
+                created === null ||
+                !('candidateId' in created) ||
+                typeof created.candidateId !== 'string'
+              ) {
+                dispatch({ kind: 'notice', severity: 'error', text: T.notice.badResponse });
+                return;
+              }
+              dispatch({ kind: 'candidateEdit', from, to: created.candidateId });
+              const view = await bridge.invoke('lingyi:candidate:get', {
+                candidateId: created.candidateId,
+              });
+              if (view.ok) {
+                dispatch({ kind: 'candidate', view: view.data as CandidateView });
+              }
+              const sessionId = state.gui.session.currentSessionId;
+              if (sessionId !== undefined) {
+                const opened = await bridge.invoke('lingyi:session:open', { sessionId });
+                if (opened.ok) {
+                  dispatch({ kind: 'session', view: opened.data as SessionView });
+                }
+              }
+              dispatch({ kind: 'dialog', dialog: undefined });
+            })();
           }}
         />
       ) : null}
