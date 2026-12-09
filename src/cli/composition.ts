@@ -5,6 +5,7 @@ import { PolicyAuthorizationGate } from '../app/authorization.js';
 import { type BootstrapOptions, ensureBoundWindow } from '../app/bootstrap.js';
 import { AssertionLedgerWriter, withLedgerWrites } from '../app/ledger-update.js';
 import { AppObserver } from '../app/observer.js';
+import { StateChangeVerifier } from '../app/probe-verifier.js';
 import {
   buildProbeCacheKey,
   DeviceRuntimeProbe,
@@ -352,8 +353,14 @@ function frameBytesReader(dataRoot: string): (ref: FrameRef) => Promise<Uint8Arr
 
 /** 真实端口装配。`--dry-run` 也会走这里的前半段（设备能力、模型列表）。 */
 export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts> {
+  const recognizerChoice: RecognizerChoice = options.recognizer ?? 'none';
+  const recognizer = createRecognizer(recognizerChoice);
   const query = new Win32Query();
-  const device = new WindowsDevice({ query });
+  // 探测的前后帧判定走真实断言求值器：识别类断言需要识别引擎，像素类不需要。
+  const verifier = new StateChangeVerifier({
+    evaluator: createAssertionEvaluator({ recognizer, clock: options.clock }),
+  });
+  const device = new WindowsDevice({ query, verifier });
   const policy: HostPolicy = {
     allowedRoots: [...options.allowRoots],
     allowedExecutables: [options.executable],
@@ -392,8 +399,6 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
         }),
   });
 
-  const recognizerChoice: RecognizerChoice = options.recognizer ?? 'none';
-  const recognizer = createRecognizer(recognizerChoice);
   const cache = new MemoryProbeCacheStore();
   const displayHandleResolution = options.displayHandleResolution ?? 'matched';
   const contentProtected = options.contentProtected ?? false;

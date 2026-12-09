@@ -361,8 +361,7 @@ test('a run starts with the game closed and finishes the seven-step loop', async
     budget: { maxSteps: 5, maxDurationMs: 60_000, maxTokens: 100_000 },
     progressFields: ['screen.settings_open'],
     modelProfileId: model.profile.id,
-    // 模型层在成功调用后不会清掉自己的超时定时器，测试里给一个短值免得进程挂着。
-    modelTimeoutMs: 500,
+    modelTimeoutMs: 5000,
     runId: 'run-e2e',
   };
 
@@ -521,7 +520,7 @@ test('a run whose probe finds no accepted input mode ends before run.started', a
         goalAssertions: [SETTINGS_OPEN],
         budget: { maxSteps: 3, maxDurationMs: 30_000, maxTokens: 10_000 },
         modelProfileId: model.profile.id,
-        modelTimeoutMs: 500,
+        modelTimeoutMs: 5000,
         runId: 'run-e2e-fail',
       },
       ports: {

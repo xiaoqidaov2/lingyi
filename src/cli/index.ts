@@ -103,6 +103,13 @@ function takeValue(argv: readonly string[], index: number, flag: string): string
   return value;
 }
 
+/** 原样取值：`--exe-arg --rendering-driver` 这种以 `--` 开头的参数也要能传。 */
+function takeRawValue(argv: readonly string[], index: number, flag: string): string {
+  const value = argv[index];
+  if (value === undefined) throw new UsageError(`${flag} needs a value`);
+  return value;
+}
+
 function positiveInt(raw: string, flag: string): number {
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
@@ -177,7 +184,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
         executable = takeValue(argv, ++index, '--executable');
         break;
       case '--exe-arg':
-        executableArgs.push(takeValue(argv, ++index, '--exe-arg'));
+        executableArgs.push(takeRawValue(argv, ++index, '--exe-arg'));
         break;
       case '--game-profile':
         gameProfilePath = takeValue(argv, ++index, '--game-profile');
