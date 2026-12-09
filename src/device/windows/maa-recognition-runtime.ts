@@ -53,6 +53,8 @@ export type MaaRecognitionRuntime = {
   readonly templatesDir: string;
   readonly ocrModelDir: string;
   readonly ocrReady: boolean;
+  /** OCR 不可用时的机器可读原因；可用时为 undefined。 */
+  readonly ocrUnavailableDetail: MaaOcrUnavailableDetail | undefined;
   /** OCR 不可用时的诊断文本；可用时为 undefined。 */
   readonly ocrUnavailableMessage: string | undefined;
   dispose(): void;
@@ -222,6 +224,7 @@ export async function createMaaRecognitionRuntime(
     templatesDir,
     ocrModelDir,
     ocrReady: ocr.ready,
+    ocrUnavailableDetail: ocr.ready ? undefined : ocr.detail,
     ocrUnavailableMessage: ocr.ready ? undefined : ocr.message,
     dispose: () => {
       if (disposed) return;

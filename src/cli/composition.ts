@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import process from 'node:process';
 import { PolicyAuthorizationGate } from '../app/authorization.js';
 import { type BootstrapOptions, ensureBoundWindow } from '../app/bootstrap.js';
 import { AssertionLedgerWriter, withLedgerWrites } from '../app/ledger-update.js';
@@ -51,6 +52,8 @@ import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
 import { readTraceSteps, TraceReplaySource } from '../core/workflow/trace-replay.js';
 import { WindowsHost } from '../device/windows/host-actions.js';
+import { createMaaRecognitionRuntime } from '../device/windows/maa-recognition-runtime.js';
+import type { MaaOcrUnavailableDetail } from '../device/windows/maa-tasker-recognizer.js';
 import { Win32Query } from '../device/windows/win32-query.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
 import { PiModelPort } from '../model/port.js';
@@ -304,9 +307,8 @@ export async function runComposition(args: {
 /* ------------------------------------------------------------------ recognizer */
 
 /**
- * 本构建没有把识别引擎接上：MaaFramework 的识别上下文只能在 Tasker 回调里拿到，
- * 仓库里还没有那条装配。`none` 是显式选择，不是静默降级——OCR/模板/元素断言
- * 因此只能失败，像素断言与模型看图不受影响。组合根把它打进 `--dry-run` 输出。
+ * 本构建的显式空识别：只用于测试或 `--recognizer none`。它不冒充「画面上没有」，
+ * 只是不做识别——OCR/模板/元素断言因此只能失败，像素断言与模型看图不受影响。
  */
 export class NoRecognition implements Recognizer {
   async recognize(
@@ -328,13 +330,163 @@ export class NoRecognition implements Recognizer {
   }
 }
 
-export type RecognizerChoice = 'none';
+export type RecognizerChoice = 'none' | 'maa';
 
-export function createRecognizer(choice: RecognizerChoice): Recognizer {
-  switch (choice) {
-    case 'none':
-      return new NoRecognition();
+/**
+ * 组合根持有的识别运行时，运行结束（finally）必须 `dispose()`。
+ * `templatesDir` / `ocrModelDir` 与实际加载结果由运行时自报，预检照着它打印。
+ */
+export type RecognizerRuntime = {
+  readonly recognizer: Recognizer;
+  readonly templateIds: readonly string[];
+  readonly templatesDir: string;
+  readonly ocrModelDir: string;
+  readonly ocrReady: boolean;
+  readonly ocrUnavailableDetail?: MaaOcrUnavailableDetail;
+  readonly ocrUnavailableMessage?: string;
+  dispose(): void;
+};
+
+export type RecognizerRuntimeFactory = (options: {
+  readonly templatesDir: string;
+  readonly ocrModelDir: string;
+}) => Promise<RecognizerRuntime>;
+
+export type CreateRecognizerOptions = {
+  readonly templatesDir?: string;
+  readonly ocrModelDir?: string;
+  /** 测试注入假运行时；缺省加载真实 Maa 运行时（会加载原生模块）。 */
+  readonly runtimeFactory?: RecognizerRuntimeFactory;
+};
+
+/** `--dry-run` 与真实运行共用的识别就绪状态。 */
+export type RecognitionSummary = {
+  readonly choice: RecognizerChoice;
+  /** `none` 时为 null：没有目录参与识别。 */
+  readonly templatesDir: string | null;
+  readonly templateIds: readonly string[];
+  readonly ocrModelDir: string | null;
+  readonly ocrReady: boolean;
+  readonly ocrUnavailableDetail?: MaaOcrUnavailableDetail;
+  readonly ocrUnavailableMessage?: string;
+};
+
+export type CreatedRecognizer = {
+  readonly recognizer: Recognizer;
+  readonly summary: RecognitionSummary;
+  /** 幂等；释放 Tasker 与 Resource。 */
+  dispose(): void;
+};
+
+export type RecognitionStatusLine = {
+  readonly label: string;
+  readonly value: string;
+};
+
+/**
+ * 模板根默认 `<cwd>/resources/templates`；OCR 模型目录优先 `LINGYI_OCR_MODELS`，
+ * 否则 `<cwd>/resources/maa/ocr`。两者都按 cwd 解析成绝对路径后交给运行时。
+ */
+export function resolveRecognitionDirs(
+  options: { readonly templatesDir?: string; readonly ocrModelDir?: string } = {},
+): { readonly templatesDir: string; readonly ocrModelDir: string } {
+  const templatesDir = resolve(
+    options.templatesDir ?? join(process.cwd(), 'resources', 'templates'),
+  );
+  const configured = options.ocrModelDir ?? process.env.LINGYI_OCR_MODELS?.trim();
+  const ocrModelDir = resolve(
+    configured !== undefined && configured.length > 0
+      ? configured
+      : join(process.cwd(), 'resources', 'maa', 'ocr'),
+  );
+  return { templatesDir, ocrModelDir };
+}
+
+export async function createRecognizer(
+  choice: RecognizerChoice,
+  options: CreateRecognizerOptions = {},
+): Promise<CreatedRecognizer> {
+  if (choice === 'none') {
+    return {
+      recognizer: new NoRecognition(),
+      summary: {
+        choice: 'none',
+        templatesDir: null,
+        templateIds: [],
+        ocrModelDir: null,
+        ocrReady: false,
+        ocrUnavailableMessage: 'recognizer is disabled for this run (--recognizer none)',
+      },
+      dispose: () => undefined,
+    };
   }
+
+  const dirs = resolveRecognitionDirs(options);
+  const factory = options.runtimeFactory ?? createMaaRecognitionRuntime;
+  const runtime = await factory(dirs);
+  let disposed = false;
+  return {
+    recognizer: runtime.recognizer,
+    summary: {
+      choice: 'maa',
+      templatesDir: runtime.templatesDir,
+      templateIds: [...runtime.templateIds],
+      ocrModelDir: runtime.ocrModelDir,
+      ocrReady: runtime.ocrReady,
+      ...(runtime.ocrUnavailableDetail === undefined
+        ? {}
+        : { ocrUnavailableDetail: runtime.ocrUnavailableDetail }),
+      ...(runtime.ocrUnavailableMessage === undefined
+        ? {}
+        : { ocrUnavailableMessage: runtime.ocrUnavailableMessage }),
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      runtime.dispose();
+    },
+  };
+}
+
+/**
+ * 真实运行前的能力检查：真实引擎的 OCR 模型必须已加载。
+ * 缺失时抛 `DEVICE_RECOGNITION_MODEL_MISSING`，绝不静默退回 `none`。
+ */
+export function assertRecognitionReady(summary: RecognitionSummary): void {
+  if (summary.choice === 'none') return;
+  if (summary.ocrReady) return;
+  throw new LingyiError(
+    ERROR.DEVICE_RECOGNITION_MODEL_MISSING,
+    summary.ocrUnavailableMessage ??
+      `OCR model is not ready in ${summary.ocrModelDir ?? '(unknown directory)'}`,
+    { detail: summary.ocrUnavailableDetail ?? 'ocr_model_missing' },
+  );
+}
+
+/** `--dry-run` 的识别段落；与真实运行的摘要同源。 */
+export function describeRecognition(summary: RecognitionSummary): readonly RecognitionStatusLine[] {
+  return [
+    { label: 'choice', value: summary.choice },
+    { label: 'templatesDir', value: summary.templatesDir ?? '(not used)' },
+    {
+      label: 'templates',
+      value:
+        summary.templateIds.length === 0
+          ? '0 registered'
+          : `${summary.templateIds.length} registered: ${summary.templateIds.join(', ')}`,
+    },
+    { label: 'ocrModelDir', value: summary.ocrModelDir ?? '(not used)' },
+    {
+      label: 'ocr',
+      value:
+        summary.choice === 'none'
+          ? 'not used (explicit none)'
+          : summary.ocrReady
+            ? 'ready'
+            : `MISSING — ${summary.ocrUnavailableMessage ?? 'unknown reason'}`,
+    },
+    { label: 'choices', value: 'maa, none' },
+  ];
 }
 
 /* ------------------------------------------------------------------- ports */
@@ -359,7 +511,14 @@ export type CliPortsOptions = {
   readonly hostIntegrity: IntegrityLevel;
   readonly probeTargets: readonly ProbeTarget[];
   readonly gameProfileRef: GameProfileRef;
+  /** 缺省 `maa`；`none` 只给测试或显式关闭识别。 */
   readonly recognizer?: RecognizerChoice;
+  /** 覆盖默认 `<cwd>/resources/templates`。 */
+  readonly templatesDir?: string;
+  /** 覆盖 `LINGYI_OCR_MODELS` 与默认 `<cwd>/resources/maa/ocr`。 */
+  readonly ocrModelDir?: string;
+  /** 测试注入假识别运行时；缺省加载真实 Maa 运行时。 */
+  readonly recognitionRuntimeFactory?: RecognizerRuntimeFactory;
   /**
    * 设备端口不回报这两项，由组合根声明。缺省：
    * - `matched`：绑定按窗口句柄完成，设备层没有「按边界回退」的路径；
@@ -385,6 +544,7 @@ export type CliPorts = {
   readonly ports: CompositionPorts;
   readonly model: CliModelSummary;
   readonly recognizer: RecognizerChoice;
+  readonly recognition: RecognitionSummary;
   readonly close: () => Promise<void>;
 };
 
@@ -424,8 +584,15 @@ function noModelPort(): ModelPort {
 
 /** 真实端口装配。`--dry-run` 也会走这里的前半段（设备能力、模型列表）。 */
 export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts> {
-  const recognizerChoice: RecognizerChoice = options.recognizer ?? 'none';
-  const recognizer = createRecognizer(recognizerChoice);
+  const recognizerChoice: RecognizerChoice = options.recognizer ?? 'maa';
+  const recognition = await createRecognizer(recognizerChoice, {
+    ...(options.templatesDir === undefined ? {} : { templatesDir: options.templatesDir }),
+    ...(options.ocrModelDir === undefined ? {} : { ocrModelDir: options.ocrModelDir }),
+    ...(options.recognitionRuntimeFactory === undefined
+      ? {}
+      : { runtimeFactory: options.recognitionRuntimeFactory }),
+  });
+  const recognizer = recognition.recognizer;
   const query = new Win32Query();
   // 探测的前后帧判定走真实断言求值器：识别类断言需要识别引擎，像素类不需要。
   const verifier = new StateChangeVerifier({
@@ -437,25 +604,36 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
     allowedExecutables: [options.executable],
   };
   const host = new WindowsHost({ policy });
-  const runtime: ModelRuntime | undefined =
-    options.skipModel === true
-      ? undefined
-      : createModelRuntime({
-          ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
-          ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
-          ...(options.model.apiKeyFile === undefined
-            ? {}
-            : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
-          ...(options.model.endpointId === undefined
-            ? {}
-            : { endpointId: options.model.endpointId }),
-          ...(options.model.credentialRef === undefined
-            ? {}
-            : { credentialRef: options.model.credentialRef }),
-        });
-  const available = runtime === undefined ? [] : await runtime.list();
-  const choice: ModelChoice | undefined =
-    runtime === undefined ? undefined : runtime.select(options.model.modelId ?? 'auto', available);
+  let runtime: ModelRuntime | undefined;
+  let available: readonly ModelChoice[] = [];
+  let choice: ModelChoice | undefined;
+  try {
+    runtime =
+      options.skipModel === true
+        ? undefined
+        : createModelRuntime({
+            ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
+            ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
+            ...(options.model.apiKeyFile === undefined
+              ? {}
+              : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
+            ...(options.model.endpointId === undefined
+              ? {}
+              : { endpointId: options.model.endpointId }),
+            ...(options.model.credentialRef === undefined
+              ? {}
+              : { credentialRef: options.model.credentialRef }),
+          });
+    available = runtime === undefined ? [] : await runtime.list();
+    choice =
+      runtime === undefined
+        ? undefined
+        : runtime.select(options.model.modelId ?? 'auto', available);
+  } catch (error) {
+    // 识别运行时已经加载了原生模块；模型端口装配失败不能把它留在进程里。
+    recognition.dispose();
+    throw error;
+  }
 
   let callSeq = 0;
   const model =
@@ -541,8 +719,13 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
             offered: available.map((entry) => entry.id),
           },
     recognizer: recognizerChoice,
+    recognition: recognition.summary,
     close: async () => {
-      await device.dispose();
+      try {
+        await device.dispose();
+      } finally {
+        recognition.dispose();
+      }
     },
   };
 }
