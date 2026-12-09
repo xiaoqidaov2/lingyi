@@ -6,6 +6,18 @@
 >
 > **2026-12-09 更新（Issue #27）**：GUI 默认走 `RealGuiService`（`--demo` 才用 `DemoGuiService`），`goal:submit` 驱动与 CLI 同一条 `runComposition`，事件经 `RunEventBroker` 编号/合批/重放；打包产物已含 MaaFramework.dll 与 pi-ai，`--smoke` 实测 Maa 5.14.2 / pi-ai 1.8.0（G0-6 由 blocked 改为 passed）。仍未闭环：识别引擎是显式 `none`（OCR/模板/元素断言不可用）；录制/复跑模式未接组合根；`run:correct`/`pause`/`resume`/`interruptStep` 返回「未接线」；Candidate 只有 `workflow.json`、没有记录存储，审查/编辑/拒绝不可用；调度器未接 GUI；运行中 `run:snapshot` 因 `RunReport` 只有结束态字段而无法满足契约；授权事件当前由 GUI 授权门先发、循环重复的那条按 `authId` 丢弃。
 
+> **2026-12-10 更新（G1/G2 假能力清零）**：以下各项已由代码与真机证据闭环，不再是「未接线」或「恒 miss」。
+>
+> - **识别引擎**：`Recognizer` 实装为 Maa Tasker 的 `post_recognition`（OCR/模板/特征/颜色），组合根与 CLI 默认 `maa`；OCR 模型缺失、模板未注册时抛 `DEVICE_RECOGNITION_MODEL_MISSING` / `DEVICE_RECOGNITION_TEMPLATE_MISSING`，不再返回假 `hit:false`。真机：杀戮尖塔2 截图 OCR 23 候选、目标 OCR 断言 passed@0.95；同一截图裁模板匹配 1.0，颜色覆盖 98.4%。
+> - **Loop 控制**：取消当前步骤（TRD §4.3 三类边界）、暂停（安全点写 checkpoint）/恢复、纠正（Verifying→CorrectionPending→Observing，禁止 Verifying→Acting）、录制/复跑（`mode: explore|record|replay`）、运行中快照（`RunProgress`）全部落地；GUI 四个通道与运行中 `run:snapshot` 已接真实服务。
+> - **候选与发布**：`candidate.json` 原子落库 + 追加式审计链，审查/编辑（白名单 JSON-pointer、父链）/拒绝可用；发布门含 `runs≥3`、`passRate=100`、断言与非后置断言检查、dangerous 逐项确认、注入/内存读取 API 扫描；发布写审计徽标，回滚保留，包导出携带。
+> - **调度器与帧协议**：`schedules.json` 持久化、创建/取消 IPC、到点触发现有运行路径；含 dangerous 的定时任务拒绝创建；单活跃冲突记 `blocked`。`lingyi-frame://sha256/<hash>` 供渲染层加载证据帧（越界/不存在/非 PNG 显式错误）。
+> - **两处真缺陷**：`lingyi run` 原先只转发三个参数（真实 CLI 跑不起来），已改为全参数原样转发；停止竞态在 `core` 的 `raceAbort` 产生未处理拒绝，已修根因并加确定性回归。
+>
+> 验证：干净构建 `npm run verify` **592/592**；真机 CLI run 终态 `Done`（1 步、1 次真实模型调用、OCR 断言 passed）；`build:gui` 产物含 MaaFramework.dll、无 DirectML，`灵弈.exe --smoke` 退出码 0。
+>
+> **仍余（如实列出）**：`resources/templates` 无真实模板资产（模板命中只在设备层单测与探针验证）；`record` 模式消费 `--trace-in` 动作日志，不是被动捕获真人输入（缺设备输入钩子）；`replay` 对 `launchApp/shell/read*/writeFile/os*/clipboard*/fetchEvidence` 报 `TRACE_INSUFFICIENT`；GUI 窗口选择器未接线；GUI 窗口内点击暂停/编辑未做（由组件测试覆盖）；真实定时触发端到端、干净 Win10/11 安装卸载与 G4 合规产物未做。
+
 ## 结论先说
 
 三个门都"关"了，但关门判据只覆盖了**当时写下的那部分**。按 PRD §3.1 的"首版必须交付"清单核对，有两项**完全没有代码**，一项**只有演示壳**：
