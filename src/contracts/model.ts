@@ -4,6 +4,7 @@ import { evidenceRefSchema, sideEffectLevelSchema } from './common.js';
 import type { BudgetPolicy, BudgetSnapshot, StateLedger, VerifyResult } from './run.js';
 import type { Assertion, AssertionResult } from './workflow.js';
 import { assertionSchema, targetAnchorSchema } from './workflow.js';
+import { hostActionSchema } from './host.js';
 
 // Model contract (TRD §3.11, §4.8–§4.9). OpenAI-compatible endpoints only; the
 // profile is identified by a local id, and no vendor or model name appears in
@@ -13,6 +14,7 @@ import { assertionSchema, targetAnchorSchema } from './workflow.js';
 
 /** PRD §9.2 tool whitelist plus §9.5 evidence retrieval. */
 export const TOOL_NAMES = [
+  // 游戏动作层：作用于一个已绑定窗口
   'screenshot',
   'tap',
   'key',
@@ -20,6 +22,16 @@ export const TOOL_NAMES = [
   'queryState',
   'fetchEvidence',
   'done',
+  // 通用执行层（TRD §5.13）：作用于整台电脑
+  'launchApp',
+  'shell',
+  'readFile',
+  'writeFile',
+  'listDir',
+  'osClick',
+  'osKey',
+  'clipboardRead',
+  'clipboardWrite',
 ] as const;
 
 export const toolNameSchema = z.enum(TOOL_NAMES);
@@ -143,6 +155,7 @@ export const doneActionSchema = z.strictObject({
  * only shape the guard accepts.
  */
 export const agentActionSchema = z.discriminatedUnion('kind', [
+  // 游戏动作层
   tapActionSchema,
   keyActionSchema,
   waitActionSchema,
@@ -150,6 +163,8 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   screenshotActionSchema,
   fetchEvidenceActionSchema,
   doneActionSchema,
+  // 通用执行层（TRD §5.13）：同一套护栏，更大的作用面
+  ...hostActionSchema.options,
 ]);
 
 export type AgentAction = z.infer<typeof agentActionSchema>;

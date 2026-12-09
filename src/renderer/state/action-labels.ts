@@ -47,6 +47,25 @@ function anchorOf(action: AgentAction): string {
       return `输入：取证 ${action.refs.length} 条`;
     case 'done':
       return '输入：无（结束运行）';
+    // 通用执行层（TRD §5.13）：作用于整台电脑，不是游戏窗口
+    case 'launchApp':
+      return `输入：启动 ${action.executable}`;
+    case 'shell':
+      return '输入：执行命令';
+    case 'readFile':
+      return `输入：读文件 ${action.path}`;
+    case 'writeFile':
+      return `输入：写文件 ${action.path}`;
+    case 'listDir':
+      return `输入：列目录 ${action.path}`;
+    case 'osClick':
+      return `输入：系统点击 (${action.x}, ${action.y})`;
+    case 'osKey':
+      return `输入：系统按键 ${action.keys.join(' + ')}`;
+    case 'clipboardRead':
+      return '输入：读剪贴板';
+    case 'clipboardWrite':
+      return '输入：写剪贴板';
   }
 }
 
@@ -73,6 +92,33 @@ export function describeAction(action: AgentAction, stepId: string): ActionDescr
       break;
     case 'done':
       label = '结束运行';
+      break;
+    case 'launchApp':
+      label = `启动程序 ${action.executable}`;
+      break;
+    case 'shell':
+      label = '执行命令';
+      break;
+    case 'readFile':
+      label = '读文件';
+      break;
+    case 'writeFile':
+      label = '写文件';
+      break;
+    case 'listDir':
+      label = '列目录';
+      break;
+    case 'osClick':
+      label = '系统点击';
+      break;
+    case 'osKey':
+      label = '系统按键';
+      break;
+    case 'clipboardRead':
+      label = '读剪贴板';
+      break;
+    case 'clipboardWrite':
+      label = '写剪贴板';
       break;
   }
   return { stepId, kind: action.kind, label, anchor: anchorOf(action) };

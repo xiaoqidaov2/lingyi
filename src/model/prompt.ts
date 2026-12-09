@@ -1,0 +1,161 @@
+import type { DecisionInput, SummaryInput } from '../contracts/model.js';
+
+/**
+ * 决策包 → 模型消息（TRD §5.5、§5.7）。
+ *
+ * 只用标准 OpenAI 兼容结构：一条 system、一条 user，user 的内容是
+ * 「文本 + 一张图」的 parts。不依赖任何供应商私有字段，换端点不用改这里。
+ *
+ * 三条不变式：
+ *   1. 约束层与目标层永不裁剪（§4.9）；本函数只读，不做裁剪。
+ *   2. 动作必须是 JSON 对象，字段与 `AgentAction` 一致。
+ *   3. 只发最新一帧；历史帧不进消息（§5.5 帧去重）。
+ */
+
+/** 系统提示：角色、可用工具、输出格式。 */
+export function buildSystemPrompt(tools: readonly string[]): string {
+  return [
+    'You drive a game UI through a fixed set of actions. You never write code and never explain.',
+    '',
+    'Reply with ONE JSON object and nothing else. No markdown, no prose.',
+    '',
+    'Available action kinds:',
+    ...tools.map((tool) => `  - ${tool}`),
+    '',
+    'Action shapes (every one needs expectedPost, sideEffect and reason):',
+    '  {"kind":"tap","target":{"strategy":"normalized","x":0.5,"y":0.5},"expectedPost":[],"sideEffect":"reversible","reason":"why"}',
+    '  {"kind":"key","keys":["Escape"],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"wait","until":[{...assertion...}],"timeoutMs":3000,"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"queryState","query":{"fields":["health"]},"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"screenshot","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"fetchEvidence","refs":[],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"done","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '',
+    'Assertion shapes used by expectedPost / until:',
+    '  {"kind":"pixel","mode":"ratio","color":"#rrggbb","region":{"x":0,"y":0,"width":1,"height":1},"ratio":0.05}',
+    '  {"kind":"pixel","mode":"point","color":"#rrggbb","region":{...},"point":{"x":0.5,"y":0.5}}',
+    '  {"kind":"all","of":[...]} / {"kind":"any","of":[...]} / {"kind":"not","of":{...}}',
+    '',
+    'Coordinates are 0..1 relative to the screenshot. Never emit absolute pixels.',
+    'Pick the action that makes progress toward the goal. If the goal is already met, use done.',
+  ].join('\n');
+}
+
+function describeTrajectory(input: DecisionInput): string {
+  const steps = input.package.trajectory.steps;
+  if (steps.length === 0) return '  (no steps yet)';
+  return steps
+    .map((step) => `  #${step.seq} ${step.actionKind} -> ${step.result}: ${step.brief}`)
+    .join('\n');
+}
+
+function describeLedger(input: DecisionInput): string {
+  const entries = Object.values(input.package.ledger.entries);
+  if (entries.length === 0) return '  (empty)';
+  return entries
+    .map((entry) => `  ${entry.field} = ${JSON.stringify(entry.value)} [${entry.confidence}]`)
+    .join('\n');
+}
+
+function describeAssertions(input: DecisionInput): string {
+  const results = input.package.observation.assertions;
+  if (results.length === 0) return '  (none)';
+  return results
+    .map((result) => `  ${result.kind} #${result.index}: ${result.passed ? 'passed' : 'failed'}`)
+    .join('\n');
+}
+
+function describeConstraints(input: DecisionInput): string {
+  const constraints = input.package.constraints;
+  const lines = [`  system policy: ${constraints.systemPolicy}`];
+  if (constraints.dangerousElements.length > 0) {
+    lines.push(`  dangerous elements: ${constraints.dangerousElements.join(', ')}`);
+  }
+  lines.push(`  allowed tools: ${constraints.tools.join(', ')}`);
+  return lines.join('\n');
+}
+
+function describeSkill(input: DecisionInput): string {
+  const sections = input.package.skill.sections;
+  if (sections.length === 0) return '';
+  return [
+    '## Skill guidance',
+    ...sections.map(
+      (section) =>
+        `  ${section.skillId}@${section.version} — ${section.title}${section.truncated ? ' (truncated)' : ''}\n${section.content}`,
+    ),
+    '',
+  ].join('\n');
+}
+
+/** user 消息的文本部分。 */
+export function buildUserText(input: DecisionInput): string {
+  const decisionPackage = input.package;
+  const budget = input.budgetRemaining;
+  const policy = decisionPackage.constraints.budget;
+  const lastResult =
+    input.lastResult === undefined
+      ? '(none)'
+      : `passed=${input.lastResult.passed} attempt=${input.lastResult.attempt}${
+          input.lastResult.correction === undefined
+            ? ''
+            : ` correction="${input.lastResult.correction}"`
+        }`;
+  const frame = decisionPackage.observation.frame;
+
+  return [
+    '## Goal',
+    `  ${decisionPackage.goal.goalText}`,
+    `  task type: ${decisionPackage.goal.taskGoalType}`,
+    `  goal assertions: ${decisionPackage.goal.goalAssertions.length}`,
+    '',
+    '## Constraints (never violate)',
+    describeConstraints(input),
+    '',
+    '## Budget',
+    `  steps left: ${policy.maxSteps - budget.stepsUsed}`,
+    `  tokens left: ${policy.maxTokens - budget.tokensUsed}`,
+    '',
+    '## Current state',
+    `  frame: ${
+      frame === null
+        ? '(no frame)'
+        : `${frame.width}x${frame.height} sha=${frame.sha256.slice(0, 12)}`
+    }`,
+    '  ledger:',
+    describeLedger(input),
+    '  assertions:',
+    describeAssertions(input),
+    '',
+    '## Recent steps',
+    describeTrajectory(input),
+    '',
+    '## Last verification',
+    `  ${lastResult}`,
+    '',
+    describeSkill(input),
+    'Return the next single JSON action.',
+  ]
+    .filter((line) => line.length > 0)
+    .join('\n');
+}
+
+/** 压缩请求的文本（§4.9：只写阶段叙述，不改写约束/目标/账本）。 */
+export function buildSummaryText(input: SummaryInput): string {
+  const lines = input.steps.map(
+    (step) => `  #${step.seq} ${step.actionKind} -> ${step.result}: ${step.brief}`,
+  );
+  return [
+    'Summarize the following agent steps in at most a few sentences.',
+    'Describe what happened and what state the run reached. Do not invent facts.',
+    'Do not restate constraints or goals; they are preserved separately.',
+    '',
+    'Steps:',
+    ...lines,
+    input.previousSummaries.length === 0
+      ? ''
+      : `Earlier summaries:\n${input.previousSummaries.map((text) => `  ${text}`).join('\n')}`,
+  ]
+    .filter((line) => line.length > 0)
+    .join('\n');
+}

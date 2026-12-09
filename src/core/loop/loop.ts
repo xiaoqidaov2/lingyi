@@ -393,6 +393,18 @@ function toRecordedAction(action: AgentAction, rejected: boolean): RecordedActio
       return { ...base, keys: action.keys };
     case 'wait':
       return { ...base, until: action.until };
+    // 通用执行层（TRD §5.13）：不写进游戏 Trace 的 target/keys，用 reason 承载摘要。
+    // 完整命令与路径由 HostPort 侧的审计记录承担，那里有专用字段。
+    case 'launchApp':
+    case 'shell':
+    case 'readFile':
+    case 'writeFile':
+    case 'listDir':
+    case 'osClick':
+    case 'osKey':
+    case 'clipboardRead':
+    case 'clipboardWrite':
+      return base;
     default:
       return base;
   }
@@ -1203,7 +1215,10 @@ export async function runLoop(
           verifyFrame = frame;
         }
         const assertionsToCheck =
-          action.kind === 'done' ? request.goalAssertions : action.expectedPost;
+          action.kind === 'done'
+            ? request.goalAssertions
+            : // 通用执行层的 expectedPost 可选；缺省视为无断言要验。
+              (action.expectedPost ?? []);
         const evaluation = await evaluate(assertionsToCheck, verifyFrame);
         verify = {
           passed: evaluation.passed,

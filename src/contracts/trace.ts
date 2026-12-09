@@ -55,7 +55,26 @@ export const recordedTargetSchema = z
 export type RecordedTarget = z.infer<typeof recordedTargetSchema>;
 
 export const recordedActionSchema = z.strictObject({
-  kind: z.enum(['tap', 'key', 'wait', 'queryState', 'screenshot', 'fetchEvidence', 'done']),
+  kind: z.enum([
+    // 游戏动作层
+    'tap',
+    'key',
+    'wait',
+    'queryState',
+    'screenshot',
+    'fetchEvidence',
+    'done',
+    // 通用执行层（TRD §5.13）：录进同一条 Trace，便于回放与审计
+    'launchApp',
+    'shell',
+    'readFile',
+    'writeFile',
+    'listDir',
+    'osClick',
+    'osKey',
+    'clipboardRead',
+    'clipboardWrite',
+  ]),
   target: recordedTargetSchema.optional(),
   keys: z.array(z.string().min(1)).optional(),
   until: z.array(assertionSchema).optional(),

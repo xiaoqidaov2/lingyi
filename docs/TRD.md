@@ -968,7 +968,7 @@ type Correction = {
 
 | 顺序 | 校验项 | 校验内容 | 拒绝码（族） | `detail` |
 |---|---|---|---|---|
-| 1 | 工具白名单 | 动作类型属于 PRD §9.2 白名单（截图、点击、按键、等待、查询状态、结束任务）及 §9.5 证据取回；未登记的动作一律拒绝 | `MODEL_TOOL_NOT_ALLOWED`（MODEL_） | `unknown_tool` |
+| 1 | 工具白名单 | 动作类型属于已登记的两层工具之一：通用执行层（§5.13：`launchApp`/`shell`/`readFile`/`writeFile`/`listDir`/`osClick`/`osKey`/`clipboardRead`/`clipboardWrite`）或游戏动作层（PRD §9.2 的截图、点击、按键、等待、查询状态、结束任务及 §9.5 证据取回）；未登记的动作一律拒绝 | `MODEL_TOOL_NOT_ALLOWED`（MODEL_） | `unknown_tool` |
 | 2 | 坐标边界 | 目标锚点可解析且落在客户区内：模板/OCR 锚点 + 相对偏移、0–1 归一化坐标、经审查的固定坐标（PRD §6.1）；超出兼容分辨率或语言时不产生副作用 | `MODEL_ACTION_INVALID`（MODEL_） | `coordinate_out_of_bounds`、`anchor_not_found` |
 | 3 | 危险动作授权 | `dangerous` 动作必须有绑定当前 Workflow 版本的逐项授权；无人值守运行禁止（PRD §10.1、§11.2）；未授权进入等待授权子状态 | `AUTHORIZATION_REQUIRED`（PRD 原文码） | `dangerous_step_unconfirmed` |
 | 4 | 预算余量 | 步数、时长、token、费用任一余量不足则不执行（PRD §9.2） | `BUDGET_EXCEEDED`（PRD 原文码） | `step_budget_exceeded`、`model_budget_exceeded`、`duration_budget_exceeded`、`cost_budget_exceeded` |
@@ -1128,7 +1128,11 @@ type DecisionInput = {
 
 ```ts
 type AgentAction = {
-  kind: 'tap' | 'key' | 'wait' | 'queryState' | 'screenshot' | 'fetchEvidence' | 'done';
+  // 游戏动作层：作用于一个已绑定窗口，坐标 0–1 相对截图空间
+  kind: 'tap' | 'key' | 'wait' | 'queryState' | 'screenshot' | 'fetchEvidence' | 'done'
+      // 通用执行层（§5.13）：作用于整台电脑，受路径围栏与命令约束
+      | 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'listDir'
+      | 'osClick' | 'osKey' | 'clipboardRead' | 'clipboardWrite';
   target?: TargetAnchor;          // tap：模板/OCR 锚点 + 相对偏移，或 0–1 归一化坐标
   keys?: string[];                // key：白名单按键或组合键
   until?: Assertion[];            // wait：等待的断言
@@ -1896,6 +1900,72 @@ type CanaryResult = {
 | 8 | 编译期断言阈值默认值（模板与 OCR 置信度） | 编译产物可用性与 flaky 率 | 模板 0.90、OCR 0.80（估算，待实测校准） | 技能编译器 + 产品 |
 | 9 | 模板/静态资源是否允许来自 Skill 包并被 Workflow 引用 | 包信任与依赖边界 | 不允许：Skill 资源仅供模型阅读；断言模板随 Workflow 包分发 | 产品 + MausBot |
 | 10 | 单文件包容器格式细节（扩展名、压缩算法） | 导入导出互操作与安全扫描 | zip + deflate，包内 `CHECKS.json`（估算实现选择） | MausBot 与 08 发布章 |
+
+### 5.13 通用执行层（harness 工具）
+
+依据：PRD §5.2。游戏动作层只能作用于一个已绑定窗口，能力上限由人决定——人先启动游戏、先登录、先进到目标界面。通用执行层补的是「能用这台电脑」，让 agent 能自己启动程序、查进程、读配置、写产物。
+
+#### 工具清单
+
+| 动作 | 参数 | 副作用 | 授权 | 约束 |
+|---|---|---|---|---|
+| `launchApp` | `executable`、`args[]`、`cwd?` | `reversible` | 默认需要 | 可执行文件须在允许列表；参数数组直接传给 `spawn`，不做 shell 拼接 |
+| `shell` | `command`、`cwd?`、`timeoutMs?` | `dangerous` | 每次 | 超时上限 120s；输出各截断 16 KB；拒绝模式清单见下 |
+| `readFile` | `path`、`maxBytes?` | `readOnly` | 否 | 路径须在允许根内；`maxBytes` 上限 1 MB |
+| `writeFile` | `path`、`content`、`encoding` | `dangerous` | 每次 | 路径须在允许根内；不跟随符号链接 |
+| `listDir` | `path`、`maxEntries?` | `readOnly` | 否 | 路径须在允许根内；条数上限 1000 |
+| `osClick` | `x`、`y`（屏幕绝对像素）、`button?` | `reversible` | 默认需要 | 坐标须落在某个显示器边界内 |
+| `osKey` | `keys[]` | `reversible` | 默认需要 | 与游戏动作层的 `key` 区别：作用于当前前台窗口 |
+| `clipboardRead` | — | `readOnly` | 否 | — |
+| `clipboardWrite` | `text` | `reversible` | 否 | 长度上限 64 KB |
+
+#### 路径围栏
+
+1. 每个运行声明一个 `allowedRoots: string[]`（绝对路径、已规范化）。
+2. 目标路径 `realpath` 后必须落在某个 root 之下；不存在时先规范化父目录再判断。
+3. 拒绝：`..` 越界、绝对路径不在 root 内、符号链接指向 root 外、设备路径（`\\.\`）、UNC 路径不在允许列表。
+4. 拒绝码 `DEVICE_PATH_ESCAPE`（detail `out_of_root`）。
+
+#### 命令约束
+
+1. **超时**：调用方给的 `timeoutMs` 截到 `[1, 120000]`。
+2. **输出**：stdout/stderr 各截断到 16 KB，超出标注 `truncated`。
+3. **拒绝模式**：命中即拒绝，不执行。首版清单（不区分大小写，匹配命令原文与参数拼接后的字符串）：
+   - 删除根目录或系统目录：`rm -rf /`、`rmdir /s /q C:\`、`Remove-Item -Recurse C:\`
+   - 改权限/所有权：`icacls ... /grant`、`takeown`、`chmod 777 /`
+   - 关机/重启：`shutdown`、`Restart-Computer`、`Stop-Computer`
+   - 改启动项/服务：`sc config`、`reg add ... \Run`、`schtasks /create`
+   - 关闭安全软件：`Set-MpPreference -Disable*`、`netsh advfirewall set * off`
+   - 拒绝码 `DEVICE_COMMAND_REFUSED`（detail `destructive_pattern`）。
+4. **不做 shell 拼接**：`launchApp` 的参数数组直接交给 `spawn`，不经 shell，避免注入。
+
+#### 审计
+
+每条通用执行都写入 Trace：
+
+```ts
+type HostActionRecord = {
+  kind: 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'listDir'
+      | 'osClick' | 'osKey' | 'clipboardRead' | 'clipboardWrite';
+  /** shell 的命令原文；其余为动作摘要。 */
+  command?: string;
+  path?: string;
+  exitCode?: number;
+  /** 截断后的输出摘要；不含密钥。 */
+  output?: string;
+  truncated?: boolean;
+  startedAt: string;
+  durationMs: number;
+  sideEffect: SideEffectLevel;
+  authorizationRef?: string;
+};
+```
+
+#### 与游戏动作层的边界
+
+- 通用执行层**不替代**游戏动作层。游戏内的点击仍走 `tap`：它有锚点相对化、有断言前置、有后台投递。用 `osClick` 点游戏是最后手段——它要求前台，且没有锚点校验。
+- 两层共用同一个护栏：工具白名单、副作用分级、授权、预算、审计。
+- 通用执行层的动作**不计入** `progressFields` 关联集：它们不改变游戏状态账本。
 
 ## 6. 设备层
 
