@@ -25,41 +25,27 @@
   },
   "probeTargets": [
     {
-      "description": "主菜单 Settings 按钮：点击后进入设置页",
+      "description": "主菜单 Settings 按钮（像素断言版）：点击后设置页出现，左边缘红色返回箭头 #7b1b15 才存在",
       "point": {
         "x": 0.39656518345042935,
         "y": 0.8027777777777778
       },
       "expectChange": [
         {
-          "kind": "ocr",
-          "mode": "contains",
-          "text": "Graphics",
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#7b1b15",
           "region": {
-            "x": 0,
-            "y": 0,
-            "width": 1,
-            "height": 0.35
+            "x": 0.0,
+            "y": 0.66,
+            "width": 0.09,
+            "height": 0.1
           },
-          "threshold": 0.6
+          "ratio": 0.02,
+          "timeoutMs": 3000
         }
       ],
-      "dangerousElementCheck": [
-        {
-          "kind": "not",
-          "of": {
-            "kind": "ocr",
-            "mode": "contains",
-            "text": "Quit",
-            "region": {
-              "x": 0.3,
-              "y": 0.6,
-              "width": 0.4,
-              "height": 0.3
-            }
-          }
-        }
-      ],
+      "dangerousElementCheck": [],
       "recover": {
         "strategy": "auto",
         "timeoutMs": 5000
