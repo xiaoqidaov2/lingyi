@@ -114,8 +114,18 @@ node scripts/dev/recognize-probe.mjs --image .tmp-ocr/window.png \
 
 OCR 文本与窗口设置一致；同一张截图裁出的模板 TemplateMatch 分数为 1.0；颜色匹配覆盖 98.37% 的窗口面积（纯色背景）。
 
-## 接线边界
+## 接线（组合根与 CLI）
 
-`createMaaRecognitionRuntime()` 只返回 `{ recognizer, templateIds, ocrReady, ocrUnavailableMessage, templatesDir, ocrModelDir, dispose }`。CLI 组合根与 GUI 的接线由 Agent 工程师负责；本层不修改 `src/cli/composition.ts` 或 `src/main/**`。
+`src/cli/composition.ts` 是唯一装配识别引擎的地方：
 
-`templatesDir` / `ocrModelDir` 缺省相对 `process.cwd()`；打包后的应用应显式传入安装目录或用户数据目录下的绝对路径。`dispose()` 幂等，先 `Tasker.destroy()` 再 `Resource.destroy()`。
+- `RecognizerChoice = 'none' | 'maa'`；`createCliPorts` 缺省 `maa`，只有测试或显式 `--recognizer none` 才用 `NoRecognition`。`none` 不会加载原生模块。
+- `createRecognizer(choice)` 通过运行时工厂构造：模板根默认 `<cwd>/resources/templates`，OCR 模型目录优先 `LINGYI_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`；两者都解析成绝对路径。测试用 `runtimeFactory` 注入假运行时，不加载 `@maaxyz/maa-node`。
+- CLI 真实运行默认 `--recognizer maa`。OCR 模型缺失或加载失败时，运行开始前抛 `DEVICE_RECOGNITION_MODEL_MISSING`（detail 为 `ocr_model_missing` 或 `ocr_model_load_failed`），不会静默退回 `none`，也不会先启动游戏。
+- `--dry-run` 打印识别就绪状态：`choice`、`templatesDir`、已注册模板、`ocrModelDir`、`ocr`（`ready` 或 `MISSING — <原因>`）与可选值 `maa, none`。预检只报告，不因模型缺失而失败。
+- 识别运行时随 `CliPorts.close()` 释放（先 `device.dispose()`，finally 里 `dispose()` 识别运行时）；CLI 在运行的 `finally` 里调用 `close()`，原生 Tasker/Resource 不跨运行泄漏。
+
+GUI 的真实执行器与 CLI 共用 `createCliPorts`；它当前显式传自己的识别选择，归 GUI 接线任务维护。
+
+`createMaaRecognitionRuntime()` 返回 `{ recognizer, templateIds, templatesDir, ocrModelDir, ocrReady, ocrUnavailableDetail, ocrUnavailableMessage, dispose }`。`dispose()` 幂等，先 `Tasker.destroy()` 再 `Resource.destroy()`。
+
+`templatesDir` / `ocrModelDir` 缺省相对 `process.cwd()`；打包后的应用应显式传入安装目录或用户数据目录下的绝对路径。

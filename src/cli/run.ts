@@ -3,17 +3,21 @@ import { pathToFileURL } from 'node:url';
 import type { ProbeEnvironment } from '../app/probe.js';
 import type { RunMode } from '../contracts/common.js';
 import type { IntegrityLevel, WindowSummary } from '../contracts/device.js';
+import { LingyiError } from '../contracts/errors.js';
 import type { GameProfile } from '../contracts/game.js';
+import type { Recognizer } from '../contracts/recognition.js';
 import type { RunEvent } from '../contracts/run.js';
-import type { Assertion } from '../contracts/workflow.js';
-import { assertionSchema } from '../contracts/workflow.js';
+import { type Assertion, assertionSchema } from '../contracts/workflow.js';
 import type { Clock, EventSink } from '../core/loop/ports.js';
 import {
+  assertRecognitionReady,
   buildRunRequest,
   type CliPorts,
   createCliPorts,
+  describeRecognition,
   gameProfileRefOf,
   preflightKeyHash,
+  type RecognizerChoice,
   readGameProfile,
   runComposition,
 } from './composition.js';
@@ -59,7 +63,7 @@ export type RunOptions = {
   readonly maxTokens: number;
   readonly modelTimeoutMs: number;
   readonly settleMs: number;
-  readonly recognizer: 'none';
+  readonly recognizer: RecognizerChoice;
   readonly foreground: boolean;
 };
 
@@ -99,7 +103,7 @@ run
   --max-tokens <n>          token budget (default 200000)
   --model-timeout-ms <n>    one model call timeout (default 30000)
   --settle-ms <n>           wait after an input before the verification frame
-  --recognizer <none>       recognition engine (this build ships none)
+  --recognizer <maa|none>   recognition engine (default: maa)
   --foreground              allow foreground input for this run
 `;
 
@@ -183,7 +187,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   let traceIn: string | undefined;
   let traceOut: string | undefined;
   let unattended = false;
-  let recognizer: 'none' = 'none';
+  let recognizer: RecognizerChoice = 'maa';
   let foreground = false;
   let maxSteps = 12;
   let maxDurationMs = 600_000;
@@ -265,10 +269,10 @@ export function parseArgs(argv: readonly string[]): RunOptions {
       }
       case '--recognizer': {
         const value = takeValue(argv, ++index, '--recognizer');
-        if (value !== 'none') {
-          throw new UsageError('this build has no recognition engine; --recognizer none');
+        if (value !== 'maa' && value !== 'none') {
+          throw new UsageError('--recognizer must be maa or none');
         }
-        recognizer = 'none';
+        recognizer = value;
         break;
       }
       case '--mode': {
@@ -363,8 +367,20 @@ function describeEvent(event: RunEvent): string {
       return `${event.from} -> ${event.to}${event.reason === undefined ? '' : ` (${event.reason})`}`;
     case 'probe.completed':
       return `input=${event.inputMode} capture=${event.captureMode} cacheHit=${String(event.cacheHit)}`;
-    case 'observe.completed':
-      return `assertions=${event.assertions.filter((item) => item.passed).length}/${event.assertions.length} ledgerDiff=${event.ledgerDiff.length}`;
+    case 'observe.completed': {
+      const results =
+        event.assertions.length === 0
+          ? 'none'
+          : event.assertions
+              .map(
+                (item) =>
+                  `${item.kind}:${item.passed ? 'passed' : 'failed'}${
+                    item.confidence === undefined ? '' : `@${item.confidence.toFixed(2)}`
+                  }`,
+              )
+              .join(',');
+      return `assertions=${results} ledgerDiff=${event.ledgerDiff.length}`;
+    }
     case 'context.assembled':
       return `tokens=${event.totalTokens} compressed=${String(event.compressed)}`;
     case 'model.called':
@@ -406,6 +422,29 @@ function eventPrinter(): EventSink & { count: number } {
 }
 
 const clock: Clock = { now: () => Date.now() };
+
+/**
+ * 真实识别的诊断出口：观察层每次整帧 OCR 都打印命中数、候选数与可产锚点的数量。
+ * 只包装识别端口，不改变结果；断言求值同样经过它，所以 `observe.completed`
+ * 与这里的两组证据来自同一次真实调用。
+ */
+function withRecognitionLog(inner: Recognizer): Recognizer {
+  return {
+    async recognize(request, image, signal) {
+      const result = await inner.recognize(request, image, signal);
+      if (result.kind === 'ocr') {
+        const candidates = result.candidates ?? [];
+        const anchors = candidates.filter((candidate) => candidate.box !== undefined).length;
+        const text = result.text === undefined ? '' : ` text=${JSON.stringify(result.text)}`;
+        console.log(
+          `[recognize] ocr hit=${String(result.hit)} candidates=${candidates.length} ` +
+            `anchors=${anchors}${text}`,
+        );
+      }
+      return result;
+    },
+  };
+}
 
 /* ------------------------------------------------------------------ dry run */
 
@@ -585,7 +624,7 @@ async function dryRun(options: RunOptions): Promise<number> {
     line('offered', ports.model.offered.join(', ') || '(none)');
 
     console.log('\nrecognizer');
-    line('mode', `${ports.recognizer} (no OCR/template/element hits; pixel assertions still work)`);
+    for (const entry of describeRecognition(ports.recognition)) line(entry.label, entry.value);
 
     await ports.close();
   }
@@ -670,6 +709,8 @@ async function realRun(options: RunOptions): Promise<number> {
   });
 
   try {
+    // 真实运行默认 maa：OCR 模型缺失时立刻失败，绝不静默退回 none。
+    assertRecognitionReady(ports.recognition);
     const outcome = await runComposition({
       config: {
         dataRoot: options.dataRoot,
@@ -701,7 +742,10 @@ async function realRun(options: RunOptions): Promise<number> {
           console.error(`[observe] recognition failed: ${failure.message}`);
         },
       },
-      ports: ports.ports,
+      ports: {
+        ...ports.ports,
+        recognizer: withRecognitionLog(ports.ports.recognizer),
+      },
       launch: {
         executable: options.executable,
         ...(options.executableArgs === undefined ? {} : { args: options.executableArgs }),
@@ -751,7 +795,10 @@ export async function main(argv: readonly string[]): Promise<number> {
   try {
     return options.dryRun ? await dryRun(options) : await realRun(options);
   } catch (error) {
-    console.error(`[lingyi] ${error instanceof Error ? error.message : String(error)}`);
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(
+      error instanceof LingyiError ? `[lingyi] ${message} (${error.code})` : `[lingyi] ${message}`,
+    );
     return 1;
   }
 }
