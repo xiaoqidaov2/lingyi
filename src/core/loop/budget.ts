@@ -22,6 +22,9 @@ export class BudgetMeter {
   private tokens = 0;
   private cost = 0;
   private hasCost = false;
+  /** Wall-clock spent paused; excluded from the duration budget (TRD §4.3). */
+  private pausedMs = 0;
+  private pauseStartedAt: number | undefined;
 
   constructor(policy: BudgetPolicy, clock: Clock, startedAt: number = clock.now()) {
     this.policy = policy;
@@ -47,7 +50,22 @@ export class BudgetMeter {
   }
 
   durationMs(): number {
-    return Math.max(0, this.clock.now() - this.startedAt);
+    const now = this.clock.now();
+    const runningPause =
+      this.pauseStartedAt === undefined ? 0 : Math.max(0, now - this.pauseStartedAt);
+    return Math.max(0, now - this.startedAt - this.pausedMs - runningPause);
+  }
+
+  /** Start excluding wall-clock from the duration budget (idempotent). */
+  pause(): void {
+    this.pauseStartedAt ??= this.clock.now();
+  }
+
+  /** Stop excluding wall-clock; the paused span never counts toward duration. */
+  resume(): void {
+    if (this.pauseStartedAt === undefined) return;
+    this.pausedMs += Math.max(0, this.clock.now() - this.pauseStartedAt);
+    this.pauseStartedAt = undefined;
   }
 
   get stepsUsed(): number {

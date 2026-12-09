@@ -60,7 +60,8 @@ test('enums reject near-miss values', () => {
   assert.equal(terminalStateSchema.safeParse('Done').success, true);
   assert.equal(terminalStateSchema.safeParse('done').success, false);
   assert.equal(runModeSchema.safeParse('rerun').success, true);
-  assert.equal(runModeSchema.safeParse('replay').success, false);
+  assert.equal(runModeSchema.safeParse('replay').success, true);
+  assert.equal(runModeSchema.safeParse('replayback').success, false);
 });
 
 test('json patch ops are limited to add, remove and replace', () => {

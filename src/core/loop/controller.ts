@@ -1,5 +1,6 @@
 import { ERROR, LingyiError } from '../../contracts/errors.js';
-import type { CancelStepResult, Correction, RunRequest } from '../../contracts/run.js';
+import type { CancelStepResult, Correction, RunProgress, RunRequest } from '../../contracts/run.js';
+import { LoopControl, type RunControlState } from './control.js';
 import type { LoopResult, LoopRunOptions } from './loop.js';
 
 /**
@@ -7,34 +8,26 @@ import type { LoopResult, LoopRunOptions } from './loop.js';
  *
  * 三个职责：
  *   1. 运行锁：同一时刻只允许一个活跃运行（F-42 的 `RUN_ALREADY_ACTIVE`）。
- *   2. 取消当前步骤：按边界 A/B/C 返回 `CancelStepResult`（F-19）。
- *   3. 纠正注入：`applyAt: 'nextDecision'`，绝不撤回已发输入。
+ *   2. 取消整个 Loop：中止注入的 AbortSignal。
+ *   3. 把 pause / resume / cancelStep / correct / snapshot 转交给 `LoopControl`；
+ *      边界判定由循环回填的状态决定，控制器不猜运行状态。
  */
 
-/** 运行内部向控制器暴露的最小状态面；控制器不猜测运行状态。 */
-export type RunControlState = {
-  /** 当前是否已有输入被实际发送（边界 C 的判据）。 */
-  inputSent(): boolean;
-  /** 当前是否在等待（边界 B 的判据）。 */
-  waiting(): boolean;
-  /** 当前步骤的副作用等级。 */
-  sideEffect(): 'readOnly' | 'reversible' | 'irreversible' | 'dangerous';
-};
-
-/** 控制器交给运行内部的信号通道。 */
-export type RunControlChannel = {
-  /** 待生效的纠正；运行在下一轮决策前读取并清空。 */
-  pendingCorrection(): Correction | undefined;
-  /** 本轮是否被要求取消当前步骤（边界 C 生效点）。 */
-  cancelStepRequested(): boolean;
-};
+export type { RunControlState } from './control.js';
+export { classifyCancelBoundary } from './control.js';
 
 /** 一个活跃运行的句柄。 */
 export type RunHandle = {
   readonly runId: string;
   readonly done: Promise<LoopResult>;
+  /** 在下一个安全点暂停并写 checkpoint；暂停时长不计入 duration 预算。 */
+  pause(): void;
+  /** 从暂停点继续；暂停期间调用也安全（立即生效）。 */
+  resume(): void;
   cancelStep(opts: { immediate: boolean }): Promise<CancelStepResult>;
   correct(correction: Correction): void;
+  /** 运行中快照；运行尚未 bind 时为 undefined。 */
+  snapshot(): RunProgress | undefined;
   cancel(): void;
 };
 
@@ -43,9 +36,7 @@ export type LoopRunner = (args: {
   runId: string;
   request: RunRequest;
   options: LoopRunOptions;
-  channel: RunControlChannel;
-  /** 运行内状态，供边界判定读取。 */
-  state: RunControlState;
+  control: LoopControl;
 }) => Promise<LoopResult>;
 
 export type RunControllerOptions = {
@@ -81,7 +72,11 @@ export class RunController {
    * 启动一次运行。锁被占时抛 `RUN_ALREADY_ACTIVE`。
    * 返回的句柄在运行结束后自动释放锁。
    */
-  start(args: { request: RunRequest; options: LoopRunOptions; state: RunControlState }): RunHandle {
+  start(args: {
+    request: RunRequest;
+    options: LoopRunOptions;
+    state?: RunControlState;
+  }): RunHandle {
     if (this.active !== undefined) {
       throw new LingyiError(ERROR.RUN_ALREADY_ACTIVE, 'another run is active');
     }
@@ -92,41 +87,31 @@ export class RunController {
     // 调用方的 signal 已经中止时沿用它，避免把「已取消」变成「从头开始」。
     const abort = new AbortController();
     const signal = args.options.signal.aborted ? args.options.signal : abort.signal;
-    const options: LoopRunOptions = { ...args.options, runId, signal };
+    const control = new LoopControl();
+    // 外部状态只是“循环 bind 之前”的兜底；runLoop 一启动就用运行内状态覆盖。
+    // 兜底中断不改运行：探测阶段的取消请求会排队，由第一个安全点消费。
+    if (args.state !== undefined) control.bind(args.state, () => undefined);
+    const options: LoopRunOptions = { ...args.options, runId, signal, control };
 
-    let pendingCorrection: Correction | undefined;
-    let cancelStepRequested = false;
-
-    const channel: RunControlChannel = {
-      pendingCorrection: () => pendingCorrection,
-      cancelStepRequested: () => cancelStepRequested,
-    };
-
-    const done = this.run({
-      runId,
-      request: args.request,
-      options,
-      channel,
-      state: args.state,
-    });
+    const done = this.run({ runId, request: args.request, options, control });
 
     const handle: RunHandle = {
       runId,
       done,
+      pause() {
+        control.pause();
+      },
+      resume() {
+        control.resume();
+      },
       async cancelStep(opts) {
-        const result = classifyCancelBoundary(args.state, opts);
-        // 边界 C 与待确认：不撤回已发输入，只登记「本轮取消」，在下一轮决策前生效。
-        if (
-          result === 'deferred_to_verify_boundary' ||
-          result === 'interrupted_pending_confirmation'
-        ) {
-          cancelStepRequested = true;
-        }
-        return result;
+        return control.cancelStep(opts);
       },
       correct(correction) {
-        // 契约固定 applyAt: 'nextDecision'；不撤回已发输入。
-        pendingCorrection = correction;
+        control.correct(correction);
+      },
+      snapshot() {
+        return control.snapshot();
       },
       cancel() {
         abort.abort();
@@ -137,9 +122,11 @@ export class RunController {
     // 释放锁必须同时覆盖成功与失败，且不能再抛出未处理拒绝。
     void done.then(
       () => {
+        control.unbind();
         if (this.active === handle) this.active = undefined;
       },
       () => {
+        control.unbind();
         if (this.active === handle) this.active = undefined;
       },
     );
@@ -148,6 +135,22 @@ export class RunController {
 
   cancel(): void {
     this.active?.cancel();
+  }
+
+  pause(): boolean {
+    if (this.active === undefined) return false;
+    this.active.pause();
+    return true;
+  }
+
+  resume(): boolean {
+    if (this.active === undefined) return false;
+    this.active.resume();
+    return true;
+  }
+
+  snapshot(): RunProgress | undefined {
+    return this.active?.snapshot();
   }
 
   /** 注入纠正；无活跃运行时返回 `false`，不报错。 */
@@ -165,28 +168,4 @@ export class RunController {
     if (this.active === undefined) return 'cancelled_before_input';
     return this.active.cancelStep(opts);
   }
-}
-
-/**
- * 边界判定（TRD §4.3 三边界表）。
- *
- * 只看运行内状态，不做猜测：已发输入且副作用是 `irreversible`/`dangerous`
- * 且要求立即中断时，必须走待确认，不能仅标 `interrupted` 后继续。
- */
-export function classifyCancelBoundary(
-  state: RunControlState,
-  opts: { immediate: boolean },
-): CancelStepResult {
-  if (!state.inputSent()) {
-    // 边界 A（未发输入）或 B（等待中）：都不撤回任何东西。
-    return state.waiting() ? 'wait_ended' : 'cancelled_before_input';
-  }
-
-  const sideEffect = state.sideEffect();
-  if ((sideEffect === 'irreversible' || sideEffect === 'dangerous') && opts.immediate) {
-    return 'interrupted_pending_confirmation';
-  }
-
-  // 其余已发情形：等断言或本步 timeoutMs 到期，在下一轮决策前生效。
-  return 'deferred_to_verify_boundary';
 }

@@ -20,6 +20,7 @@ export const RUN_TRIGGER_VALUES = [
   'authorization_granted',
   'authorization_refused',
   'action_dispatched',
+  'step_cancelled',
   'dispatch_retry',
   'dispatch_failed',
   'verification_passed',
@@ -168,6 +169,18 @@ export const RUN_TRANSITIONS = [
     trigger: 'action_dispatched',
     target: fixed('Verifying'),
     reason: 'input dispatched or read-only action completed',
+  },
+  {
+    from: 'Guarding',
+    trigger: 'step_cancelled',
+    target: fixed('Verifying'),
+    reason: 'cancelStep arrived before input: commit the interrupted step, then decide again',
+  },
+  {
+    from: 'Acting',
+    trigger: 'step_cancelled',
+    target: fixed('Verifying'),
+    reason: 'cancelStep ended the wait before any input: commit the interrupted step',
   },
   {
     from: 'Acting',

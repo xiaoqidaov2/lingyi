@@ -70,7 +70,7 @@ export const sideEffectLevelSchema = z.enum([
 
 export const terminalStateSchema = z.enum(['Done', 'Failed', 'Aborted', 'BudgetExhausted']);
 
-export const runModeSchema = z.enum(['explore', 'record', 'rerun']);
+export const runModeSchema = z.enum(['explore', 'record', 'rerun', 'replay']);
 
 export const jsonPatchOpSchema = z.strictObject({
   op: z.enum(['add', 'remove', 'replace']),
