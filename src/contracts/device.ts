@@ -176,6 +176,33 @@ export const frameSchema = z.strictObject({
 });
 export type Frame = z.infer<typeof frameSchema>;
 
+/** `screenshotStable` 选项（Issue #30）。缺省：超时 1000ms、轮询 40ms。 */
+export const stableScreenshotOptionsSchema = z.strictObject({
+  timeoutMs: z.number().int().positive().optional(),
+  pollIntervalMs: z.number().int().positive().optional(),
+  /** 与哪一帧比；缺省与内部缓存的上一帧比。 */
+  since: frameRefSchema.optional(),
+  signal: abortSignalSchema.optional(),
+});
+export type StableScreenshotOptions = z.infer<typeof stableScreenshotOptionsSchema>;
+
+/**
+ * 稳定帧：一定是 `Frame`，另带本次等待的判定。
+ *
+ * `stable=false` 表示等到 `timeoutMs` 也没等到「画面先变化、再连续两帧相同」；
+ * 此时 `data` 是最后一帧，调用方不得把它当成稳定画面（Issue #30）。
+ */
+export const stableFrameSchema = frameSchema.extend({
+  stable: z.boolean(),
+  /** 是否观察到与参考帧（`since` 或内部上一帧）不同的画面。 */
+  observedChange: z.boolean(),
+  /** 本次从开始到返回一共截了几帧。 */
+  polls: z.number().int().nonnegative(),
+  /** 本次等待耗时（设备时钟）；超时帧不会超过 `timeoutMs` 太多。 */
+  elapsedMs: z.number().nonnegative(),
+});
+export type StableFrame = z.infer<typeof stableFrameSchema>;
+
 /* ---------------------------------------------------------------------- input */
 
 export const foregroundConsentSchema = z.strictObject({
@@ -410,6 +437,11 @@ export interface DevicePort {
   listWindows(filter: WindowFilter): Promise<WindowSummary[]>;
   bind(target: WindowTarget): Promise<WindowBinding>;
   screenshot(opts?: ScreenshotOptions): Promise<Frame>;
+  /**
+   * 截到画面稳定为止（Issue #30）：先观察到与 `since`（缺省为设备缓存的上一帧）
+   * 不同的画面，再等到连续两帧相同；超时返回最后一帧并标记 `stable=false`。
+   */
+  screenshotStable(opts?: StableScreenshotOptions): Promise<StableFrame>;
   click(point: RelPoint, opts: InputOptions): Promise<InputDispatchResult>;
   /**
    * 拖拽：从 `from` 按下，沿直线移动到 `to` 抬起（§6.1）。

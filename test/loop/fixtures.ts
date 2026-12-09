@@ -17,6 +17,8 @@ import type {
   InputProbeResult,
   ProbePlan,
   ScreenshotOptions,
+  StableFrame,
+  StableScreenshotOptions,
   WindowBinding,
   WindowFilter,
   WindowState,
@@ -342,6 +344,11 @@ export class FakeDevice implements DevicePort {
     this.screenshots += 1;
     this.behaviour.onScreenshot?.(this.screenshots);
     return this.frame(this.screenshots);
+  }
+
+  async screenshotStable(opts?: StableScreenshotOptions): Promise<StableFrame> {
+    const frame = await this.screenshot(opts);
+    return { ...frame, stable: true, observedChange: false, polls: 1, elapsedMs: 0 };
   }
 
   async click(point: RelPoint, _opts: InputOptions): Promise<InputDispatchResult> {

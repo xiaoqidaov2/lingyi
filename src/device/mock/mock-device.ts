@@ -20,6 +20,8 @@ import type {
   ProbePlan,
   ProbeVerifier,
   ScreenshotOptions,
+  StableFrame,
+  StableScreenshotOptions,
   WindowBinding,
   WindowFilter,
   WindowState,
@@ -31,6 +33,7 @@ import {
   frameSchema,
   inputDispatchResultSchema,
   inputProbeResultSchema,
+  stableScreenshotOptionsSchema,
   windowBindingSchema,
   windowStateSchema,
   windowSummarySchema,
@@ -39,6 +42,7 @@ import type { ErrorCode } from '../../contracts/errors.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
 import type { ProbeTarget, WindowMode } from '../../contracts/game.js';
 import type { AssertionResult } from '../../contracts/workflow.js';
+import { captureStableFrame } from '../stable-frame.js';
 
 /**
  * MockDevice（TRD §6.8、§6.10；NFR-02）。
@@ -116,6 +120,7 @@ export type MockMethod =
   | 'listWindows'
   | 'bind'
   | 'screenshot'
+  | 'screenshotStable'
   | 'click'
   | 'drag'
   | 'key'
@@ -138,6 +143,11 @@ export type MockCall = {
 export type MockDeviceOptions = {
   /** 确定性时钟（毫秒）；缺省 `Date.now`。 */
   clock?: () => number;
+  /**
+   * 确定性睡眠；缺省真实 `setTimeout`。测试里传一个同时推进 `clock` 的函数，
+   * `screenshotStable` 的轮询次数与耗时才是可复算的。
+   */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   window?: Partial<MockWindowDefinition>;
   frame?: {
     width?: number;
@@ -145,6 +155,11 @@ export type MockDeviceOptions = {
     mode?: CaptureMode;
     rgb?: readonly [number, number, number];
   };
+  /**
+   * `screenshotStable` 的假帧序列（RGB）；每次截图取下一项，用尽后停在最后一项。
+   * 不传时所有帧都是同一个纯色（画面永远不变）。
+   */
+  frameSequence?: readonly (readonly [number, number, number])[];
   capabilities?: DeviceCapabilities;
   /** 无验证器时，哪些方式被视为“被游戏接受”（§6.4）。 */
   acceptedModes?: readonly InputMode[];
@@ -348,6 +363,8 @@ function toFrameRef(frame: Frame): FrameRef {
 
 export class MockDevice implements DevicePort {
   private readonly clock: () => number;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private readonly frameSequence: readonly (readonly [number, number, number])[] | undefined;
   private readonly caps: DeviceCapabilities;
   private readonly windowDef: MockWindowDefinition;
   private readonly acceptedModes: Set<InputMode>;
@@ -365,6 +382,8 @@ export class MockDevice implements DevicePort {
   };
 
   private lastCapture: { width: number; height: number } | undefined;
+  private lastFrameHash: string | undefined;
+  private frameSequenceIndex = 0;
   private cancelled = false;
   private cancelReasonValue: CancelReason | undefined;
   private windowLost = false;
@@ -375,6 +394,9 @@ export class MockDevice implements DevicePort {
 
   constructor(options: MockDeviceOptions = {}) {
     this.clock = options.clock ?? Date.now;
+    this.sleep =
+      options.sleep ?? ((ms, signal) => abortableSleep(ms, signal ?? this.cancellation.signal));
+    this.frameSequence = options.frameSequence;
     this.caps = options.capabilities ?? DEFAULT_MOCK_CAPABILITIES;
     this.windowDef = { ...DEFAULT_MOCK_WINDOW, ...options.window };
     this.acceptedModes = new Set(options.acceptedModes ?? ['post_message']);
@@ -476,6 +498,8 @@ export class MockDevice implements DevicePort {
       }
 
       this.bindingSeq += 1;
+      this.lastFrameHash = undefined;
+      this.frameSequenceIndex = 0;
       return windowBindingSchema.parse({
         bindingId: `mock-binding-${this.bindingSeq}`,
         hwndHex: this.windowDef.hwndHex,
@@ -523,7 +547,7 @@ export class MockDevice implements DevicePort {
       const box = opts.region
         ? regionToPixels(opts.region, full)
         : { x: 0, y: 0, width: full.width, height: full.height };
-      const data = solidPng(box.width, box.height, this.frame.rgb);
+      const data = solidPng(box.width, box.height, this.nextFrameRgb());
       const frame = frameSchema.parse({
         data,
         mime: 'image/png',
@@ -536,7 +560,35 @@ export class MockDevice implements DevicePort {
         contentHash: sha256(data),
       });
       this.lastCapture = { width: full.width, height: full.height };
+      this.lastFrameHash = frame.contentHash;
       return frame;
+    });
+  }
+
+  async screenshotStable(opts: StableScreenshotOptions = {}): Promise<StableFrame> {
+    return this.invoke('screenshotStable', opts, async () => {
+      this.assertNotCancelled();
+      this.assertWindow();
+      const parsed = stableScreenshotOptionsSchema.parse(opts);
+      const signal =
+        parsed.signal === undefined
+          ? this.cancellation.signal
+          : AbortSignal.any([parsed.signal, this.cancellation.signal]);
+      if (signal.aborted) {
+        throw new LingyiError(ERROR.DEVICE_CANCELLED, 'screenshotStable aborted');
+      }
+      return captureStableFrame({
+        capture: () => this.screenshot({ signal }),
+        wait: (ms) => this.sleep(ms, signal),
+        now: this.clock,
+        ...(parsed.since !== undefined
+          ? { referenceHash: parsed.since.sha256 }
+          : this.lastFrameHash !== undefined
+            ? { referenceHash: this.lastFrameHash }
+            : {}),
+        ...(parsed.timeoutMs !== undefined ? { timeoutMs: parsed.timeoutMs } : {}),
+        ...(parsed.pollIntervalMs !== undefined ? { pollIntervalMs: parsed.pollIntervalMs } : {}),
+      });
     });
   }
 
@@ -672,7 +724,7 @@ export class MockDevice implements DevicePort {
       const combined = signal
         ? AbortSignal.any([signal, this.cancellation.signal])
         : this.cancellation.signal;
-      await abortableSleep(ms, combined);
+      await this.sleep(ms, combined);
     });
   }
 
@@ -771,7 +823,10 @@ export class MockDevice implements DevicePort {
 
       let stateChanged = false;
       if (outcome === 'sent') {
-        const afterFrame = await this.screenshot(signal !== undefined ? { signal } : {});
+        const afterFrame = await this.screenshotStable({
+          since: toFrameRef(beforeFrame),
+          ...(signal !== undefined ? { signal } : {}),
+        });
         const afterWindow = await this.queryWindowState();
         lastAfter = { frame: afterFrame, window: afterWindow };
         if (this.verifier !== undefined) {
@@ -946,6 +1001,13 @@ export class MockDevice implements DevicePort {
         { detail: 'frame_size_changed' },
       );
     }
+  }
+
+  private nextFrameRgb(): readonly [number, number, number] {
+    if (this.frameSequence === undefined || this.frameSequence.length === 0) return this.frame.rgb;
+    const index = Math.min(this.frameSequenceIndex, this.frameSequence.length - 1);
+    this.frameSequenceIndex += 1;
+    return this.frameSequence[index] ?? this.frame.rgb;
   }
 
   private mapPoint(point: { x: number; y: number }): { x: number; y: number } {
