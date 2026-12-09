@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { AtomicEdit, EvidencePackage } from '../../src/contracts/candidate.js';
 import { skillCandidateSchema, workflowCandidateSchema } from '../../src/contracts/candidate.js';
@@ -12,6 +15,7 @@ import {
   type RepairJobDeps,
   sequenceSimilarity,
 } from '../../src/core/skill/repair.js';
+import { AssetStore } from '../../src/core/store/asset-store.js';
 
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -567,6 +571,48 @@ test('workflow repair produces a workflow candidate with origin=repair', () => {
   assert.equal(outcome.candidate.origin, 'repair');
   assert.equal(outcome.candidate.status, 'draft');
   assert.equal(outcome.candidate.evidence.length, trace.steps.length);
+});
+
+test('workflow repair candidates land in the candidate store idempotently', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-repair-'));
+  try {
+    const trace = fixtureTrace();
+    const compiled = compile(trace, {
+      workflowId: 'wf.start_quest',
+      createdAt: CREATED_AT,
+      confirmedProgressFields: ['quest.stage'],
+    });
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) return;
+
+    const outcome = createRepairJob(deps()).proposeWorkflow({
+      trace,
+      proposed: compiled.candidate.proposed,
+      compileReport: compiled.report,
+      executableHash: compiled.report.executableHash ?? SHA_A,
+    });
+    assert.equal(outcome.ok, true);
+    if (!outcome.ok) return;
+
+    const store = new AssetStore(root, {
+      clock: { now: () => Date.parse(CREATED_AT) },
+    });
+    const saved = await store.saveCandidate(outcome.candidate);
+    const record = await store.candidates.get(outcome.candidate.candidateId);
+    assert.equal(record.origin, 'repair');
+    assert.equal(record.assetRef?.contentHash, saved.contentHash);
+    assert.equal(record.status, 'draft');
+
+    const again = await store.saveCandidate(outcome.candidate);
+    assert.equal(again.contentHash, saved.contentHash);
+    assert.equal((await store.candidates.list({ origin: 'repair' })).length, 1);
+    assert.deepEqual(
+      (await store.candidates.audit(outcome.candidate.candidateId)).map((entry) => entry.action),
+      ['created'],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('a structurally invalid workflow proposal is rejected, not repaired', () => {
