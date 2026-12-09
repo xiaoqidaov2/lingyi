@@ -1,22 +1,22 @@
-# 灵弈（LingYi）技术设计文档（TRD）v1.9
+# 灵弈（LingYi）技术设计文档（TRD）v1.10
 
-状态：修订稿（基于 PRD v2.8；参考游戏与参考任务仍未选定）
-日期：2026-12-08
+状态：修订稿（基于 PRD v2.9；参考游戏与参考任务仍未选定）
+日期：2026-12-09
 维护：MausBot（Chief of Staff）；分章作者与章节归属见 §1.5。
 
-> v1.9 修订目标：评估断言、Workflow 复跑格式与调度的最后压降空间；未过成熟度/许可证门或需改 PRD 的方案不直接落为依赖。契约与错误码以 §3 为准；与 PRD 冲突时按 §1.2 处理。
+> v1.10 修订目标：把通用执行层（§5.13）从设计落为实现口径——错误码、护栏顺序、副作用下限、前台授权与执行器围栏。契约与错误码以 §3 为准；与 PRD 冲突时按 §1.2 处理。
 
 ## 1. 文档定位与依据
 
 ### 1.1 目的
 
-本 TRD 把 PRD v2.8 的产品要求转成可执行的技术设计：模块边界、跨模块契约、运行与设备机制、界面技术方案、测试与发布门、交付顺序。它回答“怎么建、怎么验”，不重复“为什么建”。
+本 TRD 把 PRD v2.9 的产品要求转成可执行的技术设计：模块边界、跨模块契约、运行与设备机制、界面技术方案、测试与发布门、交付顺序。它回答“怎么建、怎么验”，不重复“为什么建”。
 
 ### 1.2 依据与优先级
 
 | 文档 | 地位 | 用法 |
 |---|---|---|
-| `docs/PRD.md` v2.8 | 唯一产品依据 | 范围、行为、阈值、阶段门以它为准；本 TRD 逐条引用 `PRD §x`、`LY-xx`、`NFR-xx` |
+| `docs/PRD.md` v2.9 | 唯一产品依据 | 范围、行为、阈值、阶段门以它为准；本 TRD 逐条引用 `PRD §x`、`LY-xx`、`NFR-xx` |
 | 本 TRD | 技术设计依据 | 模块划分、契约字段、接口签名、测试与交付结构以它为准 |
 | `docs/trd/00-CONTRACT.md` | 写作期共享锚点 | 只用于分章写作时的命名与边界统一；与 §3 冲突时以 §3 为准 |
 | `docs/REQUIREMENTS.md` v1.0 | 历史稿 | 已归档，不再作为依据 |
@@ -78,7 +78,7 @@
 
 ### 1.7 版本与变更
 
-- 本 TRD 版本：v1.9，2026-12-08，基于 PRD v2.8。
+- 本 TRD 版本：v1.10，2026-12-09，基于 PRD v2.9。
 - v1.1 修订：契约唯一来源与旧包入口、GameProfile 版本引用、副作用 intent 先持久化、Candidate 判别联合、证据引用保护、独立进程设备宿主、唯一门禁表与 Pilot 证据绑定。
 - v1.2 修订：GUI 设备宿主固定 Electron `utilityProcess`，CLI 使用等价子进程协议；截图方式逐个探测且禁止多方式按位或自动选择；完整性级别进入环境指纹与探测门；首版只做 `bundled_binary`，`user_installed_runtime` 后置；Canary 明确为探索性对比、不作发布门。
 - v1.3 修订：区分 `input_not_accepted` 与可恢复的 `input_requires_elevation`；`preferredMode` 只作多方式可用时的 tie-breaker；utilityProcess 增加无依赖 bootstrap 错误守卫、ready 超时与 pending 请求崩溃归类；带判别键的契约统一使用 `z.discriminatedUnion`，错误码以品牌常量引用并由 lint/CI 禁止裸字符串比较。
@@ -88,6 +88,7 @@
 - v1.7 修订：新增自研压降策略。XState 只作状态执行底座候选，Stately Agent alpha 与 git-cas 不直接依赖；Casbin 只承载可表达的护栏策略判定；Maa Pipeline 只作 Workflow 节点语义参考。30% 为待实测目标，不作已达成结论。
 - v1.8 修订：设备多实例只参考生命周期，不扩首版范围；reforge-ai 因 GPL-3.0 与成熟度不直接依赖；openai-zod-to-json-schema 只作 portable schema 候选；legroom-ai 未核实为可依赖 Node 分支，headroom 只参考内容分治；stdio-supervisor 协议不匹配 utilityProcess，只参考退避与稳定性窗口。45%–50% 自研比例不作已达成结论。
 - v1.9 修订：Serenity/JS 与 ts-fsm 只参考 Question/Ensure/Wait 与等待轮询语义，不直接依赖；MFW-ChainFlow 因 AGPL 只参考调度语义；Maa Pipeline 作为复跑物理格式列为待产品拍板，未决定前不改 Workflow 契约。30%–35% 不作已达成结论。
+- v1.10 修订：通用执行层落地。新增 `DEVICE_PATH_ESCAPE` / `DEVICE_COMMAND_REFUSED` 错误码与 detail；护栏在白名单之后、坐标之前插入 `path_fence` 与 `command_policy` 两项检查，host 动作不依赖已绑定窗口；`shell`/`writeFile` 副作用下限为 `dangerous`，`launchApp`/`osClick`/`osKey` 逐次授权；执行器负责 `realpath` 级围栏、超时与输出截断、前台授权回调。
 - 变更规则：任何契约字段变化必须提升对应 `schemaVersion` 并补迁移或拒绝策略（§3.15）；只改行为不改字段的，更新对应章节与验收映射。
 - PRD 升版时，本 TRD 必须逐条核对受影响的 LY/NFR，不得只改引用编号。
 - 历史版本随仓库标签保存；本文件不保留旧版正文。
@@ -106,7 +107,7 @@
 | 检查 | 判据 |
 |---|---|
 | 文档完整性 | 第 1–10 章齐全；每章有验收映射与待决；无占位符与未完成段落 |
-| 需求覆盖 | LY-01 至 LY-22、NFR-01 至 NFR-09 在 §8.10 全部有映射，逐项可查 |
+| 需求覆盖 | LY-01 至 LY-23、NFR-01 至 NFR-09 在 §8.10 全部有映射，逐项可查 |
 | 契约一致性 | §3 登记的每个类型在 §4–§8 有使用点；无同形重复定义；错误码全部登记 |
 | 未决透明 | 每条待决有影响、建议默认值、拍板人；阻塞 G0/G1 的列在 §10.6 |
 | 依据可追溯 | 每个非显然设计选择标注 PRD 章节或 LY/NFR 编号 |
@@ -277,7 +278,9 @@ src/
     errors.ts             错误码联合与 detail 映射
   core/
     loop/ runtime/ compiler/ repair/ evolve/ context/ guard/ store/ scheduler/
+    loop/host-guard.ts    通用执行层的路径围栏与命令约束预检（只读词法检查）
   device/
+    windows/              WindowsDevice、Win32 只读查询、HostPort 实现（host-actions.ts）
     maa/                  MaaFramework 独立进程客户端与宿主入口
     probe/                探测链、缓存、窗口状态适配
     mock/                 MockDevice 与故障注入
@@ -674,6 +677,8 @@ type AcceptanceReport = {
 | DEVICE_ | `DEVICE_TIMEOUT` | §6.1 | 设备方法超时 |
 | DEVICE_ | `DEVICE_CANCELLED` | §6.1 | 取消后拒绝新发送 |
 | DEVICE_ | `DEVICE_PROBE_FAILED` | §6.1 | 探测流程失败 |
+| DEVICE_ | `DEVICE_PATH_ESCAPE` | §5.13 | 文件动作目标落在允许根外（detail：`out_of_root`） |
+| DEVICE_ | `DEVICE_COMMAND_REFUSED` | §5.13 | Shell 命中拒绝模式，或可执行文件不在允许列表（detail：`destructive_pattern`、`executable_not_allowed`） |
 | — | `ENVIRONMENT_UNSUPPORTED` | PRD §7.3 | 环境不支持（detail：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`） |
 | WORKFLOW_ | `WORKFLOW_ASSERTION_FAILED` | §4.2 | 后置或终点断言失败 |
 | WORKFLOW_ | `WORKFLOW_CHECKPOINT_MISMATCH` | §4.6 | checkpoint 与当前资产不匹配 |
@@ -712,6 +717,9 @@ type AcceptanceReport = {
 | `DEVICE_HOST_START_FAILED` | `bootstrap_load_failed` | bootstrap 阶段原生加载失败 |
 | `DEVICE_HOST_ZOMBIE` | `host_zombie_detected` / `host_ready_timeout` | 宿主无 ready 且无退出信号 / ready 等待超时 |
 | `AUTHORIZATION_REQUIRED` | `dangerous_step_unconfirmed` | 危险步骤未逐项确认 |
+| `DEVICE_PATH_ESCAPE` | `out_of_root` | 文件动作目标经 `realpath`（或词法规范化）后不在任何允许根内 |
+| `DEVICE_COMMAND_REFUSED` | `destructive_pattern` / `executable_not_allowed` | Shell 命中拒绝模式 / 可执行文件不在允许列表 |
+| `DEVICE_INPUT_UNAVAILABLE` | `focus_occupied` / `foreground_not_allowed` | 前台被占用 / 未获得前台授权 |
 
 ### 3.15 schemaVersion 与迁移
 
@@ -968,23 +976,34 @@ type Correction = {
 
 | 顺序 | 校验项 | 校验内容 | 拒绝码（族） | `detail` |
 |---|---|---|---|---|
-| 1 | 工具白名单 | 动作类型属于已登记的两层工具之一：通用执行层（§5.13：`launchApp`/`shell`/`readFile`/`writeFile`/`listDir`/`osClick`/`osKey`/`clipboardRead`/`clipboardWrite`）或游戏动作层（PRD §9.2 的截图、点击、按键、等待、查询状态、结束任务及 §9.5 证据取回）；未登记的动作一律拒绝 | `MODEL_TOOL_NOT_ALLOWED`（MODEL_） | `unknown_tool` |
-| 2 | 坐标边界 | 目标锚点可解析且落在客户区内：模板/OCR 锚点 + 相对偏移、0–1 归一化坐标、经审查的固定坐标（PRD §6.1）；超出兼容分辨率或语言时不产生副作用 | `MODEL_ACTION_INVALID`（MODEL_） | `coordinate_out_of_bounds`、`anchor_not_found` |
-| 3 | 危险动作授权 | `dangerous` 动作必须有绑定当前 Workflow 版本的逐项授权；无人值守运行禁止（PRD §10.1、§11.2）；未授权进入等待授权子状态 | `AUTHORIZATION_REQUIRED`（PRD 原文码） | `dangerous_step_unconfirmed` |
-| 4 | 预算余量 | 步数、时长、token、费用任一余量不足则不执行（PRD §9.2） | `BUDGET_EXCEEDED`（PRD 原文码） | `step_budget_exceeded`、`model_budget_exceeded`、`duration_budget_exceeded`、`cost_budget_exceeded` |
-| 5 | 窗口状态 | 目标窗口存在且绑定匹配、非最小化不可输入态、窗口模式与 DPI 在兼容范围、缓存的输入方式仍有效（PRD §5.1、§8.1） | `DEVICE_WINDOW_LOST`（DEVICE_）、`ENVIRONMENT_UNSUPPORTED`（PRD 原文码） | `window_lost`、`window_mode_mismatch`、`capture_unavailable`、`input_not_accepted`、`input_requires_elevation` |
+| 1 | 工具白名单 | 动作类型属于已登记的两层工具之一：通用执行层（§5.13：`launchApp`/`shell`/`readFile`/`writeFile`/`listDir`/`osClick`/`osKey`/`clipboardRead`/`clipboardWrite`）或游戏动作层（PRD §9.2 的截图、点击、按键、等待、查询状态、结束任务及 §9.5 证据取回）；未登记的动作一律拒绝。通用动作在运行未注入 `HostPort` 时同样按未登记处理，绝不静默成功 | `MODEL_TOOL_NOT_ALLOWED`（MODEL_） | `unknown_tool` |
+| 2 | 路径围栏 | `readFile`/`writeFile`/`listDir` 的 `path` 经词法规范化后必须落在运行声明的 `allowedRoots` 内；拒绝 `..` 越界、root 外绝对路径、`\\.\` 与 `\\?\` 设备路径。未声明允许根时 fail-closed。本项只做词法判断；`realpath` 级围栏与链接逃逸由执行器负责（§5.13） | `DEVICE_PATH_ESCAPE`（DEVICE_） | `out_of_root` |
+| 3 | 命令约束 | `shell` 的 `command` 不区分大小写匹配拒绝模式清单（`DESTRUCTIVE_PATTERNS`）即拒绝，不执行 | `DEVICE_COMMAND_REFUSED`（DEVICE_） | `destructive_pattern` |
+| 4 | 坐标边界 | 目标锚点可解析且落在客户区内：模板/OCR 锚点 + 相对偏移、0–1 归一化坐标、经审查的固定坐标（PRD §6.1）；超出兼容分辨率或语言时不产生副作用。仅游戏动作层 | `MODEL_ACTION_INVALID`（MODEL_） | `coordinate_out_of_bounds`、`anchor_not_found` |
+| 5 | 危险动作授权 | `dangerous` 动作必须有绑定当前 Workflow 版本的逐项授权；无人值守运行禁止（PRD §10.1、§11.2）；未授权进入等待授权子状态。通用执行层另按 §5.13 的授权下限执行 | `AUTHORIZATION_REQUIRED`（PRD 原文码） | `dangerous_step_unconfirmed` |
+| 6 | 预算余量 | 步数、时长、token、费用任一余量不足则不执行（PRD §9.2） | `BUDGET_EXCEEDED`（PRD 原文码） | `step_budget_exceeded`、`model_budget_exceeded`、`duration_budget_exceeded`、`cost_budget_exceeded` |
+| 7 | 窗口状态 | 目标窗口存在且绑定匹配、非最小化不可输入态、窗口模式与 DPI 在兼容范围、缓存的输入方式仍有效（PRD §5.1、§8.1）。仅游戏动作层；通用执行动作作用于整台电脑，游戏尚未启动时 `launchApp` 也必须能通过 | `DEVICE_WINDOW_LOST`（DEVICE_）、`ENVIRONMENT_UNSUPPORTED`（PRD 原文码） | `window_lost`、`window_mode_mismatch`、`capture_unavailable`、`input_not_accepted`、`input_requires_elevation` |
 
 **规则**
 
 - 任一不通过：拒绝本步、记录 `guard.rejected`（`check`、`code`、`detail`）、不发送输入（PRD §5.1-3）。
 - 被拒绝的决策轮次计入步数预算（它消耗了一次决策与 token），但不计入无进展步数——没有发送输入，也没有进展证据；拒绝不重置无进展计数，由预算上限兜底。
 - **副作用等级以运行时裁定为准**：模型声明的 `sideEffect` 只是建议。运行时按动作类型与游戏档案中的危险元素清单计算最低等级；声明低于计算值时按计算值执行，并记录 `sideEffectEscalated`（PRD §9.2、§10.1）。
+- **通用执行层的下限**：`shell` 与 `writeFile` 恒为 `dangerous`；`readFile`/`listDir`/`clipboardRead` 恒为 `readOnly`；`launchApp`/`osClick`/`osKey` 即使声明 `reversible` 也逐次进入授权（当前版本无无人值守放行策略）。
 - 探查类动作（截图、查询状态、证据取回、等待）副作用恒为 `readOnly`，不改变账本进展字段。
+- 通用执行动作不计入 `progressFields` 关联集，也不改变游戏账本。
 
-**错误码登记**：PRD 原文码 `AUTHORIZATION_REQUIRED`、`BUDGET_EXCEEDED`、`ENVIRONMENT_UNSUPPORTED` 保持原文。本章新增以下码，冻结前必须在 §3.14 登记：`MODEL_TOOL_NOT_ALLOWED`、`MODEL_ACTION_INVALID`、`MODEL_PARSE_FAILED`、`MODEL_TIMEOUT`、`MODEL_AUTH_FAILED`、`MODEL_REQUEST_FAILED`、`MODEL_CAPABILITY_UNSUPPORTED`、`DEVICE_WINDOW_LOST`、`WORKFLOW_ASSERTION_FAILED`、`WORKFLOW_CHECKPOINT_MISMATCH`、`STORE_CHECKSUM_MISMATCH`、`RUN_ALREADY_ACTIVE`、`RUN_RESUME_BLOCKED`。`detail` 一律用 snake_case，不新增顶层码。
+**错误码登记**：PRD 原文码 `AUTHORIZATION_REQUIRED`、`BUDGET_EXCEEDED`、`ENVIRONMENT_UNSUPPORTED` 保持原文。本章新增以下码，冻结前必须在 §3.14 登记：`MODEL_TOOL_NOT_ALLOWED`、`MODEL_ACTION_INVALID`、`MODEL_PARSE_FAILED`、`MODEL_TIMEOUT`、`MODEL_AUTH_FAILED`、`MODEL_REQUEST_FAILED`、`MODEL_CAPABILITY_UNSUPPORTED`、`DEVICE_WINDOW_LOST`、`DEVICE_PATH_ESCAPE`、`DEVICE_COMMAND_REFUSED`、`WORKFLOW_ASSERTION_FAILED`、`WORKFLOW_CHECKPOINT_MISMATCH`、`STORE_CHECKSUM_MISMATCH`、`RUN_ALREADY_ACTIVE`、`RUN_RESUME_BLOCKED`。`detail` 一律用 snake_case，不新增顶层码。
 
 ```ts
-type GuardCheck = 'tool_whitelist' | 'coordinate_bounds' | 'dangerous_authorization' | 'budget' | 'window_state';
+type GuardCheck =
+  | 'tool_whitelist'
+  | 'path_fence'
+  | 'command_policy'
+  | 'coordinate_bounds'
+  | 'dangerous_authorization'
+  | 'budget'
+  | 'window_state';
 
 type GuardResult = {
   passed: boolean;
@@ -1967,11 +1986,25 @@ type HostActionRecord = {
 - 两层共用同一个护栏：工具白名单、副作用分级、授权、预算、审计。
 - 通用执行层的动作**不计入** `progressFields` 关联集：它们不改变游戏状态账本。
 
+#### 实现（v1.10）
+
+`WindowsHost`（`src/device/windows/host-actions.ts`）实现 `HostPort`；构造参数是 `HostPolicy`、可选的 `foregroundConsent` 回调与可选的 PowerShell 执行器接缝（测试用）。
+
+- **路径围栏**：已有目标 `realpath`；不存在时逐级向上找到最近的已存在祖先、`realpath` 后把剩余段拼回。允许根在构造时 `realpath` 一次并缓存；Windows 比较不区分大小写。拒绝 `..` 越界、root 外绝对路径、链接/联接点逃逸、`\\.\` 与 `\\?\` 设备路径。写文件先 `lstat` 目标，目标是符号链接直接拒绝，不跟随。
+- **Shell**：Windows 用 `cmd.exe /d /s /c` 并给命令补一对外层引号、开启 `windowsVerbatimArguments`，否则 `"C:\Program Files\..."` 会被拆断；其他平台 `/bin/sh -c`。超时截到 `[1, min(policy.shellTimeoutCeilingMs, 120000)]`；超时先 `taskkill /T /F`（POSIX 杀进程组）再给 2s 宽限收尾，`timedOut: true`。stdout/stderr 各截到 `policy.outputLimitBytes`（默认 16 KB），任一截断即 `truncated: true`。执行器内部重复一遍拒绝模式检查。
+- **启动**：`spawn(executable, args, { detached: true, stdio: 'ignore' })`，不经 shell。允许列表项是文件名时匹配裸文件名，是路径时按 `resolve` 后精确匹配；不在列表 → `DEVICE_COMMAND_REFUSED` / `executable_not_allowed`。
+- **读/写/列**：读上限 `[1, 1 MB]`，多读 1 字节判断截断；列目录上限 1000 条、按名称排序；写支持 `utf8` 与 `base64`。
+- **系统级输入**：`osClick` 用 PowerShell + `SendInput`（绝对坐标按虚拟桌面归一化），`osKey` 用 `SendKeys`；没有 `foregroundConsent` 或回调返回 false → `DEVICE_FOREGROUND_NOT_ALLOWED`，不执行任何脚本。坐标在虚拟桌面外 → `DEVICE_COORDINATE_OUT_OF_BOUNDS`。
+- **剪贴板**：`Get-Clipboard -Raw` / `Set-Clipboard`；文本经 stdin 传入，不进命令行；写长度上限 64 K 字符。
+- **Loop 接线**：`LoopDependencies.host` 注入端口，`LoopDependencies.hostPolicy.allowedRoots` 供护栏预检。九个动作在 `dispatchOnce` 走 `HostPort`；执行结果（退出码、stdout/stderr、文件内容、目录列表）摘要进下一步的 `TrajectoryStep.brief`，不新增契约字段。通用动作跳过坐标与窗口检查，其余护栏与游戏动作相同。
+
+测试：`test/device/host-actions.test.ts`（22 例：四类围栏越界、超时、截断、拒绝模式、启动允许列表、读写上限、列目录上限、前台授权）与 `test/loop/host-guard.test.ts`（6 例：无窗口时 `launchApp`、围栏拒绝、命令拒绝、host 派发、未接线拒绝）。
+
 ## 6. 设备层
 
 设备层把"游戏窗口"变成可观察、可操作的受控对象：发现并绑定窗口、截图、发送输入、探测输入方式是否被游戏接受、取消时立即停手。它是 PRD §8 的唯一实现落点；应用层之外不存在第二条设备通路。
 
-依据：PRD v2.8 §5.1（探测缓存与探测副作用）、§8（Windows 能力探测、输入策略、MaaFramework 边界）、§10.1、§11 的 LY-01/02/15、§12.1–12.2（G0）、§13 的 NFR-02/03、§14（依赖治理与 LGPL 技术字段）；契约锚点见 00-CONTRACT §4（`DevicePort`）、§5（并发）、§7（错误码）。
+依据：PRD v2.9 §5.1（探测缓存与探测副作用）、§8（Windows 能力探测、输入策略、MaaFramework 边界）、§10.1、§11 的 LY-01/02/15、§12.1–12.2（G0）、§13 的 NFR-02/03、§14（依赖治理与 LGPL 技术字段）；契约锚点见 00-CONTRACT §4（`DevicePort`）、§5（并发）、§7（错误码）。
 
 **三条硬边界**
 
@@ -2275,7 +2308,7 @@ interface DevicePort {
 
 **延迟**
 
-PRD v2.8 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 TRD）。设备层只保证逐次记录 `captureMs` 与 `dispatchMs` 并随事件上报（04 §4.2 的 `observe.completed`、`action.dispatched`）；延迟预算标记**待实测**，由 G0 采集基线、08 章在 M1 后写成可验收指标。
+PRD v2.9 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 TRD）。设备层只保证逐次记录 `captureMs` 与 `dispatchMs` 并随事件上报（04 §4.2 的 `observe.completed`、`action.dispatched`）；延迟预算标记**待实测**，由 G0 采集基线、08 章在 M1 后写成可验收指标。
 
 ### 6.4 输入策略探测链
 
@@ -2572,7 +2605,7 @@ G0 的交付是"参考任务、设备探针、依赖验证"（PRD §12.2）。�
 | 1 | utilityProcess 设备宿主的 IPC 与恢复细节 | 崩溃隔离、延迟、打包与 LGPL 记录 | GUI 固定 utilityProcess，CLI 等价子进程；G0 验证宿主崩溃后 GUI、Trace 与运行锁可恢复 | MausBot（架构），G0 |
 | 2 | `SendMessageWithWindowPos` 与锁定绑定层枚举的实际映射（是否存在不动光标的等价项） | 探测链第 2 项与"后台不动光标"承诺 | G0 版本锚定表登记实际符号；无等价项则该项不进后台候选，链退化为 1 → 3 → 4 | 设备工程师 + G0 评审 |
 | 3 | 窗口状态查询（Z-order/置顶/图层/不透明度/前台/光标）的实现路径 | 探测副作用判据、`anchored_touch` 恢复验证能否落地 | 绑定层不暴露时，设备层内置只读 Win32 查询适配器（非注入/非截图），在 02/03 章登记为 §14 只读查询例外 | MausBot（02/03 契约） |
-| 4 | 截图/输入延迟预算（PRD v2.8 无数字） | NFR 与体验指标、G1 之后的回归基线 | G0 采集基线；M1 前补指标（截图与输入各自 P95，估算值待实测后定） | 产品（MausBot）+ 测试发布工程师 |
+| 4 | 截图/输入延迟预算（PRD v2.9 无数字） | NFR 与体验指标、G1 之后的回归基线 | G0 采集基线；M1 前补指标（截图与输入各自 P95，估算值待实测后定） | 产品（MausBot）+ 测试发布工程师 |
 | 5 | 前台模式的截图方式与授权粒度 | 安全提示与可用性 | 截图仍只用 FramePool/PrintWindow；前台授权绑定本次运行、GameProfileRef 与 Workflow 版本，不跨运行复用 | 产品 |
 | 6 | 游戏档案缺少 `probeTargets` / 危险元素清单契约字段 | 无安全目标时只能走 `unverified`，影响首次体验 | 03 章给 GameProfile 补 `probeTargets`（点、变化断言、危险检查、恢复策略）；缺失则该档案走未验证路径 | MausBot（03 契约） |
 | 7 | 键盘通道的独立探测 | LY-02 按键验收、探测副作用风险 | 键盘固定走首个被接受的消息方式，不做独立按键探测；参考任务依赖按键时在 G0 用只读窗口验证送达 | 设备工程师 + G0 |
@@ -3155,7 +3188,7 @@ GUI 自动化边界：不把真实设备与真实模型放进 CI（08 章结论�
 
 ## 8. 测试、验收与发布
 
-本章回答两个问题：每个 LY/NFR 用什么证据证明；什么条件下允许打开发布标签。依据 PRD v2.8 第 11–14 节与附录 B；模块名、端口名、错误码族以 `00-CONTRACT.md` 为准，测试细节引用 04–07 章。数字只来自 PRD；PRD 未给出的一律标注“估算/待实测”。
+本章回答两个问题：每个 LY/NFR 用什么证据证明；什么条件下允许打开发布标签。依据 PRD v2.9 第 11–14 节与附录 B；模块名、端口名、错误码族以 `00-CONTRACT.md` 为准，测试细节引用 04–07 章。数字只来自 PRD；PRD 未给出的一律标注“估算/待实测”。
 
 ### 8.1 测试分层
 
@@ -3536,6 +3569,7 @@ NFR-08 与 PRD §14 要求“依赖版本锁定；发布前生成许可证、第
 | LY-20 上下文压缩与证据回溯 | `EvidenceRef`、`fetchEvidence`、`ContextReport.compressed` | `npm test`：F-30；同一关键状态问答压缩前后一致；按引用取回原帧成功；pilot 召回 ≥95%（G1/G4） |
 | LY-21 Agent Loop 状态机 | `RunEvent` 迁移序列、`RunCheckpoint`、`CancelStepResult` | `npm test`：F-19–F-21、F-26、F-29；三边界、整 Loop 取消、checkpoint 恢复、`interrupted` 诊断（G1） |
 | LY-22 无进展与死循环检测 | `progressFields`、`noProgressWindowSteps`、`no_progress.detected` | `npm test`：F-28/F-29；单字段与多字段场景按阈值停止；非进度字段变化不重置；`accept:compile` 覆盖迁移不合格（G1/G2） |
+| LY-23 通用执行层 | `HostPort`、`HostPolicy`、`HostAction`、`DESTRUCTIVE_PATTERNS`、`guard.rejected` 的 `path_fence`/`command_policy` | `npm test`：`test/device/host-actions.test.ts` 四类围栏越界、超时、截断、三例拒绝模式、启动允许列表；`test/loop/host-guard.test.ts` 无窗口 `launchApp`、围栏/命令拒绝与 host 派发 |
 
 **NFR 条目**
 
@@ -3775,7 +3809,7 @@ type Config = {
 
 | 门 | 目标 | 进入条件 | 退出条件（硬性） | 主要交付 | 负责人 |
 |---|---|---|---|---|---|
-| G0 选型验证 | 证明设备层与参考任务可行 | PRD v2.8 与 TRD 冻结 §2–§3 | §6.9 的 G0-0 至 G0-9 全部有证据；参考任务可被截图与输入断言证明；≥2 种后台输入方式或明确前台决定；Maa 完整版本锚定；`AnchoredTouch` 验证或退化；Electron 加载 Maa；崩溃捕获；LGPL 草案；探测副作用 0 | G0 证据索引、版本锚定表、参考游戏档案 v0 | 设备工程师 + MausBot |
+| G0 选型验证 | 证明设备层与参考任务可行 | PRD v2.9 与 TRD 冻结 §2–§3 | §6.9 的 G0-0 至 G0-9 全部有证据；参考任务可被截图与输入断言证明；≥2 种后台输入方式或明确前台决定；Maa 完整版本锚定；`AnchoredTouch` 验证或退化；Electron 加载 Maa；崩溃捕获；LGPL 草案；探测副作用 0 | G0 证据索引、版本锚定表、参考游戏档案 v0 | 设备工程师 + MausBot |
 | G1 运行时 | 无模型、无真机可测的确定性运行时 | G0 通过；`contracts` 与 Mock/Fake 就绪 | `npm test` 全绿（Windows + Ubuntu）；故障矩阵 F-01–F-43；七步状态机、取消三边界、checkpoint、无进展、预算、原子写、密钥保护用例通过 | `core/loop`、`core/runtime`、`core/store`、`device/mock`、`model/fake`、测试基线 | Agent工程师 + 测试发布工程师 |
 | G2 编译闭环 | Trace → Candidate 可复现、可迁移 | G1 通过；Golden Trace 就绪 | `npm run accept:compile` 全绿；同一 Trace 两次编译等价；旧包 `progressFields` 不合格只生成只读迁移卡；篡改检测有效 | `core/compiler`、Candidate 审查、迁移流程 | 技能编译器工程师 |
 | G3 模型闭环 | 探索与修复只产出 Candidate | G2 通过；假模型脚本与诊断夹具就绪 | `npm run accept:repair` 全绿；修复零设备输入、零已发布资产修改；Skill 三类门控注入 100% 正确；Canary 证据隔离；单一活跃候选 | `core/repair`、`core/evolve`、Skill 注册表与相关性、诊断包 | Agent工程师 + 技能编译器工程师 |

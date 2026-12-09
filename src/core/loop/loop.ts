@@ -8,6 +8,7 @@ import type {
   WindowState,
 } from '../../contracts/device.js';
 import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
+import type { HostPolicy, HostPort } from '../../contracts/host.js';
 import type {
   ActOutput,
   AgentAction,
@@ -42,6 +43,7 @@ import {
   type ObservationRecord,
   truncateText,
 } from './context.js';
+import { checkPathFence, checkShellCommand } from './host-guard.js';
 import { NoProgressDetector } from './no-progress.js';
 import type { LoopPorts, ProbeOutcome, WindowStateQuery } from './ports.js';
 import {
@@ -110,6 +112,10 @@ export type LoopDependencies = {
   model: ModelPort;
   device: DevicePort;
   observer: ObservationPort;
+  /** 通用执行端口（TRD §5.13）；未注入时 host 动作在护栏被拒，不会静默成功。 */
+  host?: HostPort;
+  /** 通用执行层的允许根；未声明时文件动作 fail-closed。 */
+  hostPolicy?: Pick<HostPolicy, 'allowedRoots'>;
   /** Read-only window query; defaults to `device.queryWindowState()`. */
   windowState?: WindowStateQuery;
   /** Runtime side-effect escalation (TRD §4.4); defaults to the action kind floor. */
@@ -148,6 +154,8 @@ export type LoopResult = {
 
 type GuardCheck =
   | 'tool_whitelist'
+  | 'path_fence'
+  | 'command_policy'
   | 'coordinate_bounds'
   | 'dangerous_authorization'
   | 'budget'
@@ -297,10 +305,46 @@ const EXPLORATORY_TOOLS: ReadonlySet<ToolName> = new Set([
   'done',
 ]);
 
+const SIDE_EFFECT_RANK: Record<SideEffectLevel, number> = {
+  readOnly: 0,
+  reversible: 1,
+  irreversible: 2,
+  dangerous: 3,
+};
+
+/**
+ * 通用执行层的最低副作用等级（PRD §5.2、TRD §5.13）：shell 与写文件恒为
+ * `dangerous`；读文件/列目录/读剪贴板恒为 `readOnly`。
+ */
+const HOST_ACTION_FLOOR: Record<string, SideEffectLevel> = {
+  launchApp: 'reversible',
+  shell: 'dangerous',
+  readFile: 'readOnly',
+  writeFile: 'dangerous',
+  listDir: 'readOnly',
+  osClick: 'reversible',
+  osKey: 'reversible',
+  clipboardRead: 'readOnly',
+  clipboardWrite: 'reversible',
+};
+
+/**
+ * 即使动作声明为 `reversible`，也必须逐次授权：启动程序与系统级输入默认需要
+ * 用户确认（TRD §5.13）。当前版本没有「显式无人值守策略」配置，故一律要授权。
+ */
+const HOST_ALWAYS_AUTHORIZE: Record<string, true> = {
+  launchApp: true,
+  osClick: true,
+  osKey: true,
+};
+
 function defaultSideEffect(action: AgentAction): SideEffectLevel {
   if (EXPLORATORY_TOOLS.has(action.kind)) return 'readOnly';
   // A tap or key always changes game state, so `readOnly` is never truthful.
-  return action.sideEffect === 'readOnly' ? 'reversible' : action.sideEffect;
+  const floor: SideEffectLevel =
+    HOST_ACTION_FLOOR[action.kind] ??
+    (action.sideEffect === 'readOnly' ? 'reversible' : action.sideEffect);
+  return SIDE_EFFECT_RANK[action.sideEffect] > SIDE_EFFECT_RANK[floor] ? action.sideEffect : floor;
 }
 
 function budgetDetail(exhaustedBy: BudgetExhaustedBy): string {
@@ -610,11 +654,126 @@ export async function runLoop(
       : { foregroundConsent: request.foregroundConsent }),
   });
 
+  // 通用执行层没有帧可看，模型只能从轨迹摘要里拿回命令输出与文件内容。
+  // 摘要走既有的 TrajectoryStep.brief 通道，不新增契约字段。
+  let lastHostSummary: string | undefined;
+
+  const dispatchHost = async (action: AgentAction): Promise<void> => {
+    const host = deps.host;
+    if (host === undefined) {
+      throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'host port is not wired');
+    }
+    switch (action.kind) {
+      case 'launchApp': {
+        const result = await raceAbort(
+          host.launch({
+            executable: action.executable,
+            ...(action.args === undefined ? {} : { args: action.args }),
+            ...(action.cwd === undefined ? {} : { cwd: action.cwd }),
+          }),
+          signal,
+        );
+        lastHostSummary = `launched ${result.executable} pid=${result.pid ?? 'unknown'}`;
+        return;
+      }
+      case 'shell': {
+        const result = await raceAbort(
+          host.runShell({
+            command: action.command,
+            ...(action.cwd === undefined ? {} : { cwd: action.cwd }),
+            ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
+          }),
+          signal,
+        );
+        const flags = [
+          result.timedOut ? 'timeout' : undefined,
+          result.truncated ? 'truncated' : undefined,
+        ].filter((value) => value !== undefined);
+        lastHostSummary = `exit=${result.exitCode ?? 'killed'}${flags.length === 0 ? '' : ` (${flags.join(', ')})`} stdout=${truncateText(result.stdout, 400)} stderr=${truncateText(result.stderr, 200)}`;
+        return;
+      }
+      case 'readFile': {
+        const result = await raceAbort(
+          host.readFile({
+            path: action.path,
+            ...(action.maxBytes === undefined ? {} : { maxBytes: action.maxBytes }),
+          }),
+          signal,
+        );
+        lastHostSummary = `read ${result.bytes}B${result.truncated ? ' (truncated)' : ''}: ${truncateText(result.content, 800)}`;
+        return;
+      }
+      case 'writeFile': {
+        await raceAbort(
+          host.writeFile({
+            path: action.path,
+            content: action.content,
+            ...(action.encoding === undefined ? {} : { encoding: action.encoding }),
+          }),
+          signal,
+        );
+        lastHostSummary = `wrote ${action.path}`;
+        return;
+      }
+      case 'listDir': {
+        const result = await raceAbort(
+          host.listDir({
+            path: action.path,
+            ...(action.maxEntries === undefined ? {} : { maxEntries: action.maxEntries }),
+          }),
+          signal,
+        );
+        const names = result.entries.map((entry) => `${entry.kind}:${entry.name}`).join(', ');
+        lastHostSummary = `${result.entries.length} entries${result.truncated ? ' (truncated)' : ''}: ${truncateText(names, 800)}`;
+        return;
+      }
+      case 'osClick': {
+        await raceAbort(
+          host.osClick({
+            x: action.x,
+            y: action.y,
+            ...(action.button === undefined ? {} : { button: action.button }),
+          }),
+          signal,
+        );
+        lastHostSummary = `clicked ${action.x},${action.y}`;
+        return;
+      }
+      case 'osKey': {
+        await raceAbort(host.osKey({ keys: action.keys }), signal);
+        lastHostSummary = `keys=${action.keys.join('+')}`;
+        return;
+      }
+      case 'clipboardRead': {
+        const text = await raceAbort(host.clipboardRead(), signal);
+        lastHostSummary = `clipboard ${text.length} chars: ${truncateText(text, 400)}`;
+        return;
+      }
+      case 'clipboardWrite': {
+        await raceAbort(host.clipboardWrite({ text: action.text }), signal);
+        lastHostSummary = `clipboard written ${action.text.length} chars`;
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
   const dispatchOnce = async (
     action: AgentAction,
     point: RelPoint | undefined,
     probe: ProbeOutcome,
   ): Promise<InputDispatchResult> => {
+    if (HOST_ACTION_FLOOR[action.kind] !== undefined) {
+      await dispatchHost(action);
+      return {
+        mode: probe.inputMode,
+        dispatched: true,
+        outcome: 'sent',
+        at: timestamp(),
+        dispatchMs: 0,
+      };
+    }
     switch (action.kind) {
       case 'tap': {
         if (point === undefined) {
@@ -699,6 +858,7 @@ export async function runLoop(
     probe: ProbeOutcome,
   ): Promise<GuardOutcome> => {
     const effectiveSideEffect = deps.resolveSideEffect?.(action) ?? defaultSideEffect(action);
+    const isHostAction = HOST_ACTION_FLOOR[action.kind] !== undefined;
     if (!(TOOL_NAMES as readonly string[]).includes(action.kind)) {
       return {
         kind: 'reject',
@@ -707,6 +867,45 @@ export async function runLoop(
         detail: 'unknown_tool',
         effectiveSideEffect,
       };
+    }
+    // A host action without a wired HostPort would otherwise be "dispatched" and
+    // silently do nothing; treat the tool as unavailable for this run.
+    if (isHostAction && deps.host === undefined) {
+      return {
+        kind: 'reject',
+        check: 'tool_whitelist',
+        code: ERROR.MODEL_TOOL_NOT_ALLOWED,
+        detail: 'unknown_tool',
+        effectiveSideEffect,
+      };
+    }
+    // 通用执行层预检（TRD §5.13）：只读词法检查，不执行命令、不碰文件系统。
+    if (action.kind === 'shell') {
+      const refusal = checkShellCommand(action.command);
+      if (refusal !== undefined) {
+        return {
+          kind: 'reject',
+          check: refusal.check,
+          code: refusal.code,
+          detail: refusal.detail,
+          effectiveSideEffect,
+        };
+      }
+    } else if (
+      action.kind === 'readFile' ||
+      action.kind === 'writeFile' ||
+      action.kind === 'listDir'
+    ) {
+      const refusal = checkPathFence(action.path, deps.hostPolicy?.allowedRoots);
+      if (refusal !== undefined) {
+        return {
+          kind: 'reject',
+          check: refusal.check,
+          code: refusal.code,
+          detail: refusal.detail,
+          effectiveSideEffect,
+        };
+      }
     }
 
     let point: RelPoint | undefined;
@@ -744,34 +943,42 @@ export async function runLoop(
       };
     }
 
-    const windowQuery: WindowStateQuery =
-      deps.windowState ?? ((): Promise<WindowState> => device.queryWindowState());
-    const window = await raceAbort(windowQuery(), signal);
-    if (!window.windowExists || window.minimized) {
-      return {
-        kind: 'reject',
-        check: 'window_state',
-        code: ERROR.DEVICE_WINDOW_LOST,
-        detail: 'window_lost',
-        effectiveSideEffect,
-      };
-    }
-    if (
-      window.clientArea.width !== probe.clientArea.width ||
-      window.clientArea.height !== probe.clientArea.height
-    ) {
-      return {
-        kind: 'reject',
-        check: 'window_state',
-        code: ERROR.ENVIRONMENT_UNSUPPORTED,
-        detail: 'window_mode_mismatch',
-        effectiveSideEffect,
-      };
+    // 通用执行动作作用于整台电脑，不依赖已绑定窗口：即使游戏还没打开，
+    // `launchApp` 也必须能通过护栏，否则「自己启动游戏」永远做不到。
+    if (!isHostAction) {
+      const windowQuery: WindowStateQuery =
+        deps.windowState ?? ((): Promise<WindowState> => device.queryWindowState());
+      const window = await raceAbort(windowQuery(), signal);
+      if (!window.windowExists || window.minimized) {
+        return {
+          kind: 'reject',
+          check: 'window_state',
+          code: ERROR.DEVICE_WINDOW_LOST,
+          detail: 'window_lost',
+          effectiveSideEffect,
+        };
+      }
+      if (
+        window.clientArea.width !== probe.clientArea.width ||
+        window.clientArea.height !== probe.clientArea.height
+      ) {
+        return {
+          kind: 'reject',
+          check: 'window_state',
+          code: ERROR.ENVIRONMENT_UNSUPPORTED,
+          detail: 'window_mode_mismatch',
+          effectiveSideEffect,
+        };
+      }
     }
 
     // Authorization is a pause, not a failed check; only ask once the step is
     // otherwise executable so a spent budget never opens a confirmation card.
-    if (effectiveSideEffect === 'dangerous' || effectiveSideEffect === 'irreversible') {
+    const mustAuthorize =
+      effectiveSideEffect === 'dangerous' ||
+      effectiveSideEffect === 'irreversible' ||
+      HOST_ALWAYS_AUTHORIZE[action.kind] === true;
+    if (mustAuthorize) {
       return {
         kind: 'authorize',
         effectiveSideEffect,
@@ -1133,10 +1340,13 @@ export async function runLoop(
       if (granted) {
         move('authorization_granted');
         // The window can change while the card is open; re-check before input.
-        const window = await raceAbort(device.queryWindowState(), signal);
-        if (!window.windowExists || window.minimized) {
-          move('dispatch_failed', undefined, 'window lost after authorization');
-          return finish('Failed', 'window lost after authorization', ERROR.DEVICE_WINDOW_LOST);
+        // Host actions do not target the bound window, so nothing to re-check.
+        if (HOST_ACTION_FLOOR[action.kind] === undefined) {
+          const window = await raceAbort(device.queryWindowState(), signal);
+          if (!window.windowExists || window.minimized) {
+            move('dispatch_failed', undefined, 'window lost after authorization');
+            return finish('Failed', 'window lost after authorization', ERROR.DEVICE_WINDOW_LOST);
+          }
         }
       } else {
         rejectedByGuard = true;
@@ -1158,6 +1368,7 @@ export async function runLoop(
     let status: 'success' | 'failed' = rejectedByGuard ? 'failed' : 'success';
     if (currentState() === 'Acting') {
       let dispatch: DispatchOutcome;
+      lastHostSummary = undefined;
       try {
         dispatch = await dispatchAction(action, point, probe);
       } catch (error) {
@@ -1293,7 +1504,12 @@ export async function runLoop(
       seq: traceSeq,
       actionKind: action.kind,
       result: status,
-      brief: truncateText(`${action.kind}: ${action.reason}`, 200),
+      brief: truncateText(
+        lastHostSummary === undefined
+          ? `${action.kind}: ${action.reason}`
+          : `${action.kind}: ${lastHostSummary}`,
+        200,
+      ),
       evidence: [{ stepId, seq: traceSeq }],
     });
 

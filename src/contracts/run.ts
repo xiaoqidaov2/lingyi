@@ -134,6 +134,9 @@ export type LedgerDiff = z.infer<typeof ledgerDiffSchema>;
 
 export const GUARD_CHECKS = [
   'tool_whitelist',
+  // 通用执行层（TRD §5.13）：路径围栏与命令约束先于坐标与窗口检查。
+  'path_fence',
+  'command_policy',
   'coordinate_bounds',
   'dangerous_authorization',
   'budget',

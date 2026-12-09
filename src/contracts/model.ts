@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { EvidenceRef, FrameRef, Region, RelPoint } from './common.js';
 import { evidenceRefSchema, sideEffectLevelSchema } from './common.js';
+import { hostActionSchema } from './host.js';
 import type { BudgetPolicy, BudgetSnapshot, StateLedger, VerifyResult } from './run.js';
 import type { Assertion, AssertionResult } from './workflow.js';
 import { assertionSchema, targetAnchorSchema } from './workflow.js';
-import { hostActionSchema } from './host.js';
 
 // Model contract (TRD §3.11, §4.8–§4.9). OpenAI-compatible endpoints only; the
 // profile is identified by a local id, and no vendor or model name appears in
