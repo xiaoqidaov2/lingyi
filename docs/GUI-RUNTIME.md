@@ -183,7 +183,7 @@ LINGYI_SMOKE_OUT=./smoke.json "dist-gui/win-unpacked/灵弈.exe" --smoke
   「从零开始」的 GUI 运行需要先有 `capability.binding`。
 - 授权事件目前由 GUI 授权门先发、循环随后重复的那条按 `authId` 丢弃；长期应在
   `runLoop` 里改为「先发事件、再等待决定」。
-- 运行中止时，循环可能在信号已中止后才丢弃设备查询；真实执行器给设备调用的 Promise
-  附加空 catch，保证迟到的 `DEVICE_CANCELLED` 不会成为未处理拒绝而结束主进程。
-  根因在 `raceAbort` 的「已中止」早退分支，应由循环层修正。
+- 运行中止时，循环可能在信号已中止后才丢弃设备查询；`raceAbort` / `raceWithTimeout`
+  的「已中止」早退分支现在会消费底层设备/模型 promise 的迟到拒绝（`src/core/loop/loop.ts`），
+  未处理拒绝不再结束主进程。`src/main` 里的空 catch 兜底仍保留，与循环层幂等。
 - G4 合规产物（`resources/maa/`、LICENSES、SBOM、LGPL-COMPLIANCE、BUILD-INFO）尚未生成。

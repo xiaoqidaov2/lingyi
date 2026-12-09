@@ -238,8 +238,23 @@ function codeOf(error: unknown): ErrorCode | undefined {
   return error instanceof LingyiError ? error.code : undefined;
 }
 
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(abortError());
+/**
+ * 信号已中止时，调用方已经拿到 AbortError，不再等底层调用。但设备/模型可能在
+ * 随后以取消错误拒绝；必须给那个 promise 挂一个拒绝处理器，否则迟到的
+ * `DEVICE_CANCELLED` 会成为 unhandledRejection 并结束进程（GUI 停止走查的根因）。
+ */
+function consumeLateRejection(promise: Promise<unknown>): void {
+  promise.then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    consumeLateRejection(promise);
+    return Promise.reject(abortError());
+  }
   const { promise: raced, resolve, reject } = Promise.withResolvers<T>();
   const onAbort = () => reject(abortError());
   signal.addEventListener('abort', onAbort, { once: true });
@@ -264,7 +279,10 @@ function raceWithTimeout<T>(
   code: ErrorCode,
   message: string,
 ): Promise<T> {
-  if (signal.aborted) return Promise.reject(abortError());
+  if (signal.aborted) {
+    consumeLateRejection(promise);
+    return Promise.reject(abortError());
+  }
   const { promise: raced, resolve, reject } = Promise.withResolvers<T>();
   let settled = false;
   const finishOnce = (): boolean => {

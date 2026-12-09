@@ -25,9 +25,8 @@ export type CliIO = {
 };
 
 export type RunCommandArgs = {
-  readonly root: string;
-  readonly executable: string;
-  readonly goal: string;
+  /** `run` 之后原样转发给 run.ts 的参数（`--root` 已翻译成数据根映射）。 */
+  readonly argv: readonly string[];
 };
 
 export type RunExecutor = (args: RunCommandArgs) => Promise<number>;
@@ -45,12 +44,15 @@ type ParsedArgs = {
   command: string;
   positionals: string[];
   flags: Flags;
+  /** 命令之后的原始 token；`run` 用它整段转发，避免经过 Flags 丢顺序或丢重复项。 */
+  rest: string[];
 };
 
 const USAGE = `lingyi — 本地资产生命周期
 
 用法:
-  lingyi run --executable <path> --goal <text>
+  lingyi run --executable <path> --game-profile <file> --goal <text> [run options]
+  lingyi run --help        列出 run 的全部旗标
   lingyi compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
   lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
   lingyi publish <id> <version>
@@ -70,6 +72,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags: Flags = new Map();
   let command: string | undefined;
+  let commandIndex: number | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === undefined) continue;
@@ -93,14 +96,21 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
       index += 1;
       continue;
     }
-    if (command === undefined) command = arg;
-    else positionals.push(arg);
+    if (command === undefined) {
+      command = arg;
+      commandIndex = index;
+    } else positionals.push(arg);
   }
   if (command === undefined) {
-    if (flags.has('help')) return { command: 'help', positionals, flags };
+    if (flags.has('help')) return { command: 'help', positionals, flags, rest: [] };
     throw new UsageError('缺少命令');
   }
-  return { command, positionals, flags };
+  return {
+    command,
+    positionals,
+    flags,
+    rest: commandIndex === undefined ? [] : argv.slice(commandIndex + 1),
+  };
 }
 
 function requireFlag(flags: Flags, name: string): string {
@@ -139,25 +149,45 @@ async function defaultRun(args: RunCommandArgs): Promise<number> {
     if (typeof main !== 'function') {
       throw new Error('run.js must export main(argv): Promise<number>');
     }
-    // `run` 的实现（Issue #25）读的是 argv 形式的旗标；这里把三个已知项翻译回去。
-    const argv = [
-      'run',
-      '--executable',
-      args.executable,
-      '--goal',
-      args.goal,
-      '--data-root',
-      args.root,
-      '--allow-root',
-      args.root,
-    ];
-    return await (main as (argv: readonly string[]) => Promise<number>)(argv);
+    // run.ts 自己解析 argv 与用法；这里一个参数都不解释，只补上命令名。
+    return await (main as (argv: readonly string[]) => Promise<number>)(['run', ...args.argv]);
   } catch (error) {
     if (isMissingComposition(error)) {
       throw new Error('run is not wired in this build: src/cli/run.ts is missing');
     }
     throw error;
   }
+}
+
+/**
+ * 把 `run` 之后的原始 token 交给 run.ts。
+ *
+ * 只翻译全局 `--root`：`--root X` → `--data-root X`，必要时再补 `--allow-root X`
+ * （run.ts 在没有 `--allow-root` 时默认把数据根加入允许列表，所以用户自己给了
+ * `--data-root` 就不再补）。其它旗标一律原样保留，包括未知旗标与 `--exe-arg`
+ * 后面以 `--` 开头的值——`Flags` 是 Map，重复项和顺序都会丢，不能拿它转发。
+ */
+function forwardRunArgv(rest: readonly string[], root: string): string[] {
+  const forwarded: string[] = [];
+  let hasDataRoot = false;
+  let hasAllowRoot = false;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === undefined) continue;
+    if (arg === '--root') {
+      const value = rest[index + 1];
+      if (value !== undefined && !value.startsWith('--')) index += 1;
+      continue;
+    }
+    if (arg.startsWith('--root=')) continue;
+    if (arg === '--data-root' || arg.startsWith('--data-root=')) hasDataRoot = true;
+    if (arg === '--allow-root' || arg.startsWith('--allow-root=')) hasAllowRoot = true;
+    forwarded.push(arg);
+  }
+  const mapped: string[] = [];
+  if (!hasDataRoot) mapped.push('--data-root', root);
+  if (!hasAllowRoot && !hasDataRoot) mapped.push('--allow-root', root);
+  return [...mapped, ...forwarded];
 }
 
 /* ------------------------------------------------------------------ commands */
@@ -449,7 +479,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     throw error;
   }
 
-  if (parsed.flags.has('help')) {
+  // `run` 的用法由 run.ts 自己维护；`--help` 原样委托，避免两份旗标清单漂移。
+  if (parsed.flags.has('help') && parsed.command !== 'run') {
     io.out(USAGE);
     return 0;
   }
@@ -459,10 +490,9 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
     const store = createStore(root);
     switch (parsed.command) {
       case 'run': {
-        const executable = requireFlag(parsed.flags, 'executable');
-        const goal = requireFlag(parsed.flags, 'goal');
         const run = deps.run ?? defaultRun;
-        return await run({ root, executable, goal });
+        if (parsed.flags.has('help')) return await run({ argv: ['--help'] });
+        return await run({ argv: forwardRunArgv(parsed.rest, root) });
       }
       case 'compile':
         return await commandCompile(parsed.flags, store, now, io);
