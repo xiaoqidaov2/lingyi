@@ -707,3 +707,50 @@ test('every emitted transition is one the registered table allows', async () => 
     assert.ok(registered, `${event.from} -> ${event.to} must be a registered move`);
   }
 });
+
+/* ------------------------------------------- stable after-frame (Issue #30) */
+
+test('the after-frame is captured through screenshotStable, not a bare screenshot', async () => {
+  const model = new FakeModel([
+    { kind: 'action', action: tapAction(0.5, 0.5) },
+    { kind: 'action', action: doneAction() },
+  ]);
+  const harness = makeHarness({ assertionsPass: goalWhen(() => model.calls >= 2) });
+  harness.device.withStableResult({ stable: false, observedChange: true });
+
+  const result = await run(harness, makeRequest(), { model });
+
+  // 后置帧只截了一次，走的是稳定帧路径。
+  assert.equal(harness.device.stableCalls, 1, 'the tap round must wait for a settled frame');
+  const verified = eventsOfType(harness.recorded.events, 'verify.completed');
+  assert.equal(verified.length, 2, 'tap round plus done round');
+  // `Done` 那一轮不重新截图，所以只有动作那轮带稳定判定。
+  assert.deepEqual(verified[0]?.frameStability, {
+    stable: false,
+    observedChange: true,
+    polls: 1,
+    elapsedMs: 7,
+  });
+  assert.equal(verified[1]?.frameStability, undefined);
+  // 超时帧不等于失败：断言照样判，这轮目标是“已完成”，所以仍能 Done。
+  assert.equal(result.terminal, 'Done');
+});
+
+test('stableFrameTimeoutMs: 0 falls back to an immediate screenshot', async () => {
+  const model = new FakeModel([
+    { kind: 'action', action: tapAction(0.5, 0.5) },
+    { kind: 'action', action: doneAction() },
+  ]);
+  const harness = makeHarness({ assertionsPass: goalWhen(() => model.calls >= 2) });
+
+  const result = await run(harness, makeRequest(), {
+    model,
+    run: { stableFrameTimeoutMs: 0 },
+  });
+
+  assert.equal(harness.device.stableCalls, 0, 'timeout 0 must not wait for a settled frame');
+  assert.ok(harness.device.screenshots >= 2, 'the after-frame still has to be captured');
+  assert.equal(result.terminal, 'Done');
+  const verified = eventsOfType(harness.recorded.events, 'verify.completed');
+  assert.equal(verified[0]?.frameStability, undefined);
+});

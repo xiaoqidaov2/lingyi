@@ -25,6 +25,7 @@ import type {
 import { agentActionSchema, TOOL_NAMES } from '../../contracts/model.js';
 import type {
   BudgetSnapshot,
+  FrameStability,
   LedgerDiff,
   PendingSideEffect,
   RunCheckpoint,
@@ -131,6 +132,13 @@ export type LoopRunOptions = {
   assertionTimeoutMs?: number;
   /** Pause after an input action before the verification capture. */
   settleMs?: number;
+  /**
+   * 后置帧等待「画面先变化、再稳定」的上限（Issue #30）。
+   * 缺省 1000ms。设 0 表示退回动作后立即截图。
+   */
+  stableFrameTimeoutMs?: number;
+  /** 稳定帧轮询间隔；缺省沿用设备默认。 */
+  stableFramePollIntervalMs?: number;
   progressFields?: readonly string[];
   noProgressWindowSteps?: number;
   maxDispatchRetries?: number;
@@ -495,6 +503,7 @@ export async function runLoop(
   const modelTimeoutMs = options.modelTimeoutMs ?? 30_000;
   const assertionTimeoutMs = options.assertionTimeoutMs ?? 2_000;
   const settleMs = options.settleMs ?? 0;
+  const stableFrameTimeoutMs = options.stableFrameTimeoutMs ?? 1_000;
   const maxDispatchRetries = options.maxDispatchRetries ?? 1;
   const trajectoryLimit = options.trajectoryLimit ?? 8;
 
@@ -1415,12 +1424,32 @@ export async function runLoop(
 
     // 5. Verifying
     let verifyFrame: Frame | undefined;
+    let frameStability: FrameStability | undefined;
     let verify: VerifyResult;
     if (currentState() === 'Verifying' && acted) {
       try {
         if (action.kind === 'tap' || action.kind === 'key' || action.kind === 'wait') {
           if (settleMs > 0) await raceAbort(device.wait(settleMs, signal), signal);
-          verifyFrame = await raceAbort(device.screenshot({ signal }), signal);
+          // 动作后立即截图会拍到重绘中的旧帧（红箭头问题的根源）。
+          // 等画面先变化、再连续两帧相同才当作后置帧；超时则用最后一帧并留痕。
+          if (stableFrameTimeoutMs > 0) {
+            const settled = await raceAbort(
+              device.screenshotStable({
+                timeoutMs: stableFrameTimeoutMs,
+                signal,
+                ...(options.stableFramePollIntervalMs !== undefined
+                  ? { pollIntervalMs: options.stableFramePollIntervalMs }
+                  : {}),
+              }),
+              signal,
+            );
+            // 帧存储只接受纯 Frame（严格校验），稳定判定单独走 verify.frameStability。
+            const { stable, observedChange, polls, elapsedMs, ...plainFrame } = settled;
+            verifyFrame = plainFrame;
+            frameStability = { stable, observedChange, polls, elapsedMs };
+          } else {
+            verifyFrame = await raceAbort(device.screenshot({ signal }), signal);
+          }
           afterFrameRef = await raceAbort(ports.frames.put(verifyFrame), signal);
         } else {
           verifyFrame = frame;
@@ -1435,6 +1464,7 @@ export async function runLoop(
           passed: evaluation.passed,
           assertions: evaluation.results,
           attempt: verifyAttempt,
+          ...(frameStability === undefined ? {} : { frameStability }),
         };
         if (!evaluation.passed) status = 'failed';
       } catch (error) {
@@ -1458,6 +1488,7 @@ export async function runLoop(
       passed: verify.passed,
       assertions: verify.assertions,
       attempt: verify.attempt,
+      ...(verify.frameStability === undefined ? {} : { frameStability: verify.frameStability }),
     });
 
     // 6. Record: trace, checkpoint, budget

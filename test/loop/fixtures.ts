@@ -295,6 +295,8 @@ export class FakeDevice implements DevicePort {
   clicks: RelPoint[] = [];
   keys: string[][] = [];
   screenshots = 0;
+  stableCalls = 0;
+  private stableBehaviour: { stable: boolean; observedChange: boolean } | undefined;
   windowQueries = 0;
   cancels = 0;
   private readonly behaviour: DeviceBehaviour;
@@ -347,8 +349,17 @@ export class FakeDevice implements DevicePort {
   }
 
   async screenshotStable(opts?: StableScreenshotOptions): Promise<StableFrame> {
+    this.stableCalls += 1;
     const frame = await this.screenshot(opts);
-    return { ...frame, stable: true, observedChange: false, polls: 1, elapsedMs: 0 };
+    const stable = this.stableBehaviour?.stable ?? true;
+    const observedChange = this.stableBehaviour?.observedChange ?? false;
+    return { ...frame, stable, observedChange, polls: 1, elapsedMs: 7 };
+  }
+
+  /** 让用例决定这次稳定帧的判定（缺省为“已稳定、无变化”）。 */
+  withStableResult(behaviour: { stable: boolean; observedChange: boolean }): this {
+    this.stableBehaviour = behaviour;
+    return this;
   }
 
   async click(point: RelPoint, _opts: InputOptions): Promise<InputDispatchResult> {

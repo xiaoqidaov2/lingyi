@@ -149,12 +149,27 @@ export type GuardCheck = z.infer<typeof guardCheckSchema>;
 /* --------------------------------------------------------------- verify */
 
 /** Outcome of one observation step's post-condition assertions (TRD §4.5). */
+/**
+ * 后置帧的稳定判定（Issue #30）。
+ * `stable=false` 表示等到超时也没等到画面稳定，断言是在一幅可能仍在重绘的帧上做的，
+ * 调用方不得把它当作可靠证据。
+ */
+export const frameStabilitySchema = z.strictObject({
+  stable: z.boolean(),
+  observedChange: z.boolean(),
+  polls: z.number().int().nonnegative(),
+  elapsedMs: z.number().nonnegative(),
+});
+export type FrameStability = z.infer<typeof frameStabilitySchema>;
+
 export const verifyResultSchema = z.strictObject({
   passed: z.boolean(),
   assertions: z.array(assertionResultSchema),
   attempt: z.number().int().nonnegative(),
   /** User correction waiting for the next decision, if any. */
   correction: z.string().min(1).optional(),
+  /** 仅在动作后重新截帧时出现；`done` 或无需截帧的动作没有。 */
+  frameStability: frameStabilitySchema.optional(),
 });
 
 export type VerifyResult = z.infer<typeof verifyResultSchema>;
@@ -441,6 +456,7 @@ export const verifyCompletedEventSchema = z.strictObject({
   passed: z.boolean(),
   assertions: z.array(assertionResultSchema),
   attempt: z.number().int().nonnegative(),
+  frameStability: frameStabilitySchema.optional(),
 });
 
 export const noProgressDetectedEventSchema = z.strictObject({
