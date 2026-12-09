@@ -1,0 +1,214 @@
+import type { ReviewBadge, WorkflowCandidate } from '../../contracts/candidate.js';
+import { ERROR } from '../../contracts/errors.js';
+import type { PublishBlocker } from '../../contracts/ipc.js';
+import type { Workflow, WorkflowStep } from '../../contracts/workflow.js';
+
+/**
+ * 发布门（TRD §5.7、§7.5.2、§8.9、§8.9A）。
+ *
+ * 只覆盖契约里能直接判定的项：
+ *  - 断言齐全：每个 click/key 步骤都有后置断言，候选至少有一条断言；
+ *  - 验证通过：`validation.runs ≥ 3` 且 `passRate === 1`（SKILL.md 的回放口径）；
+ *  - 无危险步骤：`dangerous` 步骤必须在审查时逐项确认；
+ *  - 审查通过：状态必须是 `ready_for_review`（或已发布的重放）；
+ *  - 无注入/内存读取 API：工作流所有字符串字段不得引用进程注入与内存读取接口；
+ *  - 迁移只读、已拒绝、编译拒绝、验证失败。
+ *
+ * 这些规则只读 Candidate 契约字段，审查记录把 `review.acknowledgedDangerousStepIds`
+ * 传进来，未传即视为未确认（默认拒绝）。
+ */
+
+/** 发布前最少回放次数（docs/SKILL.md「回放 ≥3 次」；TRD §5.7 将数字交给发布门）。 */
+export const MIN_PUBLISH_VALIDATION_RUNS = 3;
+
+export type PublishGateContext = {
+  /** 审查记录中的逐项确认；缺省表示尚未确认任何危险步骤。 */
+  readonly acknowledgedDangerousStepIds?: readonly string[];
+};
+
+/** 进程注入/内存读取接口的禁用词；命中任一即拒绝发布（PRD §9.4、TRD §5.7）。 */
+const FORBIDDEN_API_TOKENS: readonly string[] = [
+  'readprocessmemory',
+  'writeprocessmemory',
+  'openprocess',
+  'virtualallocex',
+  'createremotethread',
+  'setwindowshookex',
+  'ptrace',
+  'injectdll',
+  'loadlibrary',
+  'process_injection',
+  'dll_injection',
+  'code_injection',
+];
+
+type StepVisit = {
+  readonly step: WorkflowStep;
+  readonly path: string;
+};
+
+/** 深度优先遍历步骤树（branch cases、repeat body、failureHandler）。 */
+export function walkWorkflowSteps(workflow: Workflow): StepVisit[] {
+  const out: StepVisit[] = [];
+  const visit = (steps: readonly WorkflowStep[], base: string): void => {
+    for (const [index, step] of steps.entries()) {
+      const path = `${base}/${index}`;
+      out.push({ step, path });
+      const action = step.action;
+      if (action.kind === 'branch') {
+        for (const branchCase of action.cases) {
+          visit(branchCase.steps, `${path}/action/cases/${branchCase.caseId}`);
+        }
+      } else if (action.kind === 'repeat') {
+        visit(action.body, `${path}/action/body`);
+      }
+      if (step.failureHandler !== undefined) {
+        visit(step.failureHandler, `${path}/failureHandler`);
+      }
+    }
+  };
+  visit(workflow.steps, '/steps');
+  return out;
+}
+
+function assertionCount(workflow: Workflow, steps: readonly StepVisit[]): number {
+  let count = workflow.entryAssertions.length + workflow.goalAssertions.length;
+  for (const { step } of steps) {
+    count += step.preconditions.length + step.postconditions.length;
+  }
+  return count;
+}
+
+function unsafeToken(value: string): string | undefined {
+  const lowered = value.toLowerCase();
+  return FORBIDDEN_API_TOKENS.find((token) => lowered.includes(token));
+}
+
+function findUnsafeReference(
+  value: unknown,
+  path: string,
+): { path: string; token: string } | undefined {
+  if (typeof value === 'string') {
+    const token = unsafeToken(value);
+    return token === undefined ? undefined : { path, token };
+  }
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const hit = findUnsafeReference(item, `${path}/${index}`);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+  if (typeof value === 'object' && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      const token = unsafeToken(key);
+      if (token !== undefined) return { path: `${path}/${key}`, token };
+      const hit = findUnsafeReference(item, `${path}/${key}`);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 发布门。`candidate` 是任意状态下的 Workflow Candidate；调用方在审查推进后用同一
+ * 函数重算阻塞项，因此保存时的 draft 阻塞项会随着审查/验证消失。
+ */
+export function publishBlockersFor(
+  candidate: WorkflowCandidate,
+  context: PublishGateContext = {},
+): PublishBlocker[] {
+  const blockers: PublishBlocker[] = [];
+  const badges: readonly ReviewBadge[] = candidate.badges;
+
+  if (candidate.origin === 'migration' || badges.includes('migration_read_only')) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'migration_read_only',
+      message: 'migration candidates are read-only and cannot be published',
+    });
+  }
+  if (candidate.status === 'rejected') {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'candidate_rejected',
+      message: 'a rejected candidate cannot be published',
+    });
+  } else if (candidate.status !== 'ready_for_review' && candidate.status !== 'published') {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'review_required',
+      message: `candidate is ${candidate.status}; only a reviewed candidate can be published`,
+    });
+  }
+  if (candidate.compileReport?.rejection !== undefined) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: candidate.compileReport.rejection.detail,
+      message: `compile rejected the candidate: ${candidate.compileReport.rejection.code}/${candidate.compileReport.rejection.detail}`,
+    });
+  }
+
+  const steps = walkWorkflowSteps(candidate.proposed);
+  if (assertionCount(candidate.proposed, steps) === 0) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'assertions_missing',
+      message: 'a publishable candidate needs at least one assertion',
+    });
+  }
+  for (const { step, path } of steps) {
+    if (
+      (step.action.kind === 'click' || step.action.kind === 'key') &&
+      step.postconditions.length === 0
+    ) {
+      blockers.push({
+        code: ERROR.CANDIDATE_INVALID,
+        detail: 'assertions_missing',
+        message: `step ${path} (${step.stepId}) is ${step.action.kind} without a postcondition`,
+      });
+    }
+  }
+
+  const validation = candidate.validation;
+  if (validation === undefined) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_missing',
+      message: 'candidate has no replay validation; run at least 3 replays before publishing',
+    });
+  } else if (validation.runs < MIN_PUBLISH_VALIDATION_RUNS) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_incomplete',
+      message: `candidate has ${validation.runs} replays; ${MIN_PUBLISH_VALIDATION_RUNS} are required`,
+    });
+  } else if (validation.passRate < 1) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_failed',
+      message: `validation pass rate is ${validation.passRate}, expected 1.0`,
+    });
+  }
+
+  const acknowledged = new Set(context.acknowledgedDangerousStepIds ?? []);
+  for (const { step, path } of steps) {
+    if (step.sideEffect !== 'dangerous') continue;
+    if (acknowledged.has(step.stepId)) continue;
+    blockers.push({
+      code: ERROR.AUTHORIZATION_REQUIRED,
+      detail: 'dangerous_step_unconfirmed',
+      message: `step ${path} (${step.stepId}) is dangerous and was not acknowledged in review`,
+    });
+  }
+
+  const unsafe = findUnsafeReference(candidate.proposed, '');
+  if (unsafe !== undefined) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'unsafe_capability',
+      message: `workflow references a forbidden process-injection/memory-read API at ${unsafe.path}`,
+    });
+  }
+  return blockers;
+}

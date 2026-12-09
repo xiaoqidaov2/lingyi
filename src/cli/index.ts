@@ -11,7 +11,7 @@ import { exportPackage, importPackage } from '../core/store/package-io.js';
 /**
  * `lingyi` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
  *
- * 七个命令：`run`、`compile`、`list`、`publish`、`rollback`、`export`、`import`。
+ * 八个命令：`run`、`compile`、`list`、`publish`、`rollback`、`review`、`export`、`import`。
  * 退出码只有 0（成功）与 1（失败）；失败先打印错误码，再打印可读原因。
  *
  * `run` 需要组合根（Issue #25）把设备、模型、观察与授权接起来。本入口不复制那套
@@ -55,6 +55,7 @@ const USAGE = `lingyi — 本地资产生命周期
   lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
   lingyi publish <id> <version>
   lingyi rollback <id> <version>
+  lingyi review <candidateId> --approve|--reject [--reviewer <id>] [--runs <n> --pass-rate <p>] [--reason <text>] [--ack-dangerous <stepId,...>]
   lingyi export <id> <version> --out <file>
   lingyi import <file>
 
@@ -269,6 +270,93 @@ async function commandRollback(
   return 0;
 }
 
+async function commandReview(
+  positionals: string[],
+  flags: Flags,
+  store: AssetStore,
+  now: () => Date,
+  io: CliIO,
+): Promise<number> {
+  const [candidateId] = positionals;
+  if (candidateId === undefined) {
+    throw new UsageError('用法: lingyi review <candidateId> --approve|--reject');
+  }
+  const approve = flags.get('approve') === 'true';
+  const reject = flags.get('reject') === 'true';
+  if (approve === reject) {
+    throw new UsageError('review 需要且只能指定 --approve 或 --reject');
+  }
+  const actor = optionalFlag(flags, 'reviewer') ?? 'cli:reviewer';
+  const at = now().toISOString();
+  const reason = optionalFlag(flags, 'reason');
+  const acknowledged = (optionalFlag(flags, 'ack-dangerous') ?? '')
+    .split(',')
+    .map((stepId) => stepId.trim())
+    .filter((stepId) => stepId.length > 0);
+  if (reject) {
+    const record = await store.candidates.reject(candidateId, {
+      actor,
+      at,
+      ...(reason === undefined ? {} : { reason }),
+    });
+    io.out(
+      JSON.stringify(
+        {
+          candidateId: record.candidateId,
+          status: record.status,
+          reviewRef: record.reviewRef,
+          publishBlockers: record.publishBlockers,
+        },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
+  const runs = optionalFlag(flags, 'runs');
+  const passRate = optionalFlag(flags, 'pass-rate');
+  if ((runs === undefined) !== (passRate === undefined)) {
+    throw new UsageError('--runs 与 --pass-rate 必须同时提供');
+  }
+  const validation =
+    runs === undefined
+      ? undefined
+      : {
+          runs: Number(runs),
+          passRate: Number(passRate),
+          performedAt: at,
+        };
+  if (
+    validation !== undefined &&
+    (!Number.isInteger(validation.runs) ||
+      validation.runs < 1 ||
+      !Number.isFinite(validation.passRate) ||
+      validation.passRate < 0 ||
+      validation.passRate > 1)
+  ) {
+    throw new UsageError('--runs 必须是正整数，--pass-rate 必须在 0–1 之间');
+  }
+  const record = await store.candidates.approve(candidateId, {
+    actor,
+    at,
+    ...(validation === undefined ? {} : { validation }),
+    ...(acknowledged.length === 0 ? {} : { acknowledgedDangerousStepIds: acknowledged }),
+  });
+  io.out(
+    JSON.stringify(
+      {
+        candidateId: record.candidateId,
+        status: record.status,
+        reviewRef: record.reviewRef,
+        publishBlockers: record.publishBlockers,
+      },
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
 async function commandExport(
   positionals: string[],
   flags: Flags,
@@ -280,12 +368,8 @@ async function commandExport(
     throw new UsageError('用法: lingyi export <id> <version> --out <file>');
   }
   const out = requireFlag(flags, 'out');
-  const asset = await store.get(id, version);
-  const exported = exportPackage(
-    asset.assetId,
-    asset.version,
-    asset.files.map((file) => ({ path: file.path, data: file.data })),
-  );
+  const files = await store.exportFiles(id, version);
+  const exported = exportPackage(id, version, files);
   await writeFile(out, exported.bytes);
   io.out(
     JSON.stringify(
@@ -388,6 +472,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         return await commandPublish(parsed.positionals, store, io);
       case 'rollback':
         return await commandRollback(parsed.positionals, store, io);
+      case 'review':
+        return await commandReview(parsed.positionals, parsed.flags, store, now, io);
       case 'export':
         return await commandExport(parsed.positionals, parsed.flags, store, io);
       case 'import':

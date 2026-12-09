@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { ReviewBadge, WorkflowCandidate } from '../../contracts/candidate.js';
+import type { WorkflowCandidate } from '../../contracts/candidate.js';
+import type { CandidateRecord, PublishAuditBadge } from '../../contracts/candidate-record.js';
+import { publishAuditBadgeSchema } from '../../contracts/candidate-record.js';
 import { contentHashSchema } from '../../contracts/common.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
 import type { PublishBlocker } from '../../contracts/ipc.js';
@@ -10,6 +12,8 @@ import { skillIdSchema } from '../../contracts/skill.js';
 import { semverSchema } from '../../contracts/workflow.js';
 import { isErrnoCode, writeFileAtomic } from '../trace/fs-utils.js';
 import { isRecord } from '../trace/json.js';
+import { CandidateStore, workflowCandidateOf } from './candidate-store.js';
+import { publishBlockersFor } from './publish-gate.js';
 
 /**
  * 本地资产库（PRD §3.1、TRD §5.8、§9.1–§9.3、LY-10）。
@@ -106,6 +110,12 @@ export type PublishedRef = {
   readonly contentHash: string;
   readonly publishedAt: string;
   readonly previousVersion?: string;
+  /** 与候选记录关联时给出；用于 GUI 回执与审计关联。 */
+  readonly candidateId?: string;
+  /** 发布成功时恒为空数组；阻塞项在 `publish()` 的异常里。 */
+  readonly publishBlockers: readonly PublishBlocker[];
+  /** 发布审计徽标（版本/哈希/验证证据）；回滚后仍保留。 */
+  readonly publishAudit?: PublishAuditBadge;
 };
 
 export type AssetSummary = {
@@ -253,12 +263,15 @@ function emptyIndex(now: string): StoreIndex {
 
 export class AssetStore {
   readonly root: string;
+  /** 与资产库同根：`<root>/candidates/<candidateId>/candidate.json`。 */
+  readonly candidates: CandidateStore;
   private readonly clock: { now(): number };
   private readonly indexFile: string;
 
   constructor(root: string, options: AssetStoreOptions = {}) {
     this.root = path.resolve(root);
     this.clock = options.clock ?? { now: () => Date.now() };
+    this.candidates = new CandidateStore(this.root, options);
     this.indexFile = path.join(this.root, 'index', INDEX_FILE);
   }
 
@@ -391,11 +404,11 @@ export class AssetStore {
   }
 
   /**
-   * 把一个 Workflow Candidate 落成资产版本（Issue #26 的 `save(candidate)`）。
+   * 把一个 Workflow Candidate 落成资产版本，并写入同根的候选审查记录。
    *
-   * 只写不可变的负载：`workflow.json`、编译报告与 diff。`candidate.json` 不写入，
-   * 因为它带 `createdAt`，会让同一 Trace 的重复编译产生不同内容、误报版本冲突；
-   * Candidate 本身属于审查记录，不属于已发布资产。
+   * 资产版本只写确定性负载：`workflow.json`、编译报告与 diff。审查记录（status、
+   * badges、review、publishAudit）随时间变化，放在 `candidates/<candidateId>/`，
+   * 因此同一 Trace 的重复编译不会因为 `createdAt` 误报版本冲突（F-10 仍按负载判定）。
    */
   async saveCandidate(candidate: WorkflowCandidate): Promise<AssetVersionRecord> {
     const files: AssetFileInput[] = [
@@ -410,13 +423,21 @@ export class AssetStore {
     if (candidate.diff.length > 0) {
       files.push({ path: 'diff.json', data: `${JSON.stringify(candidate.diff, null, 2)}\n` });
     }
-    return this.save({
+    const saved = await this.save({
       id: candidate.proposed.id,
       version: candidate.proposed.version,
       kind: 'workflow',
       files,
       publishBlockers: publishBlockersFor(candidate),
     });
+    await this.candidates.save(candidate, {
+      assetRef: {
+        assetId: saved.assetId,
+        version: saved.version,
+        contentHash: saved.contentHash,
+      },
+    });
+    return saved;
   }
 
   /* ------------------------------------------------------------------- publish */
@@ -433,14 +454,31 @@ export class AssetStore {
           `asset version not found: ${assetId}@${targetVersion}`,
         );
       }
-      if (meta.publishBlockers.length > 0) {
-        const summary = meta.publishBlockers
+      // 审查记录存在时以记录为准：draft 保存的 blockers 会随审查/验证推进而过期。
+      const candidate = await this.candidates.findByAsset({
+        assetId,
+        version: targetVersion,
+        contentHash: meta.contentHash,
+      });
+      const blockers =
+        candidate === null
+          ? meta.publishBlockers
+          : publishBlockersFor(candidate, {
+              acknowledgedDangerousStepIds: candidate.review?.acknowledgedDangerousStepIds ?? [],
+            });
+      if (blockers.length > 0) {
+        if (candidate !== null) {
+          await this.candidates.recordBlockedPublish(candidate.candidateId, blockers, {
+            actor: 'system:store',
+          });
+        }
+        const summary = blockers
           .map(
             (blocker) =>
               `${blocker.code}${blocker.detail === undefined ? '' : `/${blocker.detail}`}: ${blocker.message}`,
           )
           .join('; ');
-        const firstDetail = meta.publishBlockers[0]?.detail;
+        const firstDetail = blockers[0]?.detail;
         throw new LingyiError(
           ERROR.CANDIDATE_INVALID,
           `${assetId}@${targetVersion} has publish blockers: ${summary}`,
@@ -466,11 +504,15 @@ export class AssetStore {
         previousVersion === targetVersion &&
         currentStatus === 'published'
       ) {
+        const audit = await this.readPublishAudit(assetId, targetVersion);
         return {
           id: assetId,
           version: targetVersion,
           contentHash: meta.contentHash,
           publishedAt: entry?.publishedAt ?? publishedAt,
+          publishBlockers: [],
+          ...(candidate === null ? {} : { candidateId: candidate.candidateId }),
+          ...(audit === null ? {} : { publishAudit: audit }),
         };
       }
 
@@ -502,11 +544,26 @@ export class AssetStore {
       };
       await writeFileAtomic(this.pointerFile(assetId), `${JSON.stringify(pointer, null, 2)}\n`);
 
+      const audit = this.buildPublishAudit({
+        assetId,
+        version: targetVersion,
+        meta,
+        candidate,
+        publishedAt,
+      });
+      await this.writePublishAudit(audit);
+      if (candidate !== null) {
+        await this.candidates.recordPublish(candidate.candidateId, audit);
+      }
+
       return {
         id: assetId,
         version: targetVersion,
         contentHash: meta.contentHash,
         publishedAt,
+        publishBlockers: [],
+        ...(candidate === null ? {} : { candidateId: candidate.candidateId }),
+        publishAudit: audit,
         ...(updated.previousVersion === undefined
           ? {}
           : { previousVersion: updated.previousVersion }),
@@ -540,11 +597,14 @@ export class AssetStore {
 
       const previousVersion = asset?.currentVersion;
       if (previousVersion === targetVersion) {
+        const audit = await this.readPublishAudit(assetId, targetVersion);
         return {
           id: assetId,
           version: targetVersion,
           contentHash: meta.contentHash,
           publishedAt: entry.publishedAt ?? this.nowIso(),
+          publishBlockers: [],
+          ...(audit === null ? {} : { publishAudit: audit }),
         };
       }
 
@@ -573,11 +633,14 @@ export class AssetStore {
       };
       await writeFileAtomic(this.pointerFile(assetId), `${JSON.stringify(pointer, null, 2)}\n`);
 
+      const audit = await this.readPublishAudit(assetId, targetVersion);
       return {
         id: assetId,
         version: targetVersion,
         contentHash: meta.contentHash,
         publishedAt: updatedAt,
+        publishBlockers: [],
+        ...(audit === null ? {} : { publishAudit: audit }),
         ...(previousVersion === undefined ? {} : { previousVersion }),
       };
     });
@@ -678,11 +741,123 @@ export class AssetStore {
       files.push({ ...entry, data: new Uint8Array(data) });
     }
 
+    const status = await this.statusOf(assetId, targetVersion);
+    const candidate = await this.candidates.findByAsset({
+      assetId,
+      version: targetVersion,
+      contentHash: meta.contentHash,
+    });
+    if (candidate !== null) {
+      // GUI 与导出包都按 `candidate.json` 查找候选；它是审查视图，不进入版本内容哈希。
+      const data = new TextEncoder().encode(
+        `${JSON.stringify(workflowCandidateOf(candidate), null, 2)}\n`,
+      );
+      files.push({ path: 'candidate.json', sha256: sha256(data), bytes: data.byteLength, data });
+    }
     return {
       ...meta,
-      status: await this.statusOf(assetId, targetVersion),
+      // 审查记录存在时重算：保存时的 draft 阻塞项不应永远粘在版本上。
+      publishBlockers:
+        candidate === null
+          ? meta.publishBlockers
+          : publishBlockersFor(candidate, {
+              acknowledgedDangerousStepIds: candidate.review?.acknowledgedDangerousStepIds ?? [],
+            }),
+      status,
       files,
     };
+  }
+
+  /* ------------------------------------------------------------- publish audit */
+
+  private publishAuditFile(assetId: string, version: string): string {
+    return path.join(this.root, 'publish-audits', assetId, `${version}.json`);
+  }
+
+  /** 发布审计徽标；回滚只切换 CURRENT 指针，不删除审计（TRD §8.9）。 */
+  async readPublishAudit(id: string, version: string): Promise<PublishAuditBadge | null> {
+    const assetId = assertAssetId(id);
+    const targetVersion = assertVersion(version);
+    let raw: string;
+    try {
+      raw = await readFile(this.publishAuditFile(assetId, targetVersion), 'utf8');
+    } catch (error) {
+      if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) return null;
+      throw error;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (cause) {
+      throw new LingyiError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `publish audit is not valid JSON: ${assetId}@${targetVersion}`,
+        { cause },
+      );
+    }
+    const result = publishAuditBadgeSchema.safeParse(parsed);
+    if (!result.success) {
+      throw new LingyiError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `publish audit is malformed: ${assetId}@${targetVersion}`,
+      );
+    }
+    return result.data;
+  }
+
+  private async writePublishAudit(audit: PublishAuditBadge): Promise<void> {
+    await writeFileAtomic(
+      this.publishAuditFile(audit.assetId, audit.version),
+      `${JSON.stringify(audit, null, 2)}\n`,
+    );
+  }
+
+  private buildPublishAudit(input: {
+    assetId: string;
+    version: string;
+    meta: AssetVersionMeta;
+    candidate: CandidateRecord | null;
+    publishedAt: string;
+  }): PublishAuditBadge {
+    const { candidate, meta, publishedAt } = input;
+    const auditId = `pub_${sha256(
+      canonicalJson({
+        assetId: input.assetId,
+        version: input.version,
+        contentHash: meta.contentHash,
+        publishedAt,
+      }),
+    ).slice(0, 24)}`;
+    return publishAuditBadgeSchema.parse({
+      schemaVersion: 1,
+      auditId,
+      assetId: input.assetId,
+      version: input.version,
+      contentHash: meta.contentHash,
+      ...(candidate?.compileReport?.executableHash === undefined
+        ? {}
+        : { executableHash: candidate.compileReport.executableHash }),
+      publishedAt,
+      ...(candidate === null ? {} : { candidateId: candidate.candidateId }),
+      ...(candidate?.reviewRef === undefined ? {} : { reviewRef: candidate.reviewRef }),
+      ...(candidate?.review === undefined ? {} : { reviewerId: candidate.review.reviewerId }),
+      ...(candidate?.validation === undefined ? {} : { validation: { ...candidate.validation } }),
+      acknowledgedBadges: candidate?.review?.acknowledgedBadges ?? candidate?.badges ?? [],
+    });
+  }
+
+  /** 导出包文件：版本负载 + 发布审计徽标（发布后存在）。 */
+  async exportFiles(id: string, version: string): Promise<{ path: string; data: Uint8Array }[]> {
+    const asset = await this.get(id, version);
+    const files = asset.files.map((file) => ({ path: file.path, data: file.data }));
+    const audit = await this.readPublishAudit(id, version);
+    if (audit !== null) {
+      files.push({
+        path: 'publish-audit.json',
+        data: new TextEncoder().encode(`${JSON.stringify(audit, null, 2)}\n`),
+      });
+    }
+    return files;
   }
 
   async readPointer(id: string): Promise<AssetPointer | null> {
@@ -918,44 +1093,4 @@ export class AssetStore {
     index.assets[input.assetId] = existing;
     return existing;
   }
-}
-
-/**
- * 发布门：把 Candidate 的不可发布状态翻译成 `publishBlockers`。
- *
- * 只覆盖契约里能直接判定的项：迁移只读、已拒绝、编译拒绝、验证未全过。
- * 危险步骤授权与 Canary 由审查层补充（§5.7、§8.9）。
- */
-export function publishBlockersFor(candidate: WorkflowCandidate): PublishBlocker[] {
-  const blockers: PublishBlocker[] = [];
-  const badges: readonly ReviewBadge[] = candidate.badges;
-  if (candidate.origin === 'migration' || badges.includes('migration_read_only')) {
-    blockers.push({
-      code: ERROR.CANDIDATE_INVALID,
-      detail: 'migration_read_only',
-      message: 'migration candidates are read-only and cannot be published',
-    });
-  }
-  if (candidate.status === 'rejected') {
-    blockers.push({
-      code: ERROR.CANDIDATE_INVALID,
-      detail: 'candidate_rejected',
-      message: 'a rejected candidate cannot be published',
-    });
-  }
-  if (candidate.compileReport?.rejection !== undefined) {
-    blockers.push({
-      code: ERROR.CANDIDATE_INVALID,
-      detail: candidate.compileReport.rejection.detail,
-      message: `compile rejected the candidate: ${candidate.compileReport.rejection.code}/${candidate.compileReport.rejection.detail}`,
-    });
-  }
-  if (candidate.validation !== undefined && candidate.validation.passRate < 1) {
-    blockers.push({
-      code: ERROR.CANDIDATE_INVALID,
-      detail: 'validation_failed',
-      message: `validation pass rate is ${candidate.validation.passRate}, expected 1.0`,
-    });
-  }
-  return blockers;
 }

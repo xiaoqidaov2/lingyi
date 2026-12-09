@@ -31,12 +31,15 @@ function lastJson(output: string[]): unknown {
   return JSON.parse(output.join('\n'));
 }
 
-const compileOutput = z.object({ contentHash: z.string() });
+const compileOutput = z.object({ contentHash: z.string(), candidateId: z.string() });
 const listOutput = z.array(z.object({ id: z.string() }));
 const publishedOutput = z.object({ version: z.string(), previousVersion: z.string().optional() });
 const importedOutput = z.object({ ok: z.boolean(), skillId: z.string(), contentHash: z.string() });
 
-async function compileAsset(root: string, version = '0.1.0'): Promise<{ contentHash: string }> {
+async function compileAsset(
+  root: string,
+  version = '0.1.0',
+): Promise<{ contentHash: string; candidateId: string }> {
   const captured = capture();
   const code = await runCli(
     [
@@ -56,6 +59,15 @@ async function compileAsset(root: string, version = '0.1.0'): Promise<{ contentH
   );
   assert.equal(code, 0, captured.err.join('\n'));
   return compileOutput.parse(lastJson(captured.out));
+}
+
+async function approveAsset(root: string, candidateId: string): Promise<void> {
+  const captured = capture();
+  const code = await runCli(
+    ['--root', root, 'review', candidateId, '--approve', '--runs', '3', '--pass-rate', '1'],
+    { io: captured.io, now: NOW },
+  );
+  assert.equal(code, 0, captured.err.join('\n'));
 }
 
 test('compile saves a workflow asset and repeated compilation is idempotent', async (t) => {
@@ -126,7 +138,8 @@ test('list prints saved assets and rejects an unknown kind', async (t) => {
 
 test('publish switches the current version and refuses an unknown version', async (t) => {
   const root = await tempRoot(t);
-  await compileAsset(root);
+  const compiled = await compileAsset(root);
+  await approveAsset(root, compiled.candidateId);
 
   const published = capture();
   assert.equal(
@@ -146,9 +159,11 @@ test('publish switches the current version and refuses an unknown version', asyn
 
 test('rollback returns to the previous version and refuses an unknown version', async (t) => {
   const root = await tempRoot(t);
-  await compileAsset(root, '0.1.0');
+  const first = await compileAsset(root, '0.1.0');
+  await approveAsset(root, first.candidateId);
   await runCli(['--root', root, 'publish', 'wf.cli', '0.1.0'], { io: capture().io, now: NOW });
-  await compileAsset(root, '0.1.1');
+  const next = await compileAsset(root, '0.1.1');
+  await approveAsset(root, next.candidateId);
   const second = capture();
   assert.equal(
     await runCli(['--root', root, 'publish', 'wf.cli', '0.1.1'], { io: second.io, now: NOW }),
@@ -173,7 +188,8 @@ test('rollback returns to the previous version and refuses an unknown version', 
 
 test('export writes a zip and refuses an unknown asset', async (t) => {
   const root = await tempRoot(t);
-  await compileAsset(root);
+  const compiled = await compileAsset(root);
+  await approveAsset(root, compiled.candidateId);
   await runCli(['--root', root, 'publish', 'wf.cli', '0.1.0'], { io: capture().io, now: NOW });
 
   const out = path.join(root, 'wf.cli.zip');
@@ -203,7 +219,8 @@ test('export writes a zip and refuses an unknown asset', async (t) => {
 test('import restores an exported package and rejects a non-package file', async (t) => {
   const sourceRoot = await tempRoot(t);
   const targetRoot = await tempRoot(t);
-  await compileAsset(sourceRoot);
+  const compiled = await compileAsset(sourceRoot);
+  await approveAsset(sourceRoot, compiled.candidateId);
   await runCli(['--root', sourceRoot, 'publish', 'wf.cli', '0.1.0'], {
     io: capture().io,
     now: NOW,
