@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AssertionEvaluator } from '../../src/core/loop/ports.js';
 import { StateChangeVerifier } from '../../src/app/probe-verifier.js';
+import type { AssertionEvaluator } from '../../src/core/loop/ports.js';
 import { assertion, assertionResult, makeFrame } from '../loop/fixtures.js';
 
 /**
@@ -23,9 +23,7 @@ function evaluator(script: Script): { inner: AssertionEvaluator; seen: string[] 
         const outcome = script(args.frame);
         return {
           passed: outcome.passed,
-          results: outcome.passed
-            ? [assertionResult(0, true)]
-            : [assertionResult(0, false)],
+          results: outcome.passed ? [assertionResult(0, true)] : [assertionResult(0, false)],
         };
       },
     },
@@ -36,7 +34,10 @@ const before = makeFrame(1);
 const after = makeFrame(2);
 
 test('an assertion that only holds after the click verifies the state change', async () => {
-  const { inner, seen } = evaluator((frame) => ({ passed: frame.contentHash === after.contentHash, results: [] }));
+  const { inner, seen } = evaluator((frame) => ({
+    passed: frame.contentHash === after.contentHash,
+    results: [],
+  }));
   const verifier = new StateChangeVerifier({ evaluator: inner });
 
   const verdict = await verifier.verifyStateChanged({

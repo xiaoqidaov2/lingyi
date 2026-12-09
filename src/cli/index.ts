@@ -1,730 +1,419 @@
+#!/usr/bin/env node
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
-import type { ProbeEnvironment } from '../app/probe.js';
-import type { IntegrityLevel, WindowSummary } from '../contracts/device.js';
-import type { GameProfile } from '../contracts/game.js';
-import type { RunEvent } from '../contracts/run.js';
-import type { Assertion } from '../contracts/workflow.js';
-import { assertionSchema } from '../contracts/workflow.js';
-import type { Clock, EventSink } from '../core/loop/ports.js';
-import {
-  buildRunRequest,
-  type CliPorts,
-  createCliPorts,
-  gameProfileRefOf,
-  preflightKeyHash,
-  readGameProfile,
-  runComposition,
-} from './composition.js';
+import { ERROR, LingyiError } from '../contracts/errors.js';
+import { type Trace, traceSchema } from '../contracts/trace.js';
+import { compile } from '../core/compiler/compile.js';
+import { AssetStore } from '../core/store/asset-store.js';
+import { exportPackage, importPackage } from '../core/store/package-io.js';
 
 /**
- * 灵弈 CLI：唯一能把「一次运行」跑起来的入口。
+ * `lingyi` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
  *
- * 命令：
- *   run --executable <path> --game-profile <file> --goal <text> --data-root <dir>
- *       --allow-root <dir> [--goal-assertion <json>]... [--dry-run] [options]
+ * 七个命令：`run`、`compile`、`list`、`publish`、`rollback`、`export`、`import`。
+ * 退出码只有 0（成功）与 1（失败）；失败先打印错误码，再打印可读原因。
  *
- * `--dry-run` 只做预检：读档案、校验请求、读设备能力与窗口列表、列表模型、
- * 算探测缓存键；不启动、不绑定、不发输入。退出码 0 表示每一项都通过。
- *
- * 真实运行会先 `ensureBoundWindow`（必要时启动程序），再绑定、探测，最后跑
- * observe/decide/guard/act/verify/record/terminate 七步循环。运行事件逐条打印。
+ * `run` 需要组合根（Issue #25）把设备、模型、观察与授权接起来。本入口不复制那套
+ * 装配：默认实现按需加载同目录的 `composition.js` 并调用其 `runOnce()`。组合根尚未
+ * 合并时命令明确失败，不假装跑过一次。
  */
 
-const COMMANDS = ['run'] as const;
-
-export type RunOptions = {
-  readonly executable: string;
-  readonly executableArgs?: readonly string[];
-  readonly gameProfilePath: string;
-  readonly goal: string;
-  readonly taskGoalType: string;
-  readonly dataRoot: string;
-  readonly allowRoots: readonly string[];
-  readonly goalAssertions: readonly Assertion[];
-  readonly dryRun: boolean;
-  readonly modelId: string;
-  readonly baseUrl?: string;
-  readonly apiKeyFile?: string;
-  readonly endpointId?: string;
-  readonly hostIntegrity?: IntegrityLevel;
-  readonly unattended: boolean;
-  readonly progressFields: readonly string[];
-  readonly maxSteps: number;
-  readonly maxDurationMs: number;
-  readonly maxTokens: number;
-  readonly settleMs: number;
-  readonly recognizer: 'none';
-  readonly foreground: boolean;
+export type CliIO = {
+  out(line: string): void;
+  err(line: string): void;
 };
 
-const USAGE = `usage: lingyi run --executable <path> --game-profile <file> --goal <text> \\
-                      --data-root <dir> [--allow-root <dir>]... \\
-                      [--goal-assertion <json>]... [options]
+export type RunCommandArgs = {
+  readonly root: string;
+  readonly executable: string;
+  readonly goal: string;
+};
 
-required
-  --executable <path>       game executable (also added to the launch allow list)
-  --exe-arg <arg>           one argument passed to the executable (repeatable)
-  --game-profile <file>     validated GameProfile JSON (docs/g0-evidence/game-profile.json)
-  --goal <text>             what this run should achieve
-  --data-root <dir>         frames, traces and checkpoints live under this folder
+export type RunExecutor = (args: RunCommandArgs) => Promise<number>;
 
-goal
-  --goal-assertion <json>   one goal assertion (repeatable; at least one required)
-  --task-goal-type <text>   goal.taskGoalType (default: custom)
+export type CliDeps = {
+  readonly io?: CliIO;
+  readonly createStore?: (root: string) => AssetStore;
+  readonly now?: () => Date;
+  readonly run?: RunExecutor;
+};
 
-model (OpenAI-compatible endpoint)
-  --model <auto|id>         model id (default: auto)
-  --base-url <url>          endpoint base URL
-  --endpoint-id <id>        local endpoint id used in the model profile
-  --api-key-file <file>     read the API key from a file
+type Flags = Map<string, string>;
 
-run
-  --dry-run                 preflight only: no launch, no bind, no input
-  --host-integrity <level>  untrusted|low|medium|high|system (required for a real run)
-  --unattended              deny irreversible/dangerous actions instead of asking
-  --allow-root <dir>        host action root (repeatable; default: --data-root)
-  --progress-field <name>   ledger field that proves progress (repeatable)
-  --max-steps <n>           step budget (default 12)
-  --max-duration-ms <n>     duration budget (default 600000)
-  --max-tokens <n>          token budget (default 200000)
-  --settle-ms <n>           wait after an input before the verification frame
-  --recognizer <none>       recognition engine (this build ships none)
-  --foreground              allow foreground input for this run
+type ParsedArgs = {
+  command: string;
+  positionals: string[];
+  flags: Flags;
+};
+
+const USAGE = `lingyi — 本地资产生命周期
+
+用法:
+  lingyi run --executable <path> --goal <text>
+  lingyi compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
+  lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
+  lingyi publish <id> <version>
+  lingyi rollback <id> <version>
+  lingyi export <id> <version> --out <file>
+  lingyi import <file>
+
+全局:
+  --root <dir>   数据根，默认 $LINGYI_DATA_ROOT 或当前目录
+  --help         显示本帮助
 `;
 
 class UsageError extends Error {}
 
-function takeValue(argv: readonly string[], index: number, flag: string): string {
-  const value = argv[index];
-  if (value === undefined || value.startsWith('--')) {
-    throw new UsageError(`${flag} needs a value`);
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const flags: Flags = new Map();
+  let command: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === undefined) continue;
+    if (arg === '--help' || arg === '-h') {
+      flags.set('help', 'true');
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      const body = arg.slice(2);
+      const equals = body.indexOf('=');
+      if (equals >= 0) {
+        flags.set(body.slice(0, equals), body.slice(equals + 1));
+        continue;
+      }
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('--')) {
+        flags.set(body, 'true');
+        continue;
+      }
+      flags.set(body, value);
+      index += 1;
+      continue;
+    }
+    if (command === undefined) command = arg;
+    else positionals.push(arg);
+  }
+  if (command === undefined) {
+    if (flags.has('help')) return { command: 'help', positionals, flags };
+    throw new UsageError('缺少命令');
+  }
+  return { command, positionals, flags };
+}
+
+function requireFlag(flags: Flags, name: string): string {
+  const value = flags.get(name);
+  if (value === undefined || value === 'true' || value.length === 0) {
+    throw new UsageError(`缺少 --${name}`);
   }
   return value;
 }
 
-/** 原样取值：`--exe-arg --rendering-driver` 这种以 `--` 开头的参数也要能传。 */
-function takeRawValue(argv: readonly string[], index: number, flag: string): string {
-  const value = argv[index];
-  if (value === undefined) throw new UsageError(`${flag} needs a value`);
-  return value;
+function optionalFlag(flags: Flags, name: string): string | undefined {
+  const value = flags.get(name);
+  return value === undefined || value === 'true' ? undefined : value;
 }
 
-function positiveInt(raw: string, flag: string): number {
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new UsageError(`${flag} must be a positive integer, got ${raw}`);
-  }
-  return value;
+function resolveRoot(flags: Flags, cwd: string): string {
+  return path.resolve(cwd, optionalFlag(flags, 'root') ?? process.env.LINGYI_DATA_ROOT ?? '.');
 }
 
-const INTEGRITY_LEVELS = ['untrusted', 'low', 'medium', 'high', 'system'] as const;
-
-function integrityLevel(raw: string): IntegrityLevel {
-  const match = INTEGRITY_LEVELS.find((level) => level === raw);
-  if (match === undefined) {
-    throw new UsageError(`--host-integrity must be one of ${INTEGRITY_LEVELS.join('|')}`);
-  }
-  return match;
+function isMissingComposition(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'ERR_MODULE_NOT_FOUND' &&
+    String('message' in error ? error.message : '').includes('composition')
+  );
 }
 
-function parseAssertion(raw: string): Assertion {
-  let value: unknown;
+async function defaultRun(args: RunCommandArgs): Promise<number> {
+  // 静态 import 会拖慢其它六个命令的启动；`run` 是唯一需要组合根的。
+  const specifier = './run.js';
   try {
-    value = JSON.parse(raw);
-  } catch (error) {
-    throw new UsageError(`--goal-assertion is not JSON: ${String(error)}`);
-  }
-  const parsed = assertionSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new UsageError(
-      `--goal-assertion does not match the assertion contract: ${parsed.error.issues
-        .map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`)
-        .join('; ')}`,
-    );
-  }
-  return parsed.data;
-}
-
-export function parseArgs(argv: readonly string[]): RunOptions {
-  const command = argv[0];
-  if (command === '--help' || command === '-h') throw new UsageError('help');
-  if (command === undefined) throw new UsageError('missing command');
-  if (!(COMMANDS as readonly string[]).includes(command)) {
-    throw new UsageError(`unknown command: ${command}`);
-  }
-
-  const goalAssertions: Assertion[] = [];
-  const allowRoots: string[] = [];
-  const progressFields: string[] = [];
-  const executableArgs: string[] = [];
-  let executable: string | undefined;
-  let gameProfilePath: string | undefined;
-  let goal: string | undefined;
-  let dataRoot: string | undefined;
-  let modelId = 'auto';
-  let baseUrl: string | undefined;
-  let apiKeyFile: string | undefined;
-  let endpointId: string | undefined;
-  let hostIntegrity: IntegrityLevel | undefined;
-  let taskGoalType = 'custom';
-  let dryRun = false;
-  let unattended = false;
-  let recognizer: 'none' = 'none';
-  let foreground = false;
-  let maxSteps = 12;
-  let maxDurationMs = 600_000;
-  let maxTokens = 200_000;
-  let settleMs = 0;
-
-  for (let index = 1; index < argv.length; index += 1) {
-    const flag = argv[index];
-    switch (flag) {
-      case '--executable':
-        executable = takeValue(argv, ++index, '--executable');
-        break;
-      case '--exe-arg':
-        executableArgs.push(takeRawValue(argv, ++index, '--exe-arg'));
-        break;
-      case '--game-profile':
-        gameProfilePath = takeValue(argv, ++index, '--game-profile');
-        break;
-      case '--goal':
-        goal = takeValue(argv, ++index, '--goal');
-        break;
-      case '--task-goal-type':
-        taskGoalType = takeValue(argv, ++index, '--task-goal-type');
-        break;
-      case '--data-root':
-        dataRoot = takeValue(argv, ++index, '--data-root');
-        break;
-      case '--allow-root':
-        allowRoots.push(takeValue(argv, ++index, '--allow-root'));
-        break;
-      case '--goal-assertion':
-        goalAssertions.push(parseAssertion(takeValue(argv, ++index, '--goal-assertion')));
-        break;
-      case '--progress-field':
-        progressFields.push(takeValue(argv, ++index, '--progress-field'));
-        break;
-      case '--model':
-        modelId = takeValue(argv, ++index, '--model');
-        break;
-      case '--base-url':
-        baseUrl = takeValue(argv, ++index, '--base-url');
-        break;
-      case '--api-key-file':
-        apiKeyFile = takeValue(argv, ++index, '--api-key-file');
-        break;
-      case '--endpoint-id':
-        endpointId = takeValue(argv, ++index, '--endpoint-id');
-        break;
-      case '--host-integrity':
-        hostIntegrity = integrityLevel(takeValue(argv, ++index, '--host-integrity'));
-        break;
-      case '--max-steps':
-        maxSteps = positiveInt(takeValue(argv, ++index, '--max-steps'), '--max-steps');
-        break;
-      case '--max-duration-ms':
-        maxDurationMs = positiveInt(
-          takeValue(argv, ++index, '--max-duration-ms'),
-          '--max-duration-ms',
-        );
-        break;
-      case '--max-tokens':
-        maxTokens = positiveInt(takeValue(argv, ++index, '--max-tokens'), '--max-tokens');
-        break;
-      case '--settle-ms': {
-        const raw = takeValue(argv, ++index, '--settle-ms');
-        const value = Number(raw);
-        if (!Number.isInteger(value) || value < 0) {
-          throw new UsageError(`--settle-ms must be a non-negative integer, got ${raw}`);
-        }
-        settleMs = value;
-        break;
-      }
-      case '--recognizer': {
-        const value = takeValue(argv, ++index, '--recognizer');
-        if (value !== 'none') {
-          throw new UsageError('this build has no recognition engine; --recognizer none');
-        }
-        recognizer = 'none';
-        break;
-      }
-      case '--dry-run':
-        dryRun = true;
-        break;
-      case '--unattended':
-        unattended = true;
-        break;
-      case '--foreground':
-        foreground = true;
-        break;
-      case '--help':
-      case '-h':
-        throw new UsageError('help');
-      default:
-        throw new UsageError(`unknown option: ${flag ?? ''}`);
+    const module = (await import(specifier)) as Record<string, unknown>;
+    const main = module.main;
+    if (typeof main !== 'function') {
+      throw new Error('run.js must export main(argv): Promise<number>');
     }
-  }
-
-  if (executable === undefined) throw new UsageError('--executable is required');
-  if (gameProfilePath === undefined) throw new UsageError('--game-profile is required');
-  if (goal === undefined) throw new UsageError('--goal is required');
-  if (dataRoot === undefined) throw new UsageError('--data-root is required');
-  if (goalAssertions.length === 0) {
-    throw new UsageError('at least one --goal-assertion is required (a run needs a goal check)');
-  }
-  if (!dryRun && hostIntegrity === undefined) {
-    throw new UsageError(
-      '--host-integrity is required for a real run: the device port cannot read the host ' +
-        'process integrity level (untrusted|low|medium|high|system)',
-    );
-  }
-
-  return {
-    executable,
-    ...(executableArgs.length === 0 ? {} : { executableArgs }),
-    gameProfilePath,
-    goal,
-    taskGoalType,
-    dataRoot,
-    allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
-    goalAssertions,
-    dryRun,
-    modelId,
-    ...(baseUrl === undefined ? {} : { baseUrl }),
-    ...(apiKeyFile === undefined ? {} : { apiKeyFile }),
-    ...(endpointId === undefined ? {} : { endpointId }),
-    ...(hostIntegrity === undefined ? {} : { hostIntegrity }),
-    unattended,
-    progressFields,
-    maxSteps,
-    maxDurationMs,
-    maxTokens,
-    settleMs,
-    recognizer,
-    foreground,
-  };
-}
-
-/* ------------------------------------------------------------------ printing */
-
-function line(label: string, value: string): void {
-  console.log(`  ${label.padEnd(22)} ${value}`);
-}
-
-function describeEvent(event: RunEvent): string {
-  switch (event.type) {
-    case 'run.started':
-      return `mode=${event.mode}`;
-    case 'run.state':
-      return `${event.from} -> ${event.to}${event.reason === undefined ? '' : ` (${event.reason})`}`;
-    case 'probe.completed':
-      return `input=${event.inputMode} capture=${event.captureMode} cacheHit=${String(event.cacheHit)}`;
-    case 'observe.completed':
-      return `assertions=${event.assertions.filter((item) => item.passed).length}/${event.assertions.length} ledgerDiff=${event.ledgerDiff.length}`;
-    case 'context.assembled':
-      return `tokens=${event.totalTokens} compressed=${String(event.compressed)}`;
-    case 'model.called':
-      return `call=${event.callId} usage=${event.usage.inputTokens ?? '?'}/${event.usage.outputTokens ?? '?'}`;
-    case 'decision.ready':
-      return `source=${event.source} action=${event.action.kind}`;
-    case 'guard.rejected':
-      return `check=${event.check} code=${event.code}${event.detail === undefined ? '' : ` detail=${event.detail}`}`;
-    case 'authorization.required':
-      return `sideEffect=${event.sideEffect}`;
-    case 'action.dispatched':
-      return `input=${event.inputMode} sideEffect=${event.sideEffect} dispatchMs=${event.dispatchMs}`;
-    case 'verify.completed':
-      return `passed=${String(event.passed)} attempt=${event.attempt}`;
-    case 'no_progress.detected':
-      return `steps=${event.windowStepCount} repeated=${event.repeatedActionCount}`;
-    case 'side_effect.interrupted':
-      return `status=${event.pendingSideEffect.status}`;
-    case 'checkpoint.written':
-      return `seq=${event.seq}`;
-    case 'budget.updated':
-      return `steps=${event.stepsUsed} tokens=${event.tokensUsed} durationMs=${event.durationMs}`;
-    case 'run.ended':
-      return `terminal=${event.terminal}${event.reason === undefined ? '' : ` reason=${event.reason}`}${event.errorCode === undefined ? '' : ` code=${event.errorCode}`}`;
+    // `run` 的实现（Issue #25）读的是 argv 形式的旗标；这里把三个已知项翻译回去。
+    const argv = [
+      'run',
+      '--executable',
+      args.executable,
+      '--goal',
+      args.goal,
+      '--data-root',
+      args.root,
+      '--allow-root',
+      args.root,
+    ];
+    return await (main as (argv: readonly string[]) => Promise<number>)(argv);
+  } catch (error) {
+    if (isMissingComposition(error)) {
+      throw new Error('run is not wired in this build: src/cli/run.ts is missing');
+    }
+    throw error;
   }
 }
 
-function eventPrinter(): EventSink & { count: number } {
-  const sink = {
-    count: 0,
-    emit(event: RunEvent): void {
-      sink.count += 1;
-      console.log(
-        `[${String(event.state).padEnd(14)}] ${event.type.padEnd(24)} ${describeEvent(event)}`,
-      );
-    },
-  };
-  return sink;
-}
+/* ------------------------------------------------------------------ commands */
 
-const clock: Clock = { now: () => Date.now() };
+async function commandCompile(
+  flags: Flags,
+  store: AssetStore,
+  now: () => Date,
+  io: CliIO,
+): Promise<number> {
+  const tracePath = requireFlag(flags, 'trace');
+  const out = requireFlag(flags, 'out');
+  const version = optionalFlag(flags, 'version') ?? '0.1.0';
+  const name = optionalFlag(flags, 'name') ?? out;
+  const progressFields = (optionalFlag(flags, 'progress-fields') ?? '')
+    .split(',')
+    .map((field) => field.trim())
+    .filter((field) => field.length > 0);
 
-/* ------------------------------------------------------------------ dry run */
-
-function printGameProfile(profile: GameProfile): void {
-  console.log('game profile');
-  line('id', profile.id);
-  line('version', profile.version);
-  line('contentHash', profile.contentHash);
-  line('exe', profile.exeIdentity.pathStem);
-  line('windowClass', profile.windowClass ?? '(not declared)');
-  line('windowMode', profile.windowMode.join('|'));
-  line(
-    'referenceClientArea',
-    `${profile.referenceClientArea.width}x${profile.referenceClientArea.height} @${profile.dpi}dpi`,
-  );
-  line(
-    'screenshotSpace',
-    profile.screenshotSpace === undefined
-      ? '(not declared)'
-      : `${profile.screenshotSpace.width}x${profile.screenshotSpace.height}`,
-  );
-  line('probeTargets', String(profile.probeTargets?.length ?? 0));
-  line('dangerousElements', String(profile.dangerousElements?.length ?? 0));
-}
-
-/** 在窗口列表里挑出档案对应的窗口；只看进程名与类名，不猜。 */
-function findWindow(
-  windows: readonly WindowSummary[],
-  profile: GameProfile,
-): WindowSummary | undefined {
-  const processName = profile.exeIdentity.pathStem.toLowerCase();
-  return windows.find(
-    (summary) =>
-      summary.processName.toLowerCase() === processName &&
-      (profile.windowClass === undefined || summary.className === profile.windowClass),
-  );
-}
-
-async function dryRun(options: RunOptions): Promise<number> {
-  const problems: string[] = [];
-  const profile = await readGameProfile(options.gameProfilePath);
-  printGameProfile(profile);
-
-  console.log('\nrequest');
-  line('mode', 'explore');
-  line('goal', options.goal);
-  line('taskGoalType', options.taskGoalType);
-  line('goalAssertions', String(options.goalAssertions.length));
-  line(
-    'budget',
-    `steps=${options.maxSteps} duration=${options.maxDurationMs}ms tokens=${options.maxTokens}`,
-  );
-  line('windowBindingId', '(filled from the binding at run time)');
-
-  console.log('\nstores');
-  line('dataRoot', options.dataRoot);
-  line('frames', `${options.dataRoot}/frames`);
-  line('traces', `${options.dataRoot}/traces/<runId>/trace.jsonl`);
-  line('checkpoints', `${options.dataRoot}/checkpoints/<runId>`);
-  line('allowRoots', options.allowRoots.join(', '));
-
-  let ports: CliPorts | undefined;
+  let trace: Trace;
   try {
-    ports = await createCliPorts({
-      dataRoot: options.dataRoot,
-      allowRoots: options.allowRoots,
-      executable: options.executable,
-      model: {
-        ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
-        ...(options.apiKeyFile === undefined ? {} : { apiKeyFile: options.apiKeyFile }),
-        ...(options.endpointId === undefined ? {} : { endpointId: options.endpointId }),
-        modelId: options.modelId,
-      },
-      events: { emit: () => undefined },
-      clock,
-      unattended: options.unattended,
-      hostIntegrity: options.hostIntegrity ?? 'medium',
-      probeTargets: profile.probeTargets ?? [],
-      gameProfileRef: gameProfileRefOf(profile),
-      recognizer: options.recognizer,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.log('\nports');
-    line('state', `FAILED — ${message}`);
-    problems.push(`ports: ${message}`);
-  }
-
-  if (ports !== undefined) {
-    const capabilities = ports.ports.device.capabilities();
-    console.log('\ndevice');
-    line(
-      'maaFramework',
-      `${capabilities.maaFrameworkVersion.major}.${capabilities.maaFrameworkVersion.minor}.${capabilities.maaFrameworkVersion.patch}`,
-    );
-    line('piVersion', capabilities.piVersion);
-    line('binding', `${capabilities.binding.package}@${capabilities.binding.version}`);
-    line('windowsBuild', capabilities.windowsBuild);
-    line('captureModes', capabilities.captureModes.join('|'));
-    line('inputModes', capabilities.inputModes.join('|'));
-
-    let window: WindowSummary | undefined;
-    try {
-      const windows = await ports.ports.device.listWindows({
-        gameProfileRef: gameProfileRefOf(profile),
-        processName: profile.exeIdentity.pathStem,
-        ...(profile.windowClass === undefined ? {} : { className: profile.windowClass }),
-        includeMinimized: true,
-      });
-      window = findWindow(windows, profile);
-      console.log('\nwindow');
-      if (window === undefined) {
-        line('state', 'not running (a real run would launch it)');
-      } else {
-        line('hwnd', window.hwndHex);
-        line('pid', String(window.pid));
-        line('className', window.className);
-        line('clientArea', `${window.clientArea.width}x${window.clientArea.height}`);
-        line('dpi', String(window.dpi));
-      }
-    } catch (error) {
-      console.log('\nwindow');
-      line('state', `not running (${error instanceof Error ? error.message : String(error)})`);
-    }
-
-    console.log('\nprobe');
-    line('hostIntegrity', options.hostIntegrity ?? '(not declared; required for a real run)');
-    line('gameIntegrity', '(read from the game process at run time)');
-    line('cache', 'in-memory; every process starts cold');
-    line('displayHandleResolution', 'matched (declared by the composition root)');
-    line('contentProtected', 'false (declared by the composition root)');
-    if (window === undefined) {
-      line('cacheKeyHash', '(needs a bound window: monitor, client area, dpi)');
-    } else if (options.hostIntegrity === undefined) {
-      line('cacheKeyHash', '(needs --host-integrity)');
-    } else {
-      // 只读预检：不绑定，用窗口摘要 + 档案凑出键所需的全部字段，键里没有 bindingId。
-      const environment: ProbeEnvironment = {
-        hostIntegrity: options.hostIntegrity,
-        gameIntegrity: options.hostIntegrity,
-        displayHandleResolution: 'matched',
-        contentProtected: false,
-      };
-      try {
-        const hash = preflightKeyHash({
-          binding: {
-            bindingId: 'preflight',
-            hwndHex: window.hwndHex,
-            pid: window.pid,
-            title: window.title,
-            className: window.className,
-            processName: window.processName,
-            clientArea: window.clientArea,
-            dpi: window.dpi,
-            windowMode: profile.windowMode[0] ?? 'windowed',
-            minimized: window.minimized,
-            boundAt: new Date(clock.now()).toISOString(),
-          },
-          gameProfileRef: gameProfileRefOf(profile),
-          capabilities,
-          environment,
-        });
-        line('cacheKeyHash', `${hash} (preflight: windowMode and integrity not measured)`);
-      } catch (error) {
-        problems.push(`probe cache key: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-
-    console.log('\nmodel');
-    line('endpointId', ports.model.endpointId);
-    line('modelId', ports.model.modelId);
-    line('imageInput', String(ports.model.imageInput));
-    line('contextWindowTokens', String(ports.model.contextWindowTokens));
-    line('offered', ports.model.offered.join(', ') || '(none)');
-
-    console.log('\nrecognizer');
-    line('mode', `${ports.recognizer} (no OCR/template/element hits; pixel assertions still work)`);
-
-    await ports.close();
-  }
-
-  console.log('\nvalidation');
-  if (ports === undefined) {
-    line('request', 'not validated: the model port did not build');
-  } else {
-    const request = buildRunRequest(
-      {
-        dataRoot: options.dataRoot,
-        allowRoots: options.allowRoots,
-        gameProfileRef: gameProfileRefOf(profile),
-        goal: { text: options.goal, taskGoalType: options.taskGoalType },
-        goalAssertions: options.goalAssertions,
-        budget: {
-          maxSteps: options.maxSteps,
-          maxDurationMs: options.maxDurationMs,
-          maxTokens: options.maxTokens,
-        },
-        progressFields: options.progressFields,
-        modelProfileId: ports.ports.model.profile.id,
-      },
-      'dry-run',
-    );
-    line(
-      'request',
-      `valid (mode=${request.mode}, assertions=${request.goalAssertions.length}, modelProfile=${request.modelProfileId ?? '?'})`,
+    trace = traceSchema.parse(JSON.parse(await readFile(tracePath, 'utf8')));
+  } catch (cause) {
+    if (cause instanceof LingyiError) throw cause;
+    throw new LingyiError(
+      ERROR.CONTRACT_VALIDATION_FAILED,
+      `cannot read or parse trace ${tracePath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
     );
   }
-  line('gameProfile', 'valid (schemaVersion 1)');
 
-  if (problems.length > 0) {
-    console.log('\ndry-run FAILED');
-    for (const problem of problems) console.log(`  - ${problem}`);
+  const result = compile(trace, {
+    workflowId: out,
+    workflowName: name,
+    version,
+    createdAt: now().toISOString(),
+    origin: 'compile',
+    ...(progressFields.length === 0 ? {} : { confirmedProgressFields: progressFields }),
+  });
+  if (!result.ok) {
+    io.err(`${result.code}/${result.detail}: compile rejected ${tracePath}`);
     return 1;
   }
-  console.log('\ndry-run OK (nothing launched, bound or clicked)');
+
+  const record = await store.saveCandidate(result.candidate);
+  io.out(
+    JSON.stringify(
+      {
+        id: record.assetId,
+        version: record.version,
+        contentHash: record.contentHash,
+        candidateId: result.candidate.candidateId,
+        publishBlockers: record.publishBlockers,
+      },
+      null,
+      2,
+    ),
+  );
   return 0;
 }
 
-/* ---------------------------------------------------------------- real run */
-
-async function realRun(options: RunOptions): Promise<number> {
-  const profile = await readGameProfile(options.gameProfilePath);
-  const printer = eventPrinter();
-  const controller = new AbortController();
-
-  const ports = await createCliPorts({
-    dataRoot: options.dataRoot,
-    allowRoots: options.allowRoots,
-    executable: options.executable,
-    model: {
-      ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
-      ...(options.apiKeyFile === undefined ? {} : { apiKeyFile: options.apiKeyFile }),
-      ...(options.endpointId === undefined ? {} : { endpointId: options.endpointId }),
-      modelId: options.modelId,
-    },
-    events: printer,
-    clock,
-    unattended: options.unattended,
-    hostIntegrity: options.hostIntegrity ?? 'medium',
-    probeTargets: profile.probeTargets ?? [],
-    gameProfileRef: gameProfileRefOf(profile),
-    recognizer: options.recognizer,
-    ...(options.unattended
-      ? {}
-      : {
-          confirm: async (): Promise<boolean> => {
-            // 没有交互式确认通道时按拒绝处理（PRD §8.2）；CLI 是值守启动，但不假装有人回答。
-            console.log('authorization requested; no interactive channel in the CLI, refusing');
-            return false;
-          },
-        }),
-  });
-
-  process.once('SIGINT', () => {
-    console.log('\ninterrupt: cancelling the run');
-    ports.ports.device.cancel('user_stop');
-    controller.abort();
-  });
-
-  try {
-    const outcome = await runComposition({
-      config: {
-        dataRoot: options.dataRoot,
-        allowRoots: options.allowRoots,
-        gameProfileRef: gameProfileRefOf(profile),
-        goal: { text: options.goal, taskGoalType: options.taskGoalType },
-        goalAssertions: options.goalAssertions,
-        budget: {
-          maxSteps: options.maxSteps,
-          maxDurationMs: options.maxDurationMs,
-          maxTokens: options.maxTokens,
-        },
-        progressFields: options.progressFields,
-        modelProfileId: ports.ports.model.profile.id,
-        settleMs: options.settleMs,
-        ...(options.foreground
-          ? {
-              foregroundConsent: {
-                grantedAt: new Date(clock.now()).toISOString(),
-                scope: 'cli-run',
-              },
-            }
-          : {}),
-        onObservationFailure: (failure) => {
-          console.error(`[observe] recognition failed: ${failure.message}`);
-        },
-      },
-      ports: ports.ports,
-      launch: {
-        executable: options.executable,
-        ...(options.executableArgs === undefined ? {} : { args: options.executableArgs }),
-      },
-      signal: controller.signal,
-    });
-
-    console.log('\nresult');
-    line('runId', outcome.result.runId);
-    line('terminal', outcome.result.terminal);
-    line('reason', outcome.result.reason ?? '(none)');
-    line('errorCode', outcome.result.errorCode ?? '(none)');
-    line('steps', String(outcome.result.steps));
-    line('modelCalls', String(outcome.result.modelCalls));
-    line('launched', String(outcome.launched));
-    line('binding', `${outcome.binding.bindingId} pid=${outcome.binding.pid}`);
-    line('trace', outcome.tracePath);
-    line('checkpoints', outcome.checkpointRoot);
-    line('frames', outcome.frameRoot);
-    line('events', String(printer.count));
-
-    return outcome.result.terminal === 'Done' ? 0 : 1;
-  } finally {
-    await ports.close();
+async function commandList(flags: Flags, store: AssetStore, io: CliIO): Promise<number> {
+  const kind = optionalFlag(flags, 'kind');
+  if (kind !== undefined && kind !== 'workflow' && kind !== 'skill' && kind !== 'profile') {
+    throw new UsageError(`--kind must be workflow, skill or profile, got ${kind}`);
   }
+  const status = optionalFlag(flags, 'status');
+  if (
+    status !== undefined &&
+    status !== 'candidate' &&
+    status !== 'published' &&
+    status !== 'stale' &&
+    status !== 'archived'
+  ) {
+    throw new UsageError(`--status is not a known value: ${status}`);
+  }
+  const assets = await store.list({
+    ...(kind === undefined ? {} : { kind }),
+    ...(status === undefined ? {} : { status }),
+  });
+  io.out(JSON.stringify(assets, null, 2));
+  return 0;
 }
 
-/* -------------------------------------------------------------------- entry */
+async function commandPublish(
+  positionals: string[],
+  store: AssetStore,
+  io: CliIO,
+): Promise<number> {
+  const [id, version] = positionals;
+  if (id === undefined || version === undefined) {
+    throw new UsageError('用法: lingyi publish <id> <version>');
+  }
+  const ref = await store.publish(id, version);
+  io.out(JSON.stringify(ref, null, 2));
+  return 0;
+}
 
-export async function main(argv: readonly string[]): Promise<number> {
-  let options: RunOptions;
+async function commandRollback(
+  positionals: string[],
+  store: AssetStore,
+  io: CliIO,
+): Promise<number> {
+  const [id, version] = positionals;
+  if (id === undefined || version === undefined) {
+    throw new UsageError('用法: lingyi rollback <id> <version>');
+  }
+  const ref = await store.rollback(id, version);
+  io.out(JSON.stringify(ref, null, 2));
+  return 0;
+}
+
+async function commandExport(
+  positionals: string[],
+  flags: Flags,
+  store: AssetStore,
+  io: CliIO,
+): Promise<number> {
+  const [id, version] = positionals;
+  if (id === undefined || version === undefined) {
+    throw new UsageError('用法: lingyi export <id> <version> --out <file>');
+  }
+  const out = requireFlag(flags, 'out');
+  const asset = await store.get(id, version);
+  const exported = exportPackage(
+    asset.assetId,
+    asset.version,
+    asset.files.map((file) => ({ path: file.path, data: file.data })),
+  );
+  await writeFile(out, exported.bytes);
+  io.out(
+    JSON.stringify(
+      {
+        path: path.resolve(out),
+        bytes: exported.bytes.byteLength,
+        packageSha256: exported.checks.packageSha256,
+      },
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
+async function commandImport(positionals: string[], store: AssetStore, io: CliIO): Promise<number> {
+  const [file] = positionals;
+  if (file === undefined) throw new UsageError('用法: lingyi import <file>');
+  const bytes = new Uint8Array(await readFile(file));
+  const imported = importPackage(bytes, { source: path.basename(file) });
+  if (!imported.result.ok) {
+    const failure = imported.result.checks.find((check) => !check.passed);
+    const code = failure?.code ?? ERROR.SKILL_PACKAGE_INVALID;
+    io.err(
+      `${code}${failure?.detail === undefined ? '' : `/${failure.detail}`}: ${imported.result.warnings.join('; ')}`,
+    );
+    return 1;
+  }
+  const id = imported.result.skillId;
+  const version = imported.result.version;
+  if (id === undefined || version === undefined) {
+    io.err(
+      `${ERROR.SKILL_PACKAGE_INVALID}: package has no manifest.json or workflow.json to identify the asset`,
+    );
+    return 1;
+  }
+  const record = await store.save({
+    id,
+    version,
+    kind: imported.kind ?? 'skill',
+    files: imported.files.map((entry) => ({ path: entry.path, data: entry.data })),
+    publishBlockers: [],
+  });
+  io.out(
+    JSON.stringify(
+      {
+        ...imported.result,
+        contentHash: record.contentHash,
+      },
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
+/* ---------------------------------------------------------------------- main */
+
+export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
+  const io: CliIO = deps.io ?? {
+    out: (line) => console.log(line),
+    err: (line) => console.error(line),
+  };
+  const cwd = process.cwd();
+  const now = deps.now ?? (() => new Date());
+  const createStore = deps.createStore ?? ((root: string) => new AssetStore(root));
+
+  let parsed: ParsedArgs;
   try {
-    options = parseArgs(argv);
+    parsed = parseArgs(argv);
   } catch (error) {
     if (error instanceof UsageError) {
-      if (error.message === 'help') {
-        console.log(USAGE);
-        return 0;
-      }
-      console.error(`[lingyi] ${error.message}\n`);
-      console.error(USAGE);
-      return 2;
+      io.err(error.message);
+      io.err(USAGE);
+      return 1;
     }
     throw error;
   }
 
+  if (parsed.flags.has('help')) {
+    io.out(USAGE);
+    return 0;
+  }
+
   try {
-    return options.dryRun ? await dryRun(options) : await realRun(options);
+    const root = resolveRoot(parsed.flags, cwd);
+    const store = createStore(root);
+    switch (parsed.command) {
+      case 'run': {
+        const executable = requireFlag(parsed.flags, 'executable');
+        const goal = requireFlag(parsed.flags, 'goal');
+        const run = deps.run ?? defaultRun;
+        return await run({ root, executable, goal });
+      }
+      case 'compile':
+        return await commandCompile(parsed.flags, store, now, io);
+      case 'list':
+        return await commandList(parsed.flags, store, io);
+      case 'publish':
+        return await commandPublish(parsed.positionals, store, io);
+      case 'rollback':
+        return await commandRollback(parsed.positionals, store, io);
+      case 'export':
+        return await commandExport(parsed.positionals, parsed.flags, store, io);
+      case 'import':
+        return await commandImport(parsed.positionals, store, io);
+      default:
+        io.err(`未知命令: ${parsed.command}`);
+        io.err(USAGE);
+        return 1;
+    }
   } catch (error) {
-    console.error(`[lingyi] ${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof UsageError) {
+      io.err(error.message);
+      return 1;
+    }
+    if (error instanceof LingyiError) {
+      io.err(
+        `${error.code}${error.detail === undefined ? '' : `/${error.detail}`}: ${error.message}`,
+      );
+      return 1;
+    }
+    io.err(error instanceof Error ? error.message : String(error));
     return 1;
   }
 }
 
-/** 只有被直接执行时才跑；被测试 import 时不启动。 */
-const invokedDirectly =
-  process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url;
-
-if (invokedDirectly) {
-  main(process.argv.slice(2))
-    .then((code) => {
-      // 模型层在成功调用后不会清掉自己的超时定时器（不在本任务范围），入口把退出时机
-      // 握在自己手里：先留一个冲刷窗口给 stdout/stderr，再退出。
-      process.exitCode = code;
-      setTimeout(() => {
-        process.exit(code);
-      }, 100);
-    })
-    .catch((error: unknown) => {
-      console.error(`[lingyi] ${error instanceof Error ? error.message : String(error)}`);
-      setTimeout(() => {
-        process.exit(1);
-      }, 100);
-    });
+/** 可执行入口；`node dist/src/cli/index.js …`。 */
+if (process.argv[1] !== undefined && /cli[\\/]index\.(?:js|ts)$/.test(process.argv[1])) {
+  process.exitCode = await runCli(process.argv.slice(2));
 }

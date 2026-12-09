@@ -5,13 +5,13 @@ import { PolicyAuthorizationGate } from '../app/authorization.js';
 import { type BootstrapOptions, ensureBoundWindow } from '../app/bootstrap.js';
 import { AssertionLedgerWriter, withLedgerWrites } from '../app/ledger-update.js';
 import { AppObserver } from '../app/observer.js';
-import { StateChangeVerifier } from '../app/probe-verifier.js';
 import {
   buildProbeCacheKey,
   DeviceRuntimeProbe,
   type ProbeEnvironment,
   probeCacheKeyHash,
 } from '../app/probe.js';
+import { StateChangeVerifier } from '../app/probe-verifier.js';
 import type { FrameRef } from '../contracts/common.js';
 import type {
   DevicePort,
