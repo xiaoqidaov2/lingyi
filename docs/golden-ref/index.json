@@ -25,45 +25,31 @@
     "inputMode": "post_message",
     "windowsBuild": "10.0.26300"
   },
-  "traceSha256": "6336b463ab3efb85c73dbf9cee56b4e54409a82e6eea6aa65424e4c1561da59a",
+  "traceSha256": "96a42919e60054a497604a9258ef08fcc6e7656160dc748afe2e97b5c5b01cb3",
   "frames": [
-    "e9ab9509570e14c6986fc3d907b1271054d54275dbf8c8fa65d172ee1bf3417a",
-    "d83217a28d18f07e7d49ffcee19c01c31e07f07f71cc80d401be490725b3382b"
+    "0fcaf77d948602e8fb735437af204136ea1c712aa81df54481040c56f517265d"
   ],
   "frameSha256": [
-    "5c40cb5595cfce1e60b2aee89e56f4b4637408695df12a0396f527b51b7064ba",
-    "d4de3122d5a0c5dd7ee02337a42805d0c84713f905d9b3d8de2a4f80342f0322",
-    "d83217a28d18f07e7d49ffcee19c01c31e07f07f71cc80d401be490725b3382b",
-    "e9ab9509570e14c6986fc3d907b1271054d54275dbf8c8fa65d172ee1bf3417a"
+    "0fcaf77d948602e8fb735437af204136ea1c712aa81df54481040c56f517265d",
+    "e2f35b9fb957be25c31d0cd5e2a010731b95590d326b22b9cc7b2237e801bf69"
   ],
   "steps": [
     {
       "seq": 1,
-      "status": "failed",
+      "status": "success",
       "target": {
         "strategy": "normalized",
-        "x": 0.886,
-        "y": 0.825
+        "x": 0.038,
+        "y": 0.715
       },
       "assertions": [
         {
           "kind": "pixel",
           "passed": false
-        }
-      ]
-    },
-    {
-      "seq": 2,
-      "status": "failed",
-      "target": {
-        "strategy": "normalized",
-        "x": 0.886,
-        "y": 0.825
-      },
-      "assertions": [
+        },
         {
-          "kind": "pixel",
-          "passed": false
+          "kind": "not",
+          "passed": true
         }
       ]
     }
@@ -83,5 +69,29 @@
     "录制全程游戏持有系统焦点：本机无法可靠把前台焦点移走（SetForegroundWindow 返回 false，AttachThreadInput 亦被拒绝），因此这份 Trace 未证明「非前台下的后台点击」。",
     "点击送达与否只看后置断言，不依赖 outcome='sent'；outcome 无法区分送达与被静默丢弃。",
     "步骤断言用 pixel 断言（能量球 #f2751b 的区域占比），不依赖 OCR 或模板匹配，所以无识别引擎也能复算。"
-  ]
+  ],
+  "compiled": {
+    "workflowId": "wf.golden-ref.v1",
+    "version": "1.0.0",
+    "executableHash": "6c3637ab8c00b8ee7f76a189526febf92bc3ff3d385dcf841b57e4dc099727a7",
+    "steps": 1,
+    "goalAssertions": 1,
+    "progressFields": [
+      "screen"
+    ],
+    "entryAssertions": 1
+  },
+  "rerun": {
+    "terminal": "Done",
+    "modelCalls": 0,
+    "steps": 1,
+    "verdict": {
+      "done": true,
+      "zeroModelCalls": true
+    },
+    "elapsedMs": 1807,
+    "eventCount": 17,
+    "report": "artifacts/accept/g2/rerun.json (local only)",
+    "note": "真实窗口上跑通：终点断言成立、modelCalls 为 0、七步事件链完整。"
+  }
 }

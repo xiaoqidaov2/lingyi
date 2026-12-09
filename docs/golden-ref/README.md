@@ -14,9 +14,19 @@
 
 ## 这份录制证明了什么
 
-- 真实游戏窗口（Slay the Spire 2 v0.107.1，`borderless` 1922×1080，截图空间 1281×720）上，两次 `post_message` 点击都送达且后置断言成立
+- 真实游戏窗口（Slay the Spire 2 v0.107.1，`borderless` 1922×1080，截图空间 1281×720）上，`post_message` 点击送达且后置断言成立
 - `modelCalls` 为 0：人工录制，无模型参与
-- 后置断言用 `pixel` 的区域占比（能量球 `#f2751b`），不依赖 OCR 或模板，可离线复算
+- 后置断言用 `pixel` 的区域占比，不依赖 OCR 或模板，可离线复算
+- **编译后受控复跑成功**：`terminal: Done`、`modelCalls: 0`、七步事件链完整（`run.started → probe.completed → observe.completed → decision.ready → action.dispatched → verify.completed → run.ended`）
+
+## 复跑
+
+```
+node scripts/accept/rerun.mjs --workflow artifacts/golden-ref-v1/workflow.json --hwnd <hex>
+node scripts/accept/rerun.mjs --workflow artifacts/golden-ref-v1/workflow.json --dry-run
+```
+
+`--dry-run` 只装配与校验请求，不发送输入。真实复跑要求游戏**处于录制时的起始界面**（设置页），否则终点断言不成立——这是正确行为，不是缺陷。
 
 ## 这份录制没有证明什么
 

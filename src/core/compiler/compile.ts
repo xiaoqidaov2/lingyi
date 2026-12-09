@@ -363,25 +363,61 @@ function compileStep(
 }
 
 /** §5.4 关联校验：`T ∪ S`，`S` 只收集非 `readOnly` 步骤的账本字段。 */
+/**
+ * 递归收集断言树里的 `ledgerField`（TRD §5.10A：关联集必须递归收集）。
+ *
+ * 只看顶层会漏掉 `not` / `all` / `any` 子树——把字段写在内层叶子是合法写法，
+ * 漏收会让这些字段永远无法成为 `progressFields`，编译直接以
+ * `progress_fields_missing` 拒绝。
+ */
+function collectLedgerFields(assertions: readonly Assertion[], into: Set<string>): void {
+  for (const assertion of assertions) {
+    if ('ledgerField' in assertion && assertion.ledgerField !== undefined) {
+      into.add(assertion.ledgerField);
+    }
+    switch (assertion.kind) {
+      case 'all':
+      case 'any':
+        collectLedgerFields(assertion.of, into);
+        break;
+      case 'not':
+        collectLedgerFields([assertion.of], into);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+/** 递归收集步骤子树（branch / repeat / failureHandler）里的账本写入与断言字段。 */
+function collectStepLedgerFields(steps: readonly WorkflowStep[], into: Set<string>): void {
+  for (const step of steps) {
+    if (step.sideEffect !== 'readOnly') {
+      for (const field of step.ledgerWrites) into.add(field);
+    }
+    collectLedgerFields(step.preconditions, into);
+    collectLedgerFields(step.postconditions, into);
+    if (step.action.kind === 'branch') {
+      for (const branchCase of step.action.cases) {
+        collectLedgerFields(branchCase.when, into);
+        collectStepLedgerFields(branchCase.steps, into);
+      }
+    } else if (step.action.kind === 'repeat') {
+      collectStepLedgerFields(step.action.body, into);
+    }
+    if (step.failureHandler !== undefined) {
+      collectStepLedgerFields(step.failureHandler, into);
+    }
+  }
+}
+
 function relatedLedgerFields(
   steps: readonly WorkflowStep[],
   goalAssertions: readonly Assertion[],
 ): Set<string> {
   const related = new Set<string>();
-  for (const assertion of goalAssertions) {
-    if ('ledgerField' in assertion && assertion.ledgerField !== undefined) {
-      related.add(assertion.ledgerField);
-    }
-  }
-  for (const step of steps) {
-    if (step.sideEffect === 'readOnly') continue;
-    for (const field of step.ledgerWrites) related.add(field);
-    for (const assertion of [...step.preconditions, ...step.postconditions]) {
-      if ('ledgerField' in assertion && assertion.ledgerField !== undefined) {
-        related.add(assertion.ledgerField);
-      }
-    }
-  }
+  collectLedgerFields(goalAssertions, related);
+  collectStepLedgerFields(steps, related);
   return related;
 }
 
