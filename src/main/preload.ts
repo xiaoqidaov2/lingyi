@@ -35,6 +35,8 @@ const INVOKE_CHANNELS = [
   'lingyi:capability:reprobe',
   'lingyi:budget:get',
   'lingyi:schedule:list',
+  'lingyi:schedule:create',
+  'lingyi:schedule:cancel',
   'lingyi:activity:today',
 ] as const satisfies readonly InvokeChannelName[];
 

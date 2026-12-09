@@ -1,24 +1,23 @@
 import { useCallback, useEffect, useMemo, useReducer, useState, type ReactNode } from 'react';
 import type {
   CapabilityEvent,
-  CapabilitySnapshot,
   GoalAcceptance,
+  ScheduleSummary,
   SessionSummary,
   SessionView,
 } from '../contracts/ipc.js';
-import type { ActivitySummary } from '../contracts/ipc.js';
-import type { ScheduleSummary } from '../contracts/ipc.js';
-import type { BudgetPolicy, BudgetSnapshot } from '../contracts/run.js';
 import type { RunMode } from '../contracts/common.js';
 import { Badge, Button, StatusDot } from './components/ui.js';
 import { Conversation, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
 import { PublishDialog, InterruptDialog } from './components/Dialogs.js';
+import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
 import { Composer } from './components/Composer.js';
 import { RightRail } from './components/RightRail.js';
 import { fill, T } from './i18n/zh-CN.js';
 import { formatClock, formatCost } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
+import { loadInitialState, type Snapshots } from './state/initial-load.js';
 import {
   applyAuth,
   applyCandidateView,
@@ -44,13 +43,6 @@ import { deriveRunCard, runCardStatus, type RunCardView } from './state/stores.j
  * 所有事实经 preload 的 `window.lingyi` 进来；组件不直接发请求，动作集中在 `actions`。
  * 静态渲染测试只挂初始状态（`App` 的副作用在浏览器里才跑）。
  */
-
-type Snapshot = {
-  capability: CapabilitySnapshot | undefined;
-  budget: { policy: BudgetPolicy; snapshot: BudgetSnapshot } | undefined;
-  schedules: readonly ScheduleSummary[];
-  activity: ActivitySummary | undefined;
-};
 
 type AppAction =
   | { kind: 'session'; view: SessionView }
@@ -123,14 +115,17 @@ function reduce(state: GuiAppState, action: AppAction): GuiAppState {
   }
 }
 
-function initialSnapshot(): Snapshot {
+function initialSnapshot(): Snapshots {
   return { capability: undefined, budget: undefined, schedules: [], activity: undefined };
 }
 
 export function App(): ReactNode {
   const [state, dispatch] = useReducer(reduce, undefined, initialAppState);
-  const [snapshot, setSnapshot] = useState<Snapshot>(initialSnapshot);
+  const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
   const [mode, setMode] = useState<RunMode>('explore');
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
 
   const bridge = typeof window === 'undefined' ? undefined : window.lingyi;
 
@@ -138,34 +133,21 @@ export function App(): ReactNode {
     if (bridge === undefined) return;
     let cancelled = false;
     void (async () => {
-      const sessions = await bridge.invoke('lingyi:session:list', {});
-      if (!sessions.ok) return;
-      const list = sessions.data as SessionSummary[];
-      if (cancelled) return;
-      dispatch({ kind: 'sessions', sessions: list });
-      const first = list[0];
-      if (first === undefined) return;
-      const opened = await bridge.invoke('lingyi:session:open', { sessionId: first.sessionId });
-      if (!opened.ok || cancelled) return;
-      dispatch({ kind: 'session', view: opened.data as SessionView });
-      const [capability, budget, schedules, activity] = await Promise.all([
-        bridge.invoke('lingyi:capability:get', {}),
-        bridge.invoke('lingyi:budget:get', {}),
-        bridge.invoke('lingyi:schedule:list', {}),
-        bridge.invoke('lingyi:activity:today', {}),
-      ]);
-      if (cancelled) return;
-      setSnapshot({
-        capability: capability.ok ? (capability.data as CapabilitySnapshot) : undefined,
-        budget: budget.ok
-          ? (budget.data as { policy: BudgetPolicy; snapshot: BudgetSnapshot })
-          : undefined,
-        schedules: schedules.ok ? (schedules.data as ScheduleSummary[]) : [],
-        activity: activity.ok ? (activity.data as ActivitySummary) : undefined,
-      });
-      if (first.lastRun !== undefined) {
+      const loaded = await loadInitialState(bridge);
+      if (loaded === undefined || cancelled) return;
+      dispatch({ kind: 'sessions', sessions: [...loaded.sessions] });
+      if (loaded.sessionView !== undefined) {
+        dispatch({ kind: 'session', view: loaded.sessionView });
+      }
+      setSnapshot(loaded.snapshot);
+      if (loaded.scheduleError !== undefined) {
+        setScheduleError(
+          fill(T.scheduleDialog.loadFailed, { message: loaded.scheduleError }),
+        );
+      }
+      if (loaded.lastRunId !== undefined) {
         await bridge.invoke('lingyi:run:subscribe', {
-          runId: first.lastRun.runId,
+          runId: loaded.lastRunId,
           fromSeq: 0,
         });
       }
@@ -293,6 +275,53 @@ export function App(): ReactNode {
     dispatch({ kind: 'draft', text: '' });
   };
 
+  const refreshSchedules = async (): Promise<void> => {
+    if (bridge === undefined) return;
+    const listed = await bridge.invoke('lingyi:schedule:list', {});
+    if (!listed.ok) {
+      setScheduleError(
+        fill(T.scheduleDialog.loadFailed, { message: listed.message }),
+      );
+      return;
+    }
+    setSnapshot((previous) => ({
+      ...previous,
+      schedules: listed.data as ScheduleSummary[],
+    }));
+  };
+
+  const createSchedule = (draft: ScheduleDraft): void => {
+    if (bridge === undefined) return;
+    setScheduleBusy(true);
+    setScheduleError(undefined);
+    void (async () => {
+      const created = await bridge.invoke('lingyi:schedule:create', draft);
+      if (!created.ok) {
+        setScheduleError(
+          fill(T.scheduleDialog.createFailed, { message: created.message }),
+        );
+        return;
+      }
+      await refreshSchedules();
+    })().finally(() => setScheduleBusy(false));
+  };
+
+  const cancelSchedule = (scheduleId: string): void => {
+    if (bridge === undefined) return;
+    setScheduleBusy(true);
+    setScheduleError(undefined);
+    void (async () => {
+      const cancelled = await bridge.invoke('lingyi:schedule:cancel', { scheduleId });
+      if (!cancelled.ok) {
+        setScheduleError(
+          fill(T.scheduleDialog.cancelFailed, { message: cancelled.message }),
+        );
+        return;
+      }
+      await refreshSchedules();
+    })().finally(() => setScheduleBusy(false));
+  };
+
   useEffect(() => {
     if (bridge === undefined) return;
     const onKey = (event: KeyboardEvent): void => {
@@ -308,6 +337,7 @@ export function App(): ReactNode {
       }
       if (intent.kind === 'escape') {
         dispatch({ kind: 'dialog', dialog: undefined });
+        setScheduleOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -432,6 +462,10 @@ export function App(): ReactNode {
         onJumpToCard={() => {
           if (pendingAuth !== undefined) dispatch({ kind: 'toggle', id: pendingAuth });
         }}
+        onManageSchedules={() => {
+          setScheduleError(undefined);
+          setScheduleOpen(true);
+        }}
       />
 
       {dialog?.kind === 'publish' && candidate !== undefined ? (
@@ -483,6 +517,17 @@ export function App(): ReactNode {
             }
             dispatch({ kind: 'dialog', dialog: undefined });
           }}
+        />
+      ) : null}
+
+      {scheduleOpen ? (
+        <ScheduleDialog
+          schedules={snapshot.schedules}
+          busy={scheduleBusy}
+          error={scheduleError}
+          onCreate={createSchedule}
+          onCancel={cancelSchedule}
+          onClose={() => setScheduleOpen(false)}
         />
       ) : null}
     </div>

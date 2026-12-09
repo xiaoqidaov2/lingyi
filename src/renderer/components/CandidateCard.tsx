@@ -3,6 +3,7 @@ import type { JsonPatchOp } from '../../contracts/common.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { formatPercent } from '../format.js';
 import type { CandidateCardView, CandidateCardStatus } from '../state/stores.js';
+import { FrameThumb } from './FrameThumb.js';
 import { Badge, Button, type Tone } from './ui.js';
 
 /**
@@ -170,6 +171,14 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
             <div key={`${entry.stepId ?? index}`}>
               {entry.stepId ?? entry.traceId ?? '—'} ·{' '}
               {entry.available ? `帧 ${entry.frameSha256?.slice(0, 10) ?? '—'}` : '帧不可用'}
+              {entry.available ? (
+                <FrameThumb
+                  sha256={entry.frameSha256}
+                  alt={fill(T.candidateCard.evidenceFrameAlt, {
+                    step: entry.stepId ?? entry.traceId ?? '—',
+                  })}
+                />
+              ) : null}
             </div>
           ))}
         </div>

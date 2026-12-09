@@ -1,15 +1,17 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, session, shell } from 'electron';
 import type { MaaFrameworkVersion } from '../contracts/device.js';
 import { LingyiError } from '../contracts/errors.js';
 import type { RunEventBatch } from '../contracts/ipc.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
 import { createModelRuntime, loadOpenAICompletions, PI_AI_VERSION } from '../model/runtime.js';
+import { serveFrame } from './frame-protocol.js';
 import { createRouter } from './ipc/router.js';
 import { createGuiService } from './services/create-service.js';
 import type { EventSink, GuiService } from './services/gui-service.js';
+import { RealGuiService } from './services/real-service.js';
 
 /**
  * Electron 主进程（TRD §7.1）：安全默认值 + 白名单 IPC + 只加载本地页面。
@@ -31,6 +33,31 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..', '..');
 const rendererDir = path.join(repoRoot, 'dist', 'renderer');
 const preloadPath = path.join(repoRoot, 'dist', 'preload', 'main', 'preload.cjs');
+
+// 必须在 app ready 之前登记；CSP 已在 index.html 的 img-src 中放行该协议。
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'lingyi-frame',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+/** 证据帧只从 `<dataRoot>/frames/blobs/sha256` 读取；解析与越界校验在 frame-protocol。 */
+export function registerFrameProtocol(dataRoot: string): void {
+  const frameRoot = path.join(dataRoot, 'frames', 'blobs', 'sha256');
+  protocol.handle('lingyi-frame', async (request) => {
+    const result = await serveFrame(frameRoot, request.url);
+    return new Response(Buffer.from(result.body), {
+      status: result.status,
+      headers: result.headers,
+    });
+  });
+}
 
 export type MainWindowOptions = {
   /** 测试注入：跳过 app 生命周期，只构造窗口与服务。 */
@@ -156,11 +183,17 @@ function main(): void {
 
   void app.whenReady().then(() => {
     installSessionGuards();
+    const dataRoot = defaultDataRoot();
+    registerFrameProtocol(dataRoot);
     const service = createGuiService({
       demo: process.argv.includes('--demo'),
       sink: broadcastSink(),
-      dataRoot: defaultDataRoot(),
+      dataRoot,
     });
+    if (service instanceof RealGuiService) {
+      // 调度轮询只在真实服务里跑；`--demo` 没有写入口，也不需要后台定时器。
+      service.startScheduleTicker();
+    }
     const win = createWindow();
     attachRouter(win, { service });
     app.on('activate', () => {

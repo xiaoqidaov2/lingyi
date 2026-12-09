@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ERROR } from '../../src/contracts/errors.js';
-import { INVOKE_CHANNELS, IPC_INVOKE_CHANNELS } from '../../src/contracts/ipc.js';
+import {
+  INVOKE_CHANNELS,
+  IPC_INVOKE_CHANNELS,
+  parseInvokeResult,
+} from '../../src/contracts/ipc.js';
 import { assertChannelCoverage, createRouter } from '../../src/main/ipc/router.js';
 import { validateInvokeRequest, validateInvokeResponse } from '../../src/main/ipc/validate.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
@@ -165,4 +169,62 @@ test('幂等：重复 stop 返回当前边界而不是报错', async () => {
     (first as { data: { boundary: string } }).data.boundary,
     (second as { data: { boundary: string } }).data.boundary,
   );
+});
+
+test('schedule:create/cancel 走白名单与载荷校验，创建后列表可见', async () => {
+  const router = makeRouter();
+  const created = parseInvokeResult(
+    'lingyi:schedule:create',
+    await router.dispatch('lingyi:schedule:create', {
+      requestId: 'c1',
+      payload: {
+        name: '每日委托',
+        cron: '0 9 * * *',
+        timeZone: 'Asia/Hong_Kong',
+        goalText: '完成每日委托',
+      },
+    }),
+  );
+  assert.equal(created.ok, true, JSON.stringify(created));
+  if (!created.ok) return;
+  const scheduleId = created.data.scheduleId;
+
+  const listed = parseInvokeResult(
+    'lingyi:schedule:list',
+    await router.dispatch('lingyi:schedule:list', { requestId: 'l1', payload: {} }),
+  );
+  assert.equal(listed.ok, true);
+  if (listed.ok) {
+    assert.ok(listed.data.some((entry) => entry.scheduleId === scheduleId));
+  }
+
+  const cancelled = parseInvokeResult(
+    'lingyi:schedule:cancel',
+    await router.dispatch('lingyi:schedule:cancel', {
+      requestId: 'x1',
+      payload: { scheduleId },
+    }),
+  );
+  assert.equal(cancelled.ok, true);
+  if (cancelled.ok) assert.equal(cancelled.data, null);
+
+  const missing = validateInvokeRequest('lingyi:schedule:create', {
+    requestId: 'c2',
+    payload: { name: '缺字段', cron: '0 9 * * *', goalText: 'x' },
+  });
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.code, ERROR.IPC_PAYLOAD_INVALID);
+
+  const extra = validateInvokeRequest('lingyi:schedule:create', {
+    requestId: 'c3',
+    payload: {
+      name: '多余字段',
+      cron: '0 9 * * *',
+      timeZone: 'Asia/Hong_Kong',
+      goalText: 'x',
+      demo: true,
+    },
+  });
+  assert.equal(extra.ok, false);
+  if (!extra.ok) assert.equal(extra.code, ERROR.IPC_PAYLOAD_INVALID);
 });

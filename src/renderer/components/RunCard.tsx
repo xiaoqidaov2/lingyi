@@ -3,6 +3,7 @@ import type { BudgetPolicy } from '../../contracts/run.js';
 import { formatCost, formatDuration, ratio, shortHash } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { type RunCardStatus, type RunCardView, SEVEN_PHASES } from '../state/stores.js';
+import { FrameThumb } from './FrameThumb.js';
 import { Badge, Button, StatusDot, type Tone } from './ui.js';
 
 /**
@@ -267,6 +268,7 @@ export function RunCard(props: RunCardProps): ReactNode {
             {T.runCard.evidence} · 当前帧{' '}
             <code>{shortHash(view.lastFrameSha256)}</code>
           </div>
+          <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
           {view.pendingSideEffects.map((pending) => (
             <div key={`${pending.stepId}:${pending.actionDigest}`}>
               {pending.stepId} · {pending.status === 'possibly_executed' ? T.runCard.sideEffectPossibly : T.runCard.sideEffectUnknown}

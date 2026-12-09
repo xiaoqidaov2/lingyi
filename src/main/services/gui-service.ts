@@ -68,6 +68,12 @@ export type GuiService = {
   listSchedules(
     payload: InvokeRequestOf<'lingyi:schedule:list'>,
   ): Awaitable<InvokeResponseOf<'lingyi:schedule:list'>>;
+  createSchedule(
+    payload: InvokeRequestOf<'lingyi:schedule:create'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:schedule:create'>>;
+  cancelSchedule(
+    payload: InvokeRequestOf<'lingyi:schedule:cancel'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:schedule:cancel'>>;
   todayActivity(
     payload: InvokeRequestOf<'lingyi:activity:today'>,
   ): Awaitable<InvokeResponseOf<'lingyi:activity:today'>>;
@@ -102,5 +108,7 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:capability:reprobe': 'reprobe',
   'lingyi:budget:get': 'getBudget',
   'lingyi:schedule:list': 'listSchedules',
+  'lingyi:schedule:create': 'createSchedule',
+  'lingyi:schedule:cancel': 'cancelSchedule',
   'lingyi:activity:today': 'todayActivity',
 };

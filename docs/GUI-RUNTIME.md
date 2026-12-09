@@ -8,7 +8,8 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 
 | 启动 | 服务 | 用途 |
 |---|---|---|
-| `npm run dev:gui` | `DemoGuiService`（`--demo`） | 设计评审、离线演示 |
+| `npm run dev:gui` | `RealGuiService` | 本地开发与真实走查 |
+| `npm run dev:gui:demo` | `DemoGuiService`（`--demo`） | 设计评审、离线演示 |
 | `npm run start:gui` | `RealGuiService` | 真实设备/模型/Loop |
 | `灵弈.exe --smoke` | 不打开窗口 | 打包冒烟：加载 Maa 与 pi-ai，打印版本后退出 |
 
@@ -26,8 +27,11 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 <dataRoot>/
   gui-runtime.json          运行配置（下节）
   gui/sessions.json         会话、对话投影与运行摘要（原子写）
+  schedules.json            定时任务（原子写；重启后恢复）
+  schedule-history.jsonl    调度尝试历史（追加写）
   assets/                   本地资产库（CLI --root 指向同一个 dataRoot 即可共享）
-  frames/  traces/  checkpoints/
+  frames/blobs/sha256/      证据帧内容寻址存储
+  traces/  checkpoints/
 ```
 
 ## `gui-runtime.json`
@@ -73,8 +77,8 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 ## 已接线 / 未接线
 
 已接线：会话与对话投影、目标提交（`explore`）、运行事件（seq 合批 + 重放）、停止、
-授权卡（危险动作逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、资产库里的
-候选读取与发布（要求资产版本带 `candidate.json`）。
+授权卡（危险动作逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/
+取消、资产库里的候选读取与发布（要求资产版本带 `candidate.json`）。
 
 显式「未接线」（返回 `IPC_INTERNAL_ERROR`，`detail: "unwired"`）：
 
@@ -86,9 +90,34 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 | `goal:submit` 的 `record` / `rerun` | 组合根只装配 `explore`；录制与复跑未接 |
 | `candidate:edit` / `reject` | 没有 Candidate 记录写回存储 |
 
-`schedule:list` 返回空数组：调度器核心存在，但 GUI 没有创建入口与持久化，空列表是
-事实而不是演示数据。左栏 Workflow 库与资产/版本/日志/设置入口已移除：没有 IPC 通道，
+`schedule:list` 返回 `schedules.json` 中的真实任务；创建/取消写同一文件并更新内存调度，
+空列表就是真实空列表。左栏 Workflow 库与资产/版本/日志/设置入口已移除：没有 IPC 通道，
 按 TRD §7.10A 不进入首版。
+
+## 定时任务（LY-13）
+
+- 右栏「定时任务 → 管理」调用 `lingyi:schedule:create` / `lingyi:schedule:cancel`；列表来自
+  `<dataRoot>/schedules.json`，写入走原子替换。
+- 创建参数：`name`、五段式 `cron`、显式 IANA `timeZone`、`goalText`、可选 `budget`。
+- 到点触发与 `goal:submit` 走同一个 `beginExploreRun`：同一个运行锁、事件代理、授权门与
+  `finishRun`；触发产生的会话标题就是 `goalText`。
+- 与手动运行冲突：后到者立即得到 `RUN_ALREADY_ACTIVE`，不排队、不重试；调度历史记一条
+  `outcome: "blocked"`，并写一条 warning 通知。
+- 当前 GUI 轮询间隔 15 秒；只在真实服务进程内启动，`--demo` 不启动。
+- 可选 `workflowRef`：创建时从本地资产库读取，只接受「已发布且为当前版本」的 Workflow，
+  先跑 `findUnattendedViolation`；含 `dangerous` 或 `unattendedAllowed=false` 的步骤直接拒绝
+  （`AUTHORIZATION_REQUIRED` / `dangerous_step_unconfirmed`），不写文件。
+- **首版执行范围**：到点运行使用 `goalText` 的探索模式；`workflowRef` 只做资格校验与留档，
+  还没有接复跑执行器（`goal:submit` 的 `rerun` 仍显式未接线）。这是当前事实，不是隐藏回退。
+
+## 证据帧协议（`lingyi-frame://`）
+
+- 只接受 `lingyi-frame://sha256/<64 位小写十六进制>`，读取
+  `<dataRoot>/frames/blobs/sha256/<前两位>/<hash>.png`。
+- 主进程在 ready 前登记为特权、标准、安全协议；`index.html` 的 CSP `img-src` 已放行。
+- 非法 URL/哈希 → 400；root 外或符号链接越界 → 403；文件不存在 → 404；非 PNG → 415。
+- 渲染层只在 `frameSha256` 合法且 `available=true` 时渲染 `<img>`；Candidate 证据与运行卡
+  当前帧都走该协议，不拼接绝对路径。
 
 ## 打包
 
@@ -110,7 +139,7 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 ## 验证命令
 
 ```bash
-npm run verify          # lint/typecheck/boundaries/directml/faults + 504 tests
+npm run verify          # lint/typecheck/boundaries/directml/faults + node --test
 npm run build:gui       # 含打包断言
 LINGYI_SMOKE_OUT=./smoke.json "dist-gui/win-unpacked/灵弈.exe" --smoke
 ```

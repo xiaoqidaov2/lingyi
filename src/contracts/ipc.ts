@@ -453,6 +453,49 @@ export const scheduleSummarySchema = z.strictObject({
 });
 export type ScheduleSummary = z.infer<typeof scheduleSummarySchema>;
 
+/**
+ * 创建本地定时任务（LY-13）。`goalText` 与 `submitGoal` 同义；`workflowRef` 可选，
+ * 提供时按已发布 Workflow 做无人值守资格校验（含 dangerous 拒绝），首版执行仍走
+ * 目标探索路径（见 `docs/GUI-RUNTIME.md`）。
+ */
+export const scheduleCreateRequestSchema = z.strictObject({
+  name: z.string().min(1).max(80),
+  /** 五段式 cron：分 时 日 月 周。 */
+  cron: z.string().min(1).max(120),
+  /** 显式 IANA 时区，例如 `Asia/Hong_Kong`。 */
+  timeZone: z.string().min(1).max(80),
+  goalText: z.string().min(1).max(2000),
+  workflowRef: workflowRefSchema.optional(),
+  budget: budgetPolicySchema.optional(),
+});
+export type ScheduleCreateRequest = z.infer<typeof scheduleCreateRequestSchema>;
+
+export const scheduleCancelRequestSchema = z.strictObject({ scheduleId: idSchema });
+export type ScheduleCancelRequest = z.infer<typeof scheduleCancelRequestSchema>;
+
+/**
+ * `schedules.json` 的持久化形状（TRD §9.7）。放在契约层是为了让主进程与测试共用
+ * 同一份运行时校验；它不是 IPC 载荷，字段变更同样需要兼容旧文件。
+ */
+export const storedScheduleSchema = z.strictObject({
+  scheduleId: idSchema,
+  name: z.string().min(1).max(80),
+  cron: z.string().min(1).max(120),
+  timeZone: z.string().min(1).max(80),
+  goalText: z.string().min(1).max(2000),
+  workflowRef: workflowRefSchema.optional(),
+  budget: budgetPolicySchema.optional(),
+  createdAt: z.iso.datetime(),
+});
+export type StoredSchedule = z.infer<typeof storedScheduleSchema>;
+
+export const schedulesFileSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  updatedAt: z.iso.datetime(),
+  schedules: z.array(storedScheduleSchema),
+});
+export type SchedulesFile = z.infer<typeof schedulesFileSchema>;
+
 export const activitySummarySchema = z.strictObject({
   runs: z.number().int().nonnegative(),
   succeeded: z.number().int().nonnegative(),
@@ -559,6 +602,14 @@ export const IPC_INVOKE_CHANNELS = {
     }),
   },
   'lingyi:schedule:list': { request: emptyRequest, response: z.array(scheduleSummarySchema) },
+  'lingyi:schedule:create': {
+    request: scheduleCreateRequestSchema,
+    response: scheduleSummarySchema,
+  },
+  'lingyi:schedule:cancel': {
+    request: scheduleCancelRequestSchema,
+    response: voidResponse,
+  },
   'lingyi:activity:today': { request: emptyRequest, response: activitySummarySchema },
 } as const;
 

@@ -21,6 +21,7 @@ export type RightRailProps = {
   pendingAuthCount: number;
   pendingSideEffectCount: number;
   onJumpToCard: () => void;
+  onManageSchedules: () => void;
 };
 
 export function RightRail(props: RightRailProps): ReactNode {
@@ -176,7 +177,9 @@ export function RightRail(props: RightRailProps): ReactNode {
         <div className="section-head">
           <h2>{T.rightRail.schedules}</h2>
           <span className="titlebar-spacer" />
-          <Button variant="quiet">{T.rightRail.manage}</Button>
+          <Button variant="quiet" onClick={props.onManageSchedules}>
+            {T.rightRail.manage}
+          </Button>
         </div>
         <div className="section-body">
           {props.schedules.length === 0 ? (
