@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { DecisionInput } from '../../src/contracts/model.js';
 import { extractJsonObject, PiModelPort } from '../../src/model/port.js';
@@ -406,19 +408,27 @@ test('extractJsonObject finds a balanced object and ignores trailing prose', () 
   assert.deepEqual(extractJsonObject('{"text":"a } b"}'), { text: 'a } b' });
 });
 
+/** 在没有任何密钥来源时断言失败：环境变量清空，私有目录指向一个不存在的路径。 */
 test('a missing api key fails loudly instead of pretending to work', async () => {
-  const previous = process.env.DEEPSEEK_API_KEY;
-  delete process.env.DEEPSEEK_API_KEY;
-  const previousLingyi = process.env.LINGYI_API_KEY;
+  const saved = {
+    LINGYI_API_KEY: process.env.LINGYI_API_KEY,
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+    LINGYI_SECRETS_DIR: process.env.LINGYI_SECRETS_DIR,
+  };
   delete process.env.LINGYI_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  // 真实工作区里可能有 `.secrets/model-key`（本机就是这样）。测试必须指向一个
+  // 不存在的目录，否则它会在有凭据的机器上假失败、在无凭据的机器上假通过。
+  process.env.LINGYI_SECRETS_DIR = path.join(tmpdir(), `lingyi-no-secrets-${process.pid}`);
   try {
-    assert.throws(
-      () =>
-        createModelRuntime({ baseUrl: 'http://127.0.0.1:1', endpointId: 'stub', modelId: 'auto' }),
-      /no model API key/,
-    );
+    createModelRuntime({ baseUrl: 'http://127.0.0.1:1', endpointId: 'stub', modelId: 'auto' });
+    assert.fail('expected a missing-key error');
+  } catch (error) {
+    assert.match(String(error), /no model API key/);
   } finally {
-    if (previous !== undefined) process.env.DEEPSEEK_API_KEY = previous;
-    if (previousLingyi !== undefined) process.env.LINGYI_API_KEY = previousLingyi;
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key as keyof NodeJS.ProcessEnv];
+      else process.env[key] = value;
+    }
   }
 });

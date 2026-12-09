@@ -40,22 +40,27 @@ function firstEnv(names: readonly string[]): string | undefined {
   return undefined;
 }
 
+/** 读 `.secrets/` 下的一个单行值；不存在或为空返回 undefined。 */
+function readSecretFile(name: string): string | undefined {
+  const explicit = firstEnv(['LINGYI_SECRETS_DIR']);
+  const dir = explicit ?? path.join(process.cwd(), '.secrets');
+  const file = path.join(dir, name);
+  if (!existsSync(file)) return undefined;
+  const value = readFileSync(file, 'utf8').trim();
+  return value.length > 0 ? value : undefined;
+}
+
 /** 密钥文件候选路径：显式配置优先，其次工作区内的私有文件。 */
 function readKeyFile(): string | undefined {
+  // 显式文件路径优先；否则走与 `readSecretFile` 同一套目录解析，
+  // 这样 `LINGYI_SECRETS_DIR` 对基址与密钥同时生效，不会一半认一半不认。
   const explicit = firstEnv(['LINGYI_API_KEY_FILE', 'DEEPSEEK_API_KEY_FILE']);
-  const candidates =
-    explicit !== undefined
-      ? [explicit]
-      : [
-          path.join(process.cwd(), '.secrets', 'model-key'),
-          path.join(process.cwd(), '.secrets', 'deepseek-key'),
-        ];
-  for (const candidate of candidates) {
-    if (!existsSync(candidate)) continue;
-    const value = readFileSync(candidate, 'utf8').trim();
-    if (value.length > 0) return value;
+  if (explicit !== undefined) {
+    if (!existsSync(explicit)) return undefined;
+    const value = readFileSync(explicit, 'utf8').trim();
+    return value.length > 0 ? value : undefined;
   }
-  return undefined;
+  return readSecretFile('model-key') ?? readSecretFile('deepseek-key');
 }
 
 /**
@@ -72,8 +77,12 @@ export function loadModelConfig(overrides: Partial<ModelConfig> = {}): ModelConf
   }
 
   return {
+    // 端点基址与密钥成对存放：环境变量优先，其次 `.secrets/base-url`，最后内置默认。
     baseUrl:
-      overrides.baseUrl ?? firstEnv(['LINGYI_BASE_URL', 'DEEPSEEK_BASE_URL']) ?? DEFAULT_BASE_URL,
+      overrides.baseUrl ??
+      firstEnv(['LINGYI_BASE_URL', 'DEEPSEEK_BASE_URL']) ??
+      readSecretFile('base-url') ??
+      DEFAULT_BASE_URL,
     endpointId: overrides.endpointId ?? firstEnv(['LINGYI_ENDPOINT_ID']) ?? 'local-endpoint',
     modelId: overrides.modelId ?? firstEnv(['LINGYI_MODEL']) ?? 'auto',
     credentialRef: overrides.credentialRef ?? 'model-key',
