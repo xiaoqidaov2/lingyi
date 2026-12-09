@@ -45,6 +45,7 @@ export type CandidateCardProps = {
   expanded: boolean;
   onToggleExpanded: () => void;
   onPublish: () => void;
+  onEdit: () => void;
   onReject: () => void;
 };
 
@@ -128,7 +129,9 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
         >
           {T.candidateCard.publish}
         </Button>
-        <Button disabled={!view.canEdit}>{T.candidateCard.edit}</Button>
+        <Button onClick={props.onEdit} disabled={!view.canEdit}>
+          {T.candidateCard.edit}
+        </Button>
         <Button onClick={props.onReject} disabled={!view.canReject}>
           {T.candidateCard.reject}
         </Button>

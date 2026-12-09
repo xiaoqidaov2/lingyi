@@ -77,18 +77,36 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 ## 已接线 / 未接线
 
 已接线：会话与对话投影、目标提交（`explore`）、运行事件（seq 合批 + 重放）、停止、
-授权卡（危险动作逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/
-取消、资产库里的候选读取与发布（要求资产版本带 `candidate.json`）。
+运行中纠正 / 暂停 / 恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作
+逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/取消、候选审查
+（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）。
+
+运行控制（TRD §4.3）：
+
+- `run:correct` 只入队到下一次决策（`applyAt: "nextDecision"`），回执 `boundary` 描述注入时
+  的位置；不撤回已发输入。
+- `run:pause` 在下一个安全点生效，冻结 duration 预算并写 checkpoint；`run:resume` 从暂停点
+  继续。存在 `pendingSideEffects` 时恢复被 `RUN_RESUME_BLOCKED` 拒绝，`detail` 列出待确认
+  步骤。
+- `run:interruptStep` 返回四种边界结果；`immediate` 只看守卫/发送状态，危险动作仍走待确认。
+- 运行中 `run:snapshot` 由循环最近发布的进度 + 事件代理（`lastSeq`/`recent`）拼装，不含
+  `terminal`；结束后仍返回终态报告。
+
+候选审查：
+
+- `candidate:get` 优先读审查库记录，找不到时兼容资产版本里的 `candidate.json`；证据帧的
+  `available` 按 `<dataRoot>/frames/` 现查。
+- `candidate:edit` 走白名单路径校验（参数默认值、阈值、超时、重试、窗口与进展字段），
+  生成新候选并保留父链；父记录只追加一条 `edited` 审计。
+- `candidate:reject` 写拒绝理由与审计；`candidate:publish` 在 `ready_for_review`、徽标
+  全部确认、无阻塞项且资产版本内容哈希一致时发布，发布审计由资产库写入。
+- 会话重开（`session:open`）返回审查库里的全部候选；运行中还会带上 `activeRun` 快照。
 
 显式「未接线」（返回 `IPC_INTERNAL_ERROR`，`detail: "unwired"`）：
 
 | 通道 | 原因 |
 |---|---|
-| `run:correct` | `runLoop` 没有外部纠正注入点（no-progress 纠正只来自运行内部） |
-| `run:pause` / `run:resume` | `runLoop` 没有暂停点；checkpoint 恢复未接进 GUI |
-| `run:interruptStep` | `RunController.cancelStepRequested` 不被 `runLoop` 消费 |
 | `goal:submit` 的 `record` / `rerun` | 组合根只装配 `explore`；录制与复跑未接 |
-| `candidate:edit` / `reject` | 没有 Candidate 记录写回存储 |
 
 `schedule:list` 返回 `schedules.json` 中的真实任务；创建/取消写同一文件并更新内存调度，
 空列表就是真实空列表。左栏 Workflow 库与资产/版本/日志/设置入口已移除：没有 IPC 通道，
@@ -160,8 +178,12 @@ LINGYI_SMOKE_OUT=./smoke.json "dist-gui/win-unpacked/灵弈.exe" --smoke
 ## 已知缺口（不属 #27 范围）
 
 - 识别引擎仍是 `none`（`NoRecognition`）：OCR/模板/元素断言必然失败，像素断言可用。
-- `run:snapshot` 在运行中无法满足契约：`RunReport.terminal/envFingerprint/traceRef` 都是
-  结束态字段。真实服务在运行中明确报「报告未生成」，不做假报告。
+- 窗口选择器未接线：`capability:bind` 通道存在，但标题栏「选择窗口」没有交互；在新窗口里
+  提交目标前必须已有绑定（或用调度/CLI 先绑）。真实服务的绑定与启动由组合根完成，因此
+  「从零开始」的 GUI 运行需要先有 `capability.binding`。
 - 授权事件目前由 GUI 授权门先发、循环随后重复的那条按 `authId` 丢弃；长期应在
   `runLoop` 里改为「先发事件、再等待决定」。
+- 运行中止时，循环可能在信号已中止后才丢弃设备查询；真实执行器给设备调用的 Promise
+  附加空 catch，保证迟到的 `DEVICE_CANCELLED` 不会成为未处理拒绝而结束主进程。
+  根因在 `raceAbort` 的「已中止」早退分支，应由循环层修正。
 - G4 合规产物（`resources/maa/`、LICENSES、SBOM、LGPL-COMPLIANCE、BUILD-INFO）尚未生成。

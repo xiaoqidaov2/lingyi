@@ -95,6 +95,7 @@ export type RunCardProps = {
   onToggleEvidence: () => void;
   onToggleMenu: () => void;
   onStop: () => void;
+  onPause: () => void;
   onResume: () => void;
   onInterrupt: () => void;
 };
@@ -145,6 +146,11 @@ export function RunCard(props: RunCardProps): ReactNode {
         {view.canStop ? (
           <Button variant="stop" onClick={props.onStop} title={T.runCard.stopHint}>
             {T.runCard.stop}
+          </Button>
+        ) : null}
+        {view.canPause ? (
+          <Button variant="quiet" onClick={props.onPause}>
+            {T.runCard.pause}
           </Button>
         ) : null}
         {view.canResume ? (

@@ -1,6 +1,7 @@
 import { access, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildProbeCacheKey } from '../../app/probe.js';
+import { snapshotFromProgress } from '../../app/run-progress.js';
 import {
   type CliModelOptions,
   type RunConfig as CompositionRunConfig,
@@ -10,6 +11,7 @@ import {
   runComposition,
 } from '../../cli/composition.js';
 import { candidateSchema, type WorkflowCandidate } from '../../contracts/candidate.js';
+import type { CandidateRecord } from '../../contracts/candidate-record.js';
 import type { TerminalState } from '../../contracts/common.js';
 import type { DevicePort, IntegrityLevel, WindowBinding } from '../../contracts/device.js';
 import { probePlanSchema } from '../../contracts/device.js';
@@ -20,6 +22,7 @@ import type {
   CandidateView,
   CapabilitySnapshot,
   ConversationItem,
+  CorrectionReceipt,
   GoalAcceptance,
   GoalSubmitRequest,
   InvokeRequestOf,
@@ -37,12 +40,14 @@ import type {
   BudgetSnapshot,
   PendingSideEffect,
   RunEvent,
+  RunProgress,
   RunRequest,
   RunState,
 } from '../../contracts/run.js';
 import { runRequestSchema } from '../../contracts/run.js';
 import type { Assertion, Workflow, WorkflowRef, WorkflowStep } from '../../contracts/workflow.js';
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
+import type { LoopControlChannel } from '../../core/loop/control.js';
 import { RunController, type RunHandle } from '../../core/loop/controller.js';
 import type { LoopResult } from '../../core/loop/loop.js';
 import type {
@@ -59,6 +64,7 @@ import {
   Scheduler,
 } from '../../core/scheduler/scheduler.js';
 import { AssetStore } from '../../core/store/asset-store.js';
+import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
 import { Win32Query } from '../../device/windows/win32-query.js';
@@ -75,9 +81,9 @@ import { ScheduleStore } from './schedule-store.js';
  *    回退到 `demo-fixtures.ts`。
  * 2. 运行只走 `runComposition`（CLI 同一条组合根）：引导 → 绑定 → 探测 → 七步循环。
  *    事件经 `RunEventBroker` 编号、合批并重放。
- * 3. 尚未实现的语义（运行中纠正、暂停/恢复、立即中断、录制/复跑模式、候选编辑）
- *    以 `IPC_INTERNAL_ERROR` + 中文「未接线」消息显式失败；界面据此显示错误，
- *    而不是假装成功。
+ * 3. 运行控制（纠正/暂停/恢复/立即中断）与候选审查（get/edit/reject/publish）走
+ *    真实控制通道与审查库；只有录制/复跑模式仍未装配，遇到时显式报「未接线」，
+ *    不伪造成功。
  *
  * 运行配置来自 `<dataRoot>/gui-runtime.json`，schema 见 `docs/GUI-RUNTIME.md`。
  */
@@ -489,6 +495,8 @@ export type GuiRunExecutorArgs = {
   readonly authorization: AuthorizationGate;
   readonly clock: Clock;
   readonly signal: AbortSignal;
+  /** 运行控制通道；循环在每个安全点读它，服务层据此实现 pause/resume/correct/cancelStep。 */
+  readonly control: LoopControlChannel;
   /** 注册「停止时该做什么」，例如取消设备输入。 */
   readonly onStop: (action: () => void) => void;
 };
@@ -499,6 +507,26 @@ export type GuiRunExecutorResult = {
 };
 
 export type GuiRunExecutor = (args: GuiRunExecutorArgs) => Promise<GuiRunExecutorResult>;
+
+/**
+ * 设备调用的兜底观测：停止与决策/守卫的竞态里，循环可能已放弃一个正在进行的
+ * 设备调用（`raceAbort` 在信号已中止时直接返回），随后设备取消会让那个 Promise
+ * 以 `DEVICE_CANCELLED` 拒绝而无人接收——未处理拒绝会结束主进程。附加空 catch
+ * 只是把它标记为「已处理」，调用方仍然收到原拒绝。
+ */
+function observeDeviceRejections(device: DevicePort): DevicePort {
+  return new Proxy(device, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== 'function') return value;
+      return (...callArgs: unknown[]) => {
+        const result: unknown = value.apply(target, callArgs);
+        if (result instanceof Promise) void result.catch(() => undefined);
+        return result;
+      };
+    },
+  });
+}
 
 /** 真实执行器：与 CLI `run` 共用 `createCliPorts` + `runComposition`。 */
 export const defaultGuiRunExecutor: GuiRunExecutor = async (args) => {
@@ -551,12 +579,17 @@ export const defaultGuiRunExecutor: GuiRunExecutor = async (args) => {
   try {
     const outcome = await runComposition({
       config,
-      ports: { ...ports.ports, authorization: args.authorization },
+      ports: {
+        ...ports.ports,
+        device: observeDeviceRejections(ports.ports.device),
+        authorization: args.authorization,
+      },
       launch: {
         executable: args.config.executable,
         ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
       },
       signal: args.signal,
+      control: args.control,
     });
     return { result: outcome.result, tracePath: outcome.tracePath };
   } finally {
@@ -606,6 +639,7 @@ export class RealGuiService implements GuiService {
   private readonly broker: RunEventBroker;
   private readonly sessionsFile: string;
   private readonly assetStore: AssetStore;
+  private readonly candidateStore: CandidateStore;
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: Scheduler;
   private readonly schedulerController: RunController;
@@ -642,6 +676,7 @@ export class RealGuiService implements GuiService {
     this.resolveWorkflowOverride = options.resolveWorkflow;
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
     this.assetStore = new AssetStore(this.dataRoot);
+    this.candidateStore = new CandidateStore(this.dataRoot, { clock: this.clock });
     this.broker = new RunEventBroker({
       sink: options.sink,
       now: () => this.clock.now(),
@@ -681,11 +716,18 @@ export class RealGuiService implements GuiService {
 
   async openSession(payload: InvokeRequestOf<'lingyi:session:open'>): Promise<SessionView> {
     const session = await this.mustSession(payload.sessionId);
+    // 重开窗口时用真实快照恢复运行卡；探测/绑定阶段还没有进度，就先不开卡，
+    // 由事件流建立，避免伪造一份空报告。
+    const active = [...this.activeRuns.values()].find(
+      (entry) => entry.sessionId === session.sessionId,
+    );
+    const activeRun = active === undefined ? undefined : this.liveSnapshotOf(active);
     return {
       session: this.summaryOf(session),
       items: [...session.items],
       runs: session.runs.map((run) => ({ ...run })),
-      candidates: [],
+      candidates: await this.candidateViews(),
+      ...(activeRun === undefined ? {} : { activeRun }),
     };
   }
 
@@ -858,6 +900,7 @@ export class RealGuiService implements GuiService {
   private async executeActiveRun(args: {
     readonly runId: string;
     readonly options: { readonly signal: AbortSignal };
+    readonly control: LoopControlChannel;
   }): Promise<LoopResult> {
     const active = this.activeRuns.get(args.runId);
     if (active === undefined) {
@@ -879,6 +922,7 @@ export class RealGuiService implements GuiService {
       authorization: active.gate,
       clock: this.clock,
       signal: args.options.signal,
+      control: args.control,
       onStop: (action) => {
         this.activeRuns.get(args.runId)?.stopActions.push(action);
       },
@@ -910,6 +954,20 @@ export class RealGuiService implements GuiService {
   async runSnapshot(
     payload: InvokeRequestOf<'lingyi:run:snapshot'>,
   ): Promise<InvokeResponseOf<'lingyi:run:snapshot'>> {
+    // 运行中：报告取循环最近一次发布的进度，事件水位/近期事件取代理，
+    // 状态取事件流的最新值（进度只在安全点发布，事件更及时）。
+    const active = this.activeRuns.get(payload.runId);
+    if (active !== undefined) {
+      const live = this.liveSnapshotOf(active);
+      if (live === undefined) {
+        throw new LingyiError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          '运行尚未产生快照（绑定/探测阶段），请稍后再取',
+        );
+      }
+      return live;
+    }
+
     const session = await this.findRunSession(payload.runId);
     if (session === undefined) {
       throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
@@ -1001,33 +1059,73 @@ export class RealGuiService implements GuiService {
     return receipt;
   }
 
-  async correctRun(): Promise<InvokeResponseOf<'lingyi:run:correct'>> {
-    throw this.unwired('运行中纠正', '需要 Loop 控制通道（TRD §4.3 的外部纠正注入尚未接线）');
+  /**
+   * 运行中纠正：只入队到循环的下一次决策（`applyAt: nextDecision`），不撤回已发输入。
+   * 回执的 `boundary` 描述注入时运行处在哪个边界，供界面说明「何时生效」。
+   */
+  async correctRun(
+    payload: InvokeRequestOf<'lingyi:run:correct'>,
+  ): Promise<InvokeResponseOf<'lingyi:run:correct'>> {
+    const active = await this.activeRunOrThrow(payload.runId);
+    const boundary = this.correctionBoundary(payload.runId);
+    const accepted = active.controller.correct({
+      text: payload.text,
+      applyAt: 'nextDecision',
+      ...(payload.refs === undefined ? {} : { refs: [...payload.refs] }),
+    });
+    if (!accepted) {
+      throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，纠正未被接受');
+    }
+    return { accepted, boundary, effectAt: 'next_decision' };
   }
 
-  async interruptStep(): Promise<InvokeResponseOf<'lingyi:run:interruptStep'>> {
-    throw this.unwired(
-      '立即中断当前步骤',
-      'runLoop 还不消费 RunControlChannel.cancelStepRequested',
-    );
+  /** 立即中断当前步骤；四种结果由循环回填的运行内状态判定（TRD §4.3）。 */
+  async interruptStep(
+    payload: InvokeRequestOf<'lingyi:run:interruptStep'>,
+  ): Promise<InvokeResponseOf<'lingyi:run:interruptStep'>> {
+    const active = await this.activeRunOrThrow(payload.runId);
+    return active.controller.cancelStep({ immediate: true });
   }
 
-  async pauseRun(): Promise<null> {
-    throw this.unwired('暂停运行', 'runLoop 没有暂停点；先停止再重新开始');
+  /** 暂停在下一个安全点生效并写 checkpoint；重复调用幂等。 */
+  async pauseRun(payload: InvokeRequestOf<'lingyi:run:pause'>): Promise<null> {
+    const active = await this.activeRunOrThrow(payload.runId);
+    if (!active.controller.pause()) {
+      throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法暂停');
+    }
+    return null;
   }
 
-  async resumeRun(): Promise<InvokeResponseOf<'lingyi:run:resume'>> {
-    throw this.unwired('恢复运行', 'GUI 尚未接入 checkpoint 恢复流程');
+  /** 从暂停点继续；存在待确认副作用时拒绝恢复（`RUN_RESUME_BLOCKED`）。 */
+  async resumeRun(
+    payload: InvokeRequestOf<'lingyi:run:resume'>,
+  ): Promise<InvokeResponseOf<'lingyi:run:resume'>> {
+    const active = await this.activeRunOrThrow(payload.runId);
+    const pending = active.controller.snapshot()?.pendingSideEffects ?? [];
+    if (pending.length > 0) {
+      throw new LingyiError(ERROR.RUN_RESUME_BLOCKED, '存在待确认副作用，恢复被阻断', {
+        detail: pending.map((effect) => effect.stepId).join(','),
+      });
+    }
+    const resumed = active.controller.resume();
+    if (!resumed) {
+      throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
+    }
+    return { resumed, pendingSideEffects: [...pending] };
   }
 
   /* ------------------------------------------------------------------ candidate */
 
   async getCandidate(payload: InvokeRequestOf<'lingyi:candidate:get'>): Promise<CandidateView> {
+    const record = await this.candidateRecordOrNull(payload.candidateId);
+    if (record !== null) return this.viewOfCandidate(record);
+
+    // 兼容只有资产库版本的候选（编译/修复产物先落资产库的做法）；审查库优先。
     const found = await this.findCandidateRecord(payload.candidateId);
     if (found === null) {
       throw new LingyiError(
         ERROR.STORE_VERSION_NOT_FOUND,
-        '未接线：资产库里没有候选记录（candidate.json）。候选审查卡需要编译/修复流程把 Candidate 落库。',
+        `候选记录不存在：${payload.candidateId}`,
       );
     }
     const evidence = await Promise.all(
@@ -1047,6 +1145,52 @@ export class RealGuiService implements GuiService {
   async publishCandidate(
     payload: InvokeRequestOf<'lingyi:candidate:publish'>,
   ): Promise<InvokeResponseOf<'lingyi:candidate:publish'>> {
+    const record = await this.candidateRecordOrNull(payload.candidateId);
+    if (record !== null) {
+      if (record.status !== 'ready_for_review') {
+        throw new LingyiError(ERROR.CANDIDATE_INVALID, `候选状态为 ${record.status}，不能发布`);
+      }
+      if (record.origin === 'migration' || record.badges.includes('migration_read_only')) {
+        throw new LingyiError(ERROR.CANDIDATE_INVALID, '只读迁移候选不能发布');
+      }
+      const missingBadges = record.badges.filter(
+        (badge) => !payload.acknowledgedBadges.includes(badge),
+      );
+      if (missingBadges.length > 0) {
+        throw new LingyiError(
+          ERROR.CANDIDATE_INVALID,
+          `发布确认缺少徽标：${missingBadges.join(', ')}`,
+        );
+      }
+      const blocker = record.publishBlockers[0];
+      if (blocker !== undefined) {
+        throw new LingyiError(ERROR.CANDIDATE_INVALID, blocker.message, {
+          ...(blocker.detail === undefined ? {} : { detail: blocker.detail }),
+        });
+      }
+      const assetRef = record.assetRef;
+      if (assetRef === undefined) {
+        throw new LingyiError(
+          ERROR.CANDIDATE_INVALID,
+          '候选还没有对应的资产版本：先保存为资产版本再发布',
+        );
+      }
+      const asset = await this.assetStore.get(assetRef.assetId, assetRef.version);
+      if (asset.contentHash !== assetRef.contentHash) {
+        throw new LingyiError(
+          ERROR.STORE_CHECKSUM_MISMATCH,
+          `候选与资产版本内容不一致：${assetRef.assetId}@${assetRef.version}`,
+        );
+      }
+      const published = await this.assetStore.publish(assetRef.assetId, assetRef.version);
+      return {
+        candidateId: payload.candidateId,
+        version: published.version,
+        publishedAt: published.publishedAt,
+        ...(published.contentHash === undefined ? {} : { contentHash: published.contentHash }),
+      };
+    }
+
     const found = await this.findCandidateRecord(payload.candidateId);
     if (found === null) {
       throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
@@ -1084,12 +1228,43 @@ export class RealGuiService implements GuiService {
     };
   }
 
-  async editCandidate(): Promise<{ candidateId: string }> {
-    throw this.unwired('候选编辑', '编辑需要 Candidate 写回存储（当前资产库只读编译产物）');
+  /** 审查内编辑：只改白名单路径，生成新候选并保留父链；父记录与审计不变。 */
+  async editCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:edit'>,
+  ): Promise<{ candidateId: string }> {
+    const record = await this.candidateRecordOrNull(payload.candidateId);
+    if (record === null) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `审查库中没有候选记录：${payload.candidateId}`,
+      );
+    }
+    const edits = payload.edits.map((edit) => ({
+      op: edit.op,
+      path: edit.path,
+      ...(edit.value === undefined ? {} : { value: edit.value }),
+    }));
+    const child = await this.candidateStore.edit(payload.candidateId, {
+      edits,
+      actor: 'gui:reviewer',
+      note: 'edited from the review card',
+    });
+    return { candidateId: child.candidateId };
   }
 
-  async rejectCandidate(): Promise<null> {
-    throw this.unwired('拒绝候选', '拒绝历史需要 Candidate 记录存储');
+  async rejectCandidate(payload: InvokeRequestOf<'lingyi:candidate:reject'>): Promise<null> {
+    const record = await this.candidateRecordOrNull(payload.candidateId);
+    if (record === null) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `审查库中没有候选记录：${payload.candidateId}`,
+      );
+    }
+    await this.candidateStore.reject(payload.candidateId, {
+      actor: 'gui:reviewer',
+      ...(payload.reason === undefined ? {} : { reason: payload.reason }),
+    });
+    return null;
   }
 
   /* -------------------------------------------------------------- authorization */
@@ -1373,10 +1548,76 @@ export class RealGuiService implements GuiService {
     return new Date(this.clock.now()).toISOString();
   }
 
-  private unwired(feature: string, reason: string): LingyiError {
-    return new LingyiError(ERROR.IPC_INTERNAL_ERROR, `未接线：${feature}。${reason}`, {
-      detail: 'unwired',
+  /** 运行中的快照：进度来自循环发布，事件水位与最近事件来自代理。 */
+  private liveSnapshotOf(active: ActiveRun): RunSnapshot | undefined {
+    const progress = active.controller.snapshot();
+    if (progress === undefined) return undefined;
+    if (!this.broker.hasRun(active.runId)) return undefined;
+    const lastState = this.broker.lastState(active.runId);
+    const live: RunProgress =
+      lastState === undefined ? progress : { ...progress, state: lastState };
+    return snapshotFromProgress({
+      progress: live,
+      traceRef: {
+        traceId: active.runId,
+        path: path.join(this.dataRoot, 'traces', active.runId, 'trace.jsonl'),
+      },
+      lastSeq: this.broker.lastSeq(active.runId),
+      recent: this.broker.recent(active.runId),
     });
+  }
+
+  /** 只有活跃运行可控制：未知 runId 与已结束运行分开报错。 */
+  private async activeRunOrThrow(runId: string): Promise<ActiveRun> {
+    const active = this.activeRuns.get(runId);
+    if (active !== undefined) return active;
+    const session = await this.findRunSession(runId);
+    if (session === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `运行不存在：${runId}`);
+    }
+    throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法执行该控制');
+  }
+
+  /** 纠正边界：守卫阶段算等待中；否则看当前步骤是否已发输入。 */
+  private correctionBoundary(runId: string): CorrectionReceipt['boundary'] {
+    if (this.broker.lastState(runId) === 'Guarding') return 'waiting';
+    return this.inputSent(runId) ? 'after_input' : 'before_input';
+  }
+
+  private async candidateRecordOrNull(candidateId: string): Promise<CandidateRecord | null> {
+    try {
+      return await this.candidateStore.get(candidateId);
+    } catch (error) {
+      if (error instanceof LingyiError && error.code === ERROR.STORE_VERSION_NOT_FOUND) return null;
+      throw error;
+    }
+  }
+
+  /** 审查记录 → `CandidateView`：证据帧可用性现查，阻塞项取记录里的最新值。 */
+  private async viewOfCandidate(record: CandidateRecord): Promise<CandidateView> {
+    const evidence = await Promise.all(
+      record.evidence.map(async (ref) => ({
+        ...ref,
+        available: ref.frameSha256 === undefined ? false : await this.frameExists(ref.frameSha256),
+        ...(ref.frameSha256 === undefined ? {} : { frameSha256: ref.frameSha256 }),
+      })),
+    );
+    return {
+      candidate: workflowCandidateOf(record),
+      evidence,
+      publishBlockers: [...record.publishBlockers],
+    };
+  }
+
+  /** 会话重开时的候选卡：审查库里的全部记录（草稿、待审、已发布、已拒绝）。 */
+  private async candidateViews(): Promise<CandidateView[]> {
+    const summaries = await this.candidateStore.list();
+    const views: CandidateView[] = [];
+    for (const summary of summaries) {
+      const record = await this.candidateRecordOrNull(summary.candidateId);
+      if (record !== null) views.push(await this.viewOfCandidate(record));
+    }
+    return views;
   }
 
   /* ----------------------------------------------------------------- scheduling */

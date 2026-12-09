@@ -143,6 +143,7 @@ function CardItem(
         onToggleEvidence={() => props.actions.toggleCard(cardRef.id)}
         onToggleMenu={() => props.actions.toggleRunMenu(cardRef.id)}
         onStop={() => props.actions.stopRun(cardRef.id)}
+        onPause={() => props.actions.pauseRun(cardRef.id)}
         onResume={() => props.actions.resumeRun(cardRef.id)}
         onInterrupt={() => props.actions.requestInterrupt(cardRef.id)}
       />
@@ -163,6 +164,7 @@ function CardItem(
         expanded={props.expandedCards[cardRef.id] === true}
         onToggleExpanded={() => props.actions.toggleCard(cardRef.id)}
         onPublish={() => props.actions.publishCandidate(cardRef.id)}
+        onEdit={() => props.actions.requestEditCandidate(cardRef.id)}
         onReject={() => props.actions.rejectCandidate(cardRef.id)}
       />
     );

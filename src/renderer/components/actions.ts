@@ -25,9 +25,11 @@ export type GuiActions = {
   toggleCard(id: string): void;
   toggleRunMenu(id: string): void;
   stopRun(runId: string): void;
+  pauseRun(runId: string): void;
   resumeRun(runId: string): void;
   requestInterrupt(runId: string): void;
   publishCandidate(candidateId: string): void;
+  requestEditCandidate(candidateId: string): void;
   rejectCandidate(candidateId: string): void;
   respondAuthorization(authId: string, decision: 'approve_once' | 'deny'): void;
 };
