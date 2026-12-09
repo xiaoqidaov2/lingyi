@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "source": "reference_recording",
+  "goldenVersion": 1,
+  "traceId": "golden-ref-mxfkp54n",
+  "recordedAt": "2026-12-09T03:33:05.207Z",
+  "game": {
+    "id": "game.slay-the-spire-2",
+    "version": "0.107.1",
+    "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+  },
+  "window": {
+    "windowClass": "Engine",
+    "windowMode": "borderless",
+    "clientArea": {
+      "width": 1922,
+      "height": 1080
+    },
+    "dpi": 96,
+    "screenshotSpace": {
+      "width": 1281,
+      "height": 720
+    },
+    "captureMode": "frame_pool",
+    "inputMode": "post_message",
+    "windowsBuild": "10.0.26300"
+  },
+  "traceSha256": "6336b463ab3efb85c73dbf9cee56b4e54409a82e6eea6aa65424e4c1561da59a",
+  "frames": [
+    "e9ab9509570e14c6986fc3d907b1271054d54275dbf8c8fa65d172ee1bf3417a",
+    "d83217a28d18f07e7d49ffcee19c01c31e07f07f71cc80d401be490725b3382b"
+  ],
+  "frameSha256": [
+    "5c40cb5595cfce1e60b2aee89e56f4b4637408695df12a0396f527b51b7064ba",
+    "d4de3122d5a0c5dd7ee02337a42805d0c84713f905d9b3d8de2a4f80342f0322",
+    "d83217a28d18f07e7d49ffcee19c01c31e07f07f71cc80d401be490725b3382b",
+    "e9ab9509570e14c6986fc3d907b1271054d54275dbf8c8fa65d172ee1bf3417a"
+  ],
+  "steps": [
+    {
+      "seq": 1,
+      "status": "failed",
+      "target": {
+        "strategy": "normalized",
+        "x": 0.886,
+        "y": 0.825
+      },
+      "assertions": [
+        {
+          "kind": "pixel",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "seq": 2,
+      "status": "failed",
+      "target": {
+        "strategy": "normalized",
+        "x": 0.886,
+        "y": 0.825
+      },
+      "assertions": [
+        {
+          "kind": "pixel",
+          "passed": false
+        }
+      ]
+    }
+  ],
+  "modelCalls": 0,
+  "sanitization": "masked",
+  "storage": {
+    "rawTrace": "local only: artifacts/golden-ref-v1/trace.json",
+    "rawFrames": "local only: artifacts/golden-ref-v1/frames/",
+    "note": "原始截帧含游戏画面，按 PRD §10.3 不入公开仓库；本文件是索引与哈希，供审查者核对。"
+  },
+  "provenance": {
+    "recordedBy": "scripts/golden/record.mjs",
+    "note": "每步点击前截一帧、点击后截一帧并跑后置断言；modelCalls 恒为 0（人工录制，无模型参与）。"
+  },
+  "knownLimits": [
+    "录制全程游戏持有系统焦点：本机无法可靠把前台焦点移走（SetForegroundWindow 返回 false，AttachThreadInput 亦被拒绝），因此这份 Trace 未证明「非前台下的后台点击」。",
+    "点击送达与否只看后置断言，不依赖 outcome='sent'；outcome 无法区分送达与被静默丢弃。",
+    "步骤断言用 pixel 断言（能量球 #f2751b 的区域占比），不依赖 OCR 或模板匹配，所以无识别引擎也能复算。"
+  ]
+}
