@@ -78,7 +78,7 @@
 
 ### 1.7 版本与变更
 
-- 本 TRD 版本：v1.10，2026-12-09，基于 PRD v2.9。
+- 本 TRD 版本：v1.11，2026-12-09，基于 PRD v2.9。
 - v1.1 修订：契约唯一来源与旧包入口、GameProfile 版本引用、副作用 intent 先持久化、Candidate 判别联合、证据引用保护、独立进程设备宿主、唯一门禁表与 Pilot 证据绑定。
 - v1.2 修订：GUI 设备宿主固定 Electron `utilityProcess`，CLI 使用等价子进程协议；截图方式逐个探测且禁止多方式按位或自动选择；完整性级别进入环境指纹与探测门；首版只做 `bundled_binary`，`user_installed_runtime` 后置；Canary 明确为探索性对比、不作发布门。
 - v1.3 修订：区分 `input_not_accepted` 与可恢复的 `input_requires_elevation`；`preferredMode` 只作多方式可用时的 tie-breaker；utilityProcess 增加无依赖 bootstrap 错误守卫、ready 超时与 pending 请求崩溃归类；带判别键的契约统一使用 `z.discriminatedUnion`，错误码以品牌常量引用并由 lint/CI 禁止裸字符串比较。
@@ -89,6 +89,7 @@
 - v1.8 修订：设备多实例只参考生命周期，不扩首版范围；reforge-ai 因 GPL-3.0 与成熟度不直接依赖；openai-zod-to-json-schema 只作 portable schema 候选；legroom-ai 未核实为可依赖 Node 分支，headroom 只参考内容分治；stdio-supervisor 协议不匹配 utilityProcess，只参考退避与稳定性窗口。45%–50% 自研比例不作已达成结论。
 - v1.9 修订：Serenity/JS 与 ts-fsm 只参考 Question/Ensure/Wait 与等待轮询语义，不直接依赖；MFW-ChainFlow 因 AGPL 只参考调度语义；Maa Pipeline 作为复跑物理格式列为待产品拍板，未决定前不改 Workflow 契约。30%–35% 不作已达成结论。
 - v1.10 修订：通用执行层落地。新增 `DEVICE_PATH_ESCAPE` / `DEVICE_COMMAND_REFUSED` 错误码与 detail；护栏在白名单之后、坐标之前插入 `path_fence` 与 `command_policy` 两项检查，host 动作不依赖已绑定窗口；`shell`/`writeFile` 副作用下限为 `dangerous`，`launchApp`/`osClick`/`osKey` 逐次授权；执行器负责 `realpath` 级围栏、超时与输出截断、前台授权回调。
+- v1.11 修订：设备层新增 `screenshotStable`（Issue #30）。判定为「先看到与参考帧不同的画面，再连续两帧相同」；超时返回最后一帧并标 `stable=false`，探测后帧改走该方法，不再依赖调用方的定时重截补偿。
 - 变更规则：任何契约字段变化必须提升对应 `schemaVersion` 并补迁移或拒绝策略（§3.15）；只改行为不改字段的，更新对应章节与验收映射。
 - PRD 升版时，本 TRD 必须逐条核对受影响的 LY/NFR，不得只改引用编号。
 - 历史版本随仓库标签保存；本文件不保留旧版正文。
@@ -2099,6 +2100,20 @@ type Frame = {
   contentHash: string;                             // sha256，用于 FrameRef（05 §5.5）
 };
 
+type StableScreenshotOptions = {
+  timeoutMs?: number;                              // 缺省 1000ms
+  pollIntervalMs?: number;                         // 缺省 40ms（截图 69ms 时由截图主导）
+  since?: FrameRef;                                // 缺省与设备缓存的上一帧比
+  signal?: AbortSignal;
+};
+
+type StableFrame = Frame & {
+  stable: boolean;                                 // false：超时，最后一帧不能当稳定画面
+  observedChange: boolean;                         // 是否看到与参考帧不同的画面
+  polls: number;                                   // 本次截图次数
+  elapsedMs: number;                               // 本次等待耗时（设备时钟）
+};
+
 type InputOptions = {
   mode: InputMode;
   timeoutMs?: number;
@@ -2207,6 +2222,7 @@ interface DevicePort {
   listWindows(filter: WindowFilter): Promise<WindowSummary[]>;
   bind(target: WindowTarget): Promise<WindowBinding>;
   screenshot(opts?: ScreenshotOptions): Promise<Frame>;
+  screenshotStable(opts?: StableScreenshotOptions): Promise<StableFrame>; // 等画面稳定再返回（Issue #30）
   click(point: RelPoint, opts: InputOptions): Promise<InputDispatchResult>;
   key(keys: string[], opts: InputOptions): Promise<InputDispatchResult>;
   wait(ms: number, signal?: AbortSignal): Promise<void>;       // 不发送输入
@@ -2224,6 +2240,7 @@ interface DevicePort {
 | `listWindows(filter)` | `WindowFilter` | `WindowSummary[]` | 1000ms（估算） | `DEVICE_WINDOW_NOT_FOUND`、`DEVICE_MAA_LOAD_FAILED` |
 | `bind(target)` | `WindowTarget` | `WindowBinding` | 3000ms（估算） | `DEVICE_WINDOW_NOT_FOUND`、`DEVICE_BINDING_MISMATCH` |
 | `screenshot(opts?)` | `ScreenshotOptions` | `Frame` | 2000ms（估算，待实测） | `DEVICE_CAPTURE_FAILED`、`DEVICE_WINDOW_LOST`、`DEVICE_GEOMETRY_UNSUPPORTED` |
+| `screenshotStable(opts?)` | `StableScreenshotOptions` | `StableFrame` | 1000ms（估算；超出即返回最后一帧并标 `stable=false`） | 同 `screenshot` |
 | `click(point, opts)` | `RelPoint`、`InputOptions` | `InputDispatchResult` | 1000ms（估算） | `DEVICE_INPUT_UNAVAILABLE`、`DEVICE_FOREGROUND_NOT_ALLOWED`、`DEVICE_COORDINATE_OUT_OF_BOUNDS`、`DEVICE_WINDOW_LOST` |
 | `key(keys, opts)` | `string[]`、`InputOptions` | `InputDispatchResult` | 1000ms（估算） | 同 `click` |
 | `wait(ms, signal?)` | 毫秒、`AbortSignal` | `void` | 由调用方给定 | `DEVICE_CANCELLED` |
@@ -2237,6 +2254,7 @@ interface DevicePort {
 - 失败以 `DeviceError` 抛出，模块间只传错误码，不用字符串字面量（契约 §7）。
 - `click` / `key` 是仅有的两条输入方法；其余方法不产生输入。`probeInput` 在 `Probing` 阶段发送探测点击，目标必须是安全可逆元素（6.4、PRD §5.1）。
 - 输入结果三态语义：`sent` 已调用发送；`not_sent` 确定未发送；`unknown` 已调用发送但结果不可确认。运行时只能对 `not_sent` 做安全重试；`unknown` 按 04 §4.3 的待确认副作用处理（LY-15）。
+- 稳定帧语义（Issue #30）：`screenshotStable` 先等到与 `since`（缺省为设备缓存的上一帧）不同的画面，再等到连续两帧内容相同；超时返回最后一帧并标 `stable=false`，调用方不得静默当稳定。它替代「点击后立刻截图 + 上层定时重截」的补偿；探测的后帧固定走这个方法。
 - 探测结果如何映射到运行终止：`failed` → `Failed`（`DEVICE_PROBE_FAILED`）；`no_accepted_mode` → `ENVIRONMENT_UNSUPPORTED` / `input_not_accepted`（PRD §7.3）；`unverified` → 要求用户手动确认或同意前台（6.4）。
 - 设备层不并发仲裁窗口：同一窗口只允许一个 Loop 由运行锁保证（契约 §5）；`bind` 只记录 `bindingId`。
 

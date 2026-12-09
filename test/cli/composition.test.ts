@@ -18,6 +18,8 @@ import type {
   InputProbeResult,
   ProbePlan,
   ScreenshotOptions,
+  StableFrame,
+  StableScreenshotOptions,
   WindowBinding,
   WindowFilter,
   WindowState,
@@ -119,6 +121,10 @@ class GatedDevice implements DevicePort {
 
   screenshot(opts?: ScreenshotOptions): Promise<Frame> {
     return this.inner.screenshot(opts);
+  }
+
+  screenshotStable(opts?: StableScreenshotOptions): Promise<StableFrame> {
+    return this.inner.screenshotStable(opts);
   }
 
   click(point: { x: number; y: number }, opts: InputOptions): Promise<InputDispatchResult> {

@@ -11,6 +11,8 @@ import type {
   InputProbeResult,
   ProbePlan,
   ScreenshotOptions,
+  StableFrame,
+  StableScreenshotOptions,
   WindowBinding,
   WindowFilter,
   WindowState,
@@ -90,6 +92,10 @@ class GateDevice implements DevicePort {
   }
 
   async screenshot(_opts?: ScreenshotOptions): Promise<Frame> {
+    throw new Error('not used');
+  }
+
+  async screenshotStable(_opts?: StableScreenshotOptions): Promise<StableFrame> {
     throw new Error('not used');
   }
 

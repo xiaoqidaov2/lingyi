@@ -22,6 +22,8 @@ import type {
   ProbePlan,
   ProbeVerifier,
   ScreenshotOptions,
+  StableFrame,
+  StableScreenshotOptions,
   WindowBinding,
   WindowFilter,
   WindowState,
@@ -33,6 +35,7 @@ import {
   frameSchema,
   inputDispatchResultSchema,
   inputProbeResultSchema,
+  stableScreenshotOptionsSchema,
   windowBindingSchema,
   windowStateSchema,
   windowSummarySchema,
@@ -41,6 +44,7 @@ import type { ErrorCode } from '../../contracts/errors.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
 import type { WindowMode } from '../../contracts/game.js';
 import { hashProbeCacheKey } from '../mock/mock-device.js';
+import { captureStableFrame } from '../stable-frame.js';
 import type { WindowFacts, WindowQueryBackend } from './win32-query.js';
 import { buildWindowState, Win32Query } from './win32-query.js';
 
@@ -736,6 +740,7 @@ export class WindowsDevice implements DevicePort {
   private bound: WindowBinding | undefined;
   private boundRawHandle: string | undefined;
   private lastFrame: { width: number; height: number } | undefined;
+  private lastFrameHash: string | undefined;
   private cancelled = false;
   private cancelReasonValue: CancelReason | undefined;
   private sendCount = 0;
@@ -952,6 +957,7 @@ export class WindowsDevice implements DevicePort {
     this.bound = binding;
     this.boundRawHandle = candidate.rawHandle;
     this.lastFrame = undefined;
+    this.lastFrameHash = undefined;
     return binding;
   }
 
@@ -979,12 +985,16 @@ export class WindowsDevice implements DevicePort {
         if (index + 1 < modes.length && opts.mode === undefined) {
           // 黑帧回退：只在探测阶段默认链上发生一次，且 Frame.mode 记录实际方式（§6.3）。
           const decoded = decodePng(frame.data);
-          if (decoded !== null && isUniformFrame(decoded) !== true) return frame;
+          if (decoded !== null && isUniformFrame(decoded) !== true) {
+            this.lastFrameHash = frame.contentHash;
+            return frame;
+          }
           lastError = new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'frame is uniform', {
             detail: 'black_frame',
           });
           continue;
         }
+        this.lastFrameHash = frame.contentHash;
         return frame;
       } catch (error) {
         lastError = error;
@@ -1004,6 +1014,28 @@ export class WindowsDevice implements DevicePort {
     throw lastError instanceof Error
       ? lastError
       : new LingyiError(ERROR.DEVICE_CAPTURE_FAILED, 'screenshot failed');
+  }
+
+  async screenshotStable(opts: StableScreenshotOptions = {}): Promise<StableFrame> {
+    this.assertNotCancelled();
+    const parsed = stableScreenshotOptionsSchema.parse(opts);
+    const signal = this.combinedSignal(parsed.signal);
+    if (signal.aborted) throw cancelledError(this.cancelReasonValue);
+    this.requireBinding();
+    await this.assertBindingIntact();
+
+    return captureStableFrame({
+      capture: () => this.screenshot({ signal }),
+      wait: (ms) => this.wait(ms, signal),
+      now: this.clock,
+      ...(parsed.since !== undefined
+        ? { referenceHash: parsed.since.sha256 }
+        : this.lastFrameHash !== undefined
+          ? { referenceHash: this.lastFrameHash }
+          : {}),
+      ...(parsed.timeoutMs !== undefined ? { timeoutMs: parsed.timeoutMs } : {}),
+      ...(parsed.pollIntervalMs !== undefined ? { pollIntervalMs: parsed.pollIntervalMs } : {}),
+    });
   }
 
   async click(point: { x: number; y: number }, opts: InputOptions): Promise<InputDispatchResult> {
@@ -1369,7 +1401,10 @@ export class WindowsDevice implements DevicePort {
 
       let stateChanged = false;
       if (outcome === 'sent') {
-        const afterFrame = await this.screenshot(signal !== undefined ? { signal } : {});
+        const afterFrame = await this.screenshotStable({
+          since: toFrameRef(beforeFrame),
+          ...(signal !== undefined ? { signal } : {}),
+        });
         const afterWindow = await this.queryWindowState();
         lastAfter = { frame: afterFrame, window: afterWindow };
         if (plan.target !== undefined && this.probeVerifier !== undefined) {
