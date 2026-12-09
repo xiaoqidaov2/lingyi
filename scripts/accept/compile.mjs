@@ -21,8 +21,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = (() => {
   const index = process.argv.indexOf('--root');
   if (index >= 0 && process.argv[index + 1] !== undefined)
@@ -62,18 +63,11 @@ function sameJson(left, right) {
 if (!existsSync(path.join(DIST, 'core', 'compiler', 'compile.js'))) {
   die('dist is missing; run `npm run build` first');
 }
-const { compile, COMPILER_VERSION } = await import(
-  new URL(`file:///${path.join(DIST, 'core', 'compiler', 'compile.js').replace(/\\/g, '/')}`).href
-);
-const { traceSchema } = await import(
-  new URL(`file:///${path.join(DIST, 'contracts', 'trace.js').replace(/\\/g, '/')}`).href
-);
-const { workflowCandidateSchema } = await import(
-  new URL(`file:///${path.join(DIST, 'contracts', 'candidate.js').replace(/\\/g, '/')}`).href
-);
-const { decodePng } = await import(
-  new URL(`file:///${path.join(DIST, 'core', 'verify', 'png.js').replace(/\\/g, '/')}`).href
-);
+const load = (relative) => import(pathToFileURL(path.join(DIST, relative)).href);
+const { compile, COMPILER_VERSION } = await load('core/compiler/compile.js');
+const { traceSchema } = await load('contracts/trace.js');
+const { workflowCandidateSchema } = await load('contracts/candidate.js');
+const { decodePng } = await load('core/verify/png.js');
 
 /* ------------------------------------------------------------------- fixtures */
 
