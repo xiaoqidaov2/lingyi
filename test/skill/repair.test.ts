@@ -485,10 +485,16 @@ test('canary excludes evidence traces and never reads them as a sample', () => {
   const canary = outcome.candidate.canary;
   assert.ok(canary);
   assert.deepEqual(canary.overlapTraceIds, ['trace-syn-001']);
-  assert.deepEqual(canary.canaryTraceIds, ['trace-old-1', 'trace-old-2']);
+  // 不足 3 条时没有样本：canaryTraceIds 留空，可用的隔离 Trace 从
+  // candidatePoolTraceIds 减去 evidenceTraceIds 与 overlapTraceIds 得到。
+  assert.deepEqual(canary.canaryTraceIds, []);
   assert.equal(canary.status, 'insufficient_evidence_with_overlap');
   assert.deepEqual(outcome.candidate.badges, ['canary_insufficient_with_overlap']);
-  assert.equal(canary.canaryTraceIds.includes('trace-syn-001'), false);
+  // 证据 Trace 既不在样本里，也只出现在 overlap 与池清单中。
+  const sample: readonly string[] = canary.canaryTraceIds;
+  assert.equal(sample.includes('trace-syn-001'), false);
+  // 不同任务类型的 Trace 已被同类过滤排除，不进池清单。
+  assert.equal(canary.candidatePoolTraceIds.includes('trace-other'), false);
 });
 
 test('a skill with an active candidate queues the new one without a canary', () => {

@@ -19,6 +19,7 @@ import { buildWorkflowCandidate } from '../compiler/candidate.js';
 import { canonicalJson, sha256Hex } from '../compiler/canonical.js';
 import type { Rejection } from '../compiler/reject.js';
 import { rejection } from '../compiler/reject.js';
+import { buildCanaryResult } from './canary.js';
 
 /**
  * 修复/进化作业（TRD §5.10、§5.10A、§8.9 G3；F-35–F-40、LY-08 / LY-17 / LY-18）。
@@ -147,40 +148,26 @@ export function planCanary(input: {
   readonly pool: readonly CanaryPoolTrace[];
   readonly subject: CanarySubject;
 }): CanaryResult {
-  const sameClass = input.pool
-    .filter(
-      (trace) =>
-        trace.gameProfileId === input.subject.gameProfileId &&
-        trace.taskGoalType === input.subject.taskGoalType,
-    )
-    .slice()
-    .sort((left, right) =>
-      left.startedAt === right.startedAt
-        ? left.traceId.localeCompare(right.traceId)
-        : right.startedAt.localeCompare(left.startedAt),
-    );
-
-  const evidence = new Set(input.evidenceTraceIds);
-  const overlapTraceIds = sameClass
-    .filter((trace) => evidence.has(trace.traceId))
-    .map((trace) => trace.traceId);
-  const isolated = sameClass.filter((trace) => !evidence.has(trace.traceId));
-  const canaryTraceIds = isolated.slice(0, CANARY_SAMPLE_SIZE).map((trace) => trace.traceId);
-
-  const status: CanaryResult['status'] =
-    canaryTraceIds.length === CANARY_SAMPLE_SIZE
-      ? 'not_run'
-      : overlapTraceIds.length > 0
-        ? 'insufficient_evidence_with_overlap'
-        : 'insufficient_evidence';
-
-  return {
-    status,
-    evidenceTraceIds: [...input.evidenceTraceIds],
-    candidatePoolTraceIds: sameClass.map((trace) => trace.traceId),
-    canaryTraceIds,
-    overlapTraceIds,
-  };
+  // 委托给 #22 的真实实现（src/core/skill/canary.ts）：同类过滤（游戏档案 + 任务类型）
+  // 与证据隔离都在那里，这里只补入口断言——修复作业没有「新旧 Skill 入口断言」，
+  // 两侧传空数组时兼容性判定为不可比，真实实现会返回 not_run 且不下结论。
+  const build = buildCanaryResult({
+    evidenceTraceIds: input.evidenceTraceIds,
+    candidatePool: input.pool.map((trace) => ({
+      traceId: trace.traceId,
+      recordedAt: trace.startedAt,
+      gameProfileId: trace.gameProfileId,
+      taskGoalType: trace.taskGoalType,
+    })),
+    // 同类过滤：TRD §9 要求同一游戏档案 + 同一任务目标类型 + 入口断言兼容。
+    sameClass: {
+      gameProfileId: input.subject.gameProfileId,
+      taskGoalType: input.subject.taskGoalType,
+    },
+    oldEntryAssertions: [],
+    newEntryAssertions: [],
+  });
+  return build.canary;
 }
 
 /** 证据不足的两种状态各有独立徽标，不合并成普通「证据不足」（F-37）。 */

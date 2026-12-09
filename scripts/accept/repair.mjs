@@ -13,10 +13,10 @@
  *   6. canary-isolation          证据 Trace 与候选池重叠时整条排除（F-37）
  *   7. single-active-candidate   同一 Skill 活跃候选 ≤ 1，新候选排队（F-38）
  *
- * **替身说明**：#21（相关性/strength）与 #22（Canary、活跃候选状态机、strength 存储）
- * 是并行任务。第 6、7 项目前验证的是 `src/core/skill/repair.ts` 内的最小实现
- * （`planCanary` / `activeCandidateSkillIds` 排队判定）。等 #22 合并后，把这两项换成
- * 真实实现的同一组断言，替身即可删除。
+ * **替身已移除**：#21/#22 合并后，第 6 项走 `src/core/skill/canary.ts` 的真实
+ * `buildCanaryResult`（含 TRD §9 的三条件同类过滤），第 7 项验的是
+ * `src/core/skill/repair.ts` 作业侧的排队判定——完整状态机在
+ * `src/core/skill/active-candidate.ts`，那是运行时的职责，不在修复作业范围内。
  *
  * 用法：node scripts/accept/repair.mjs [--root <repo-root>]
  * 退出码：0 全部通过，1 有失败用例，2 用法或 IO 错误。
@@ -631,7 +631,7 @@ function writeReport() {
     os: `${process.platform}-${process.arch}`,
     editBudget: repair.REPAIR_EDIT_BUDGET,
     similarityThreshold: repair.REJECTED_DIRECTION_THRESHOLD,
-    standIns: ['canary-isolation', 'single-active-candidate'],
+    standIns: [],
     cases,
     ok: cases.every((entry) => entry.ok),
   };
@@ -644,7 +644,9 @@ function writeReport() {
     `- node: ${report.nodeVersion} on ${report.os}`,
     `- edit budget: ${report.editBudget}`,
     `- similarity threshold: > ${report.similarityThreshold} blocks`,
-    `- 替身项: ${report.standIns.join(', ')}（等 #21/#22 合并后替换）`,
+    report.standIns.length === 0
+      ? '- 无替身：全部走真实实现'
+      : `- 替身项: ${report.standIns.join(', ')}`,
     '',
     '| 用例 | 结果 | 说明 |',
     '| --- | --- | --- |',

@@ -38,17 +38,52 @@ export type CanaryPoolTrace = {
   traceId: string;
   /** 录制时间（ISO-8601）；排序键。 */
   recordedAt: string;
+  /**
+   * 游戏档案标识。TRD §9「同类 Trace」要求同一游戏档案，缺省时不参与该维度过滤
+   * （调用方保证池内同类时可不填）。
+   */
+  gameProfileId?: string;
+  /** 任务目标类型；同上。 */
+  taskGoalType?: string;
   /** 录制时保存的入口断言；缺省视为未记录。 */
   entryAssertions?: readonly Assertion[];
   /** 离线对比观测；未跑 Canary 时缺省。 */
   observation?: CanaryObservation;
 };
 
+/** 同类判定条件（TRD §9：同一游戏档案 + 同一任务目标类型 + 入口断言兼容）。 */
+export type SameClassFilter = {
+  gameProfileId: string;
+  taskGoalType: string;
+};
+
+/**
+ * 按「同类」过滤候选池（TRD §9）。
+ *
+ * 三个条件里前两项在这里判定，第三项（入口断言兼容）在 `buildCanaryResult` 里
+ * 用 `entryAssertionsCompatible` 判定。池里缺 `gameProfileId`/`taskGoalType` 的
+ * Trace 视为未知同类，一律排除——宁可少取也不把不同任务的 Trace 混进来对比。
+ */
+export function filterSameClass(
+  pool: readonly CanaryPoolTrace[],
+  filter: SameClassFilter,
+): CanaryPoolTrace[] {
+  return pool.filter(
+    (trace) =>
+      trace.gameProfileId === filter.gameProfileId && trace.taskGoalType === filter.taskGoalType,
+  );
+}
+
 export type BuildCanaryArgs = {
   /** 提案证据包里的 Trace ID：整条不得进入样本。 */
   evidenceTraceIds: readonly string[];
-  /** 同类 Trace 候选池（同一游戏档案、同一任务目标类型）。 */
+  /** 候选池；给了 `sameClass` 时会先按同类过滤。 */
   candidatePool: readonly CanaryPoolTrace[];
+  /**
+   * 同类过滤条件（TRD §9）。给了就先把池过滤到同一游戏档案 + 同一任务目标类型，
+   * 再排除证据 Trace；不给则假设池内已经同类。
+   */
+  sameClass?: SameClassFilter;
   /** 旧 Skill 的入口断言。 */
   oldEntryAssertions: readonly Assertion[];
   /** 新 Skill 的入口断言。 */
@@ -220,9 +255,13 @@ function dedupe(ids: readonly string[]): string[] {
 export function buildCanaryResult(args: BuildCanaryArgs): CanaryBuild {
   const evidenceTraceIds = dedupe(args.evidenceTraceIds);
   const evidenceSet = new Set(evidenceTraceIds);
+  const pool =
+    args.sameClass === undefined
+      ? args.candidatePool
+      : filterSameClass(args.candidatePool, args.sameClass);
 
   const seen = new Set<string>();
-  for (const trace of args.candidatePool) {
+  for (const trace of pool) {
     if (seen.has(trace.traceId)) {
       throw new LingyiError(
         ERROR.CONTRACT_PARAM_INVALID,
@@ -238,10 +277,10 @@ export function buildCanaryResult(args: BuildCanaryArgs): CanaryBuild {
     }
   }
 
-  const poolTraceIds = args.candidatePool.map((trace) => trace.traceId);
-  const overlap = args.candidatePool.filter((trace) => evidenceSet.has(trace.traceId));
+  const poolTraceIds = pool.map((trace) => trace.traceId);
+  const overlap = pool.filter((trace) => evidenceSet.has(trace.traceId));
   const overlapTraceIds = overlap.map((trace) => trace.traceId);
-  const isolated = args.candidatePool.filter((trace) => !evidenceSet.has(trace.traceId));
+  const isolated = pool.filter((trace) => !evidenceSet.has(trace.traceId));
 
   const compatibility = entryAssertionsCompatible(args.oldEntryAssertions, args.newEntryAssertions);
   if (!compatibility.compatible) {
@@ -262,11 +301,14 @@ export function buildCanaryResult(args: BuildCanaryArgs): CanaryBuild {
   if (isolated.length < CANARY_SAMPLE_SIZE) {
     // 只有把证据 Trace 算进来才凑满 3 条时，才允许报“不足且存在重叠”；
     // 两者都凑不满时是普通证据不足，契约要求此时 overlapTraceIds 为空。
-    const onlyOverlapCouldFill = args.candidatePool.length >= CANARY_SAMPLE_SIZE;
+    const onlyOverlapCouldFill = pool.length >= CANARY_SAMPLE_SIZE;
     const status: CanaryResult['status'] =
       onlyOverlapCouldFill && overlapTraceIds.length > 0
         ? 'insufficient_evidence_with_overlap'
         : 'insufficient_evidence';
+    // `canaryTraceIds` 的语义是「Canary 样本」。不足 3 条时没有样本，所以留空：
+    // 列出候选会让人误以为样本已定。可用的隔离 Trace 在 `candidatePoolTraceIds`
+    // 里已可见（减去 `evidenceTraceIds` 与 `overlapTraceIds`）。
     return {
       kind: 'comparable',
       canary: {
