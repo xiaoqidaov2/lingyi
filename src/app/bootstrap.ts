@@ -9,9 +9,11 @@ import type { HostPort } from '../contracts/host.js';
  * 运行拿不到窗口句柄，于是在第一次决策前就卡住。这里补上缺失的那一段：
  * 用通用执行层的 `launchApp` 把程序拉起来，再轮询窗口列表直到出现，然后绑定。
  *
- * 两条约束：
+ * 三条约束：
  *   1. 已经有一个匹配的窗口时不重新启动——避免把用户正在玩的游戏再开一份。
- *   2. 轮询有上限，超时给明确错误码，不无限等。
+ *   2. 「还没有窗口」不是错误：设备层用 `DEVICE_WINDOW_NOT_FOUND` 表示“没找到”，
+ *      这里必须把它当成空列表继续轮询，否则从「游戏没开」开始的运行永远启动不了。
+ *   3. 轮询有上限，超时给明确错误码，不无限等。
  */
 
 export type BootstrapOptions = {
@@ -55,6 +57,10 @@ function matches(
   return summary.clientArea.width > 0 && summary.clientArea.height > 0;
 }
 
+function isWindowNotFound(error: unknown): boolean {
+  return error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND;
+}
+
 /**
  * 确保有一个已绑定的窗口。
  *
@@ -78,47 +84,63 @@ export async function ensureBoundWindow(args: {
       setTimeout(resolve, ms);
       return promise;
     });
-  const processName = args.options.processName ?? processNameOf(args.options.executable);
-  const timeoutMs = args.options.timeoutMs ?? 60_000;
-  const pollIntervalMs = args.options.pollIntervalMs ?? 500;
+  const options = args.options;
+  const processName = options.processName ?? processNameOf(options.executable);
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  const pollIntervalMs = options.pollIntervalMs ?? 500;
   const started = clock.now();
 
-  const findWindow = async (): Promise<WindowSummary | undefined> => {
-    const windows = await args.device.listWindows({
-      gameProfileRef: args.gameProfileRef,
-      processName,
-      ...(args.options.className === undefined ? {} : { className: args.options.className }),
-      includeMinimized: true,
-    });
-    return windows.find((summary) =>
+  const findWindow = async (preferredPid?: number): Promise<WindowSummary | undefined> => {
+    let windows: WindowSummary[];
+    try {
+      windows = await args.device.listWindows({
+        gameProfileRef: args.gameProfileRef,
+        processName,
+        ...(options.className === undefined ? {} : { className: options.className }),
+        includeMinimized: true,
+      });
+    } catch (error) {
+      // “还没出现”与“绑定失败”是两件事：前者继续等，后者照常抛。
+      if (isWindowNotFound(error)) return undefined;
+      throw error;
+    }
+    const candidates = windows.filter((summary) =>
       matches(summary, {
         processName,
-        ...(args.options.className === undefined ? {} : { className: args.options.className }),
+        ...(options.className === undefined ? {} : { className: options.className }),
       }),
     );
+    // 刚启动的进程优先：同一进程名可能有上一份还没退干净的实例。
+    const fromLaunch =
+      preferredPid === undefined
+        ? undefined
+        : candidates.find((summary) => summary.pid === preferredPid);
+    return fromLaunch ?? candidates[0];
   };
 
   let launched = false;
+  let waitedMs = 0;
   let window = await findWindow();
 
   if (window === undefined) {
-    await args.host.launch({
-      executable: args.options.executable,
-      ...(args.options.args === undefined ? {} : { args: args.options.args }),
-      ...(args.options.cwd === undefined ? {} : { cwd: args.options.cwd }),
+    const launchedApp = await args.host.launch({
+      executable: options.executable,
+      ...(options.args === undefined ? {} : { args: options.args }),
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     });
     launched = true;
 
-    while (window === undefined) {
-      if (clock.now() - started >= timeoutMs) {
+    for (;;) {
+      waitedMs = clock.now() - started;
+      window = await findWindow(launchedApp.pid);
+      if (window !== undefined) break;
+      if (waitedMs >= timeoutMs) {
         throw new LingyiError(
           ERROR.DEVICE_WINDOW_NOT_FOUND,
-          `no window for ${processName} after ${timeoutMs}ms`,
-          { detail: 'window_lost' },
+          `no window for ${processName} within ${timeoutMs}ms of launching ${options.executable}`,
         );
       }
       await sleep(pollIntervalMs);
-      window = await findWindow();
     }
   }
 
@@ -127,14 +149,14 @@ export async function ensureBoundWindow(args: {
     hwndHex: window.hwndHex,
     expected: {
       processName,
-      ...(args.options.className === undefined ? {} : { className: args.options.className }),
+      ...(options.className === undefined ? {} : { className: options.className }),
     },
   });
 
   return { binding, launched, waitedMs: clock.now() - started };
 }
 
-/** 从一个已绑定的窗口里取最新一帧；失败时带帧尺寸与详情，便于诊断。 */
+/** 从一个已绑定的窗口里取最新一帧；取消时立即中止。 */
 export async function captureFrame(device: DevicePort, signal?: AbortSignal): Promise<Frame> {
   return device.screenshot(signal === undefined ? {} : { signal });
 }
