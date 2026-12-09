@@ -78,7 +78,7 @@
 
 ### 1.7 版本与变更
 
-- 本 TRD 版本：v1.11，2026-12-09，基于 PRD v2.9。
+- 本 TRD 版本：v1.12，2026-12-09，基于 PRD v2.9。
 - v1.1 修订：契约唯一来源与旧包入口、GameProfile 版本引用、副作用 intent 先持久化、Candidate 判别联合、证据引用保护、独立进程设备宿主、唯一门禁表与 Pilot 证据绑定。
 - v1.2 修订：GUI 设备宿主固定 Electron `utilityProcess`，CLI 使用等价子进程协议；截图方式逐个探测且禁止多方式按位或自动选择；完整性级别进入环境指纹与探测门；首版只做 `bundled_binary`，`user_installed_runtime` 后置；Canary 明确为探索性对比、不作发布门。
 - v1.3 修订：区分 `input_not_accepted` 与可恢复的 `input_requires_elevation`；`preferredMode` 只作多方式可用时的 tie-breaker；utilityProcess 增加无依赖 bootstrap 错误守卫、ready 超时与 pending 请求崩溃归类；带判别键的契约统一使用 `z.discriminatedUnion`，错误码以品牌常量引用并由 lint/CI 禁止裸字符串比较。
@@ -90,6 +90,7 @@
 - v1.9 修订：Serenity/JS 与 ts-fsm 只参考 Question/Ensure/Wait 与等待轮询语义，不直接依赖；MFW-ChainFlow 因 AGPL 只参考调度语义；Maa Pipeline 作为复跑物理格式列为待产品拍板，未决定前不改 Workflow 契约。30%–35% 不作已达成结论。
 - v1.10 修订：通用执行层落地。新增 `DEVICE_PATH_ESCAPE` / `DEVICE_COMMAND_REFUSED` 错误码与 detail；护栏在白名单之后、坐标之前插入 `path_fence` 与 `command_policy` 两项检查，host 动作不依赖已绑定窗口；`shell`/`writeFile` 副作用下限为 `dangerous`，`launchApp`/`osClick`/`osKey` 逐次授权；执行器负责 `realpath` 级围栏、超时与输出截断、前台授权回调。
 - v1.11 修订：设备层新增 `screenshotStable`（Issue #30）。判定为「先看到与参考帧不同的画面，再连续两帧相同」；超时返回最后一帧并标 `stable=false`，探测后帧改走该方法，不再依赖调用方的定时重截补偿。
+- v1.12 修订：设备层接入真实识别（`Tasker.post_recognition` 两段式）。新增 `DEVICE_RECOGNITION_FAILED` / `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `DEVICE_RECOGNITION_MODEL_MISSING` 及 detail；模板与 OCR 模型缺失显式失败，禁止以 `hit:false` 冒充 miss。模型获取、模板放置与真实验证见 `docs/RECOGNITION.md`。
 - 变更规则：任何契约字段变化必须提升对应 `schemaVersion` 并补迁移或拒绝策略（§3.15）；只改行为不改字段的，更新对应章节与验收映射。
 - PRD 升版时，本 TRD 必须逐条核对受影响的 LY/NFR，不得只改引用编号。
 - 历史版本随仓库标签保存；本文件不保留旧版正文。
@@ -678,6 +679,9 @@ type AcceptanceReport = {
 | DEVICE_ | `DEVICE_TIMEOUT` | §6.1 | 设备方法超时 |
 | DEVICE_ | `DEVICE_CANCELLED` | §6.1 | 取消后拒绝新发送 |
 | DEVICE_ | `DEVICE_PROBE_FAILED` | §6.1 | 探测流程失败 |
+| DEVICE_ | `DEVICE_RECOGNITION_FAILED` | §6.7 | 识别任务执行失败（detail：`job_failed`、`task_detail_missing`、`node_detail_missing`） |
+| DEVICE_ | `DEVICE_RECOGNITION_TEMPLATE_MISSING` | §6.7 | 模板未注册或加载失败（detail：`template_not_registered`、`template_load_failed`） |
+| DEVICE_ | `DEVICE_RECOGNITION_MODEL_MISSING` | §6.7 | OCR 模型缺失或加载失败（detail：`ocr_model_missing`、`ocr_model_load_failed`） |
 | DEVICE_ | `DEVICE_PATH_ESCAPE` | §5.13 | 文件动作目标落在允许根外（detail：`out_of_root`） |
 | DEVICE_ | `DEVICE_COMMAND_REFUSED` | §5.13 | Shell 命中拒绝模式，或可执行文件不在允许列表（detail：`destructive_pattern`、`executable_not_allowed`） |
 | — | `ENVIRONMENT_UNSUPPORTED` | PRD §7.3 | 环境不支持（detail：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`） |
@@ -721,6 +725,9 @@ type AcceptanceReport = {
 | `DEVICE_PATH_ESCAPE` | `out_of_root` | 文件动作目标经 `realpath`（或词法规范化）后不在任何允许根内 |
 | `DEVICE_COMMAND_REFUSED` | `destructive_pattern` / `executable_not_allowed` | Shell 命中拒绝模式 / 可执行文件不在允许列表 |
 | `DEVICE_INPUT_UNAVAILABLE` | `focus_occupied` / `foreground_not_allowed` | 前台被占用 / 未获得前台授权 |
+| `DEVICE_RECOGNITION_FAILED` | `job_failed` / `task_detail_missing` / `node_detail_missing` | 识别任务失败 / 任务无 node / node 无 RecoDetail |
+| `DEVICE_RECOGNITION_TEMPLATE_MISSING` | `template_not_registered` / `template_load_failed` | 模板未注册 / 模板文件读取或注册失败 |
+| `DEVICE_RECOGNITION_MODEL_MISSING` | `ocr_model_missing` / `ocr_model_load_failed` | OCR 模型文件不全 / OCR 模型加载失败 |
 
 ### 3.15 schemaVersion 与迁移
 
