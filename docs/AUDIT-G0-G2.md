@@ -123,3 +123,60 @@ G0 的其余 9 项是真实的——真实游戏窗口、真实截图、真实�
 4. **故障矩阵检查脚本加"每行必须绑定"**（防止再漏）
 5. NFR-09 字典与对比度测试
 6. 调度器与导入导出（"尽量交付"）
+
+---
+
+## 七、2026-12-09 复核：按 PRD §3.1 / TRD 逐项重判
+
+上一节是 #26/#27 合并前的审计。本节是合并 `feat/27-gui-real`（`6653d6b`）、
+`feat/30-stable-frame`（`0e4b032`）与后置帧接入（`bd0ad83`）之后，自己跑出来的状态。
+每条都给了可核对的落点，不带"已基本完成"这类话。
+
+### G0：10/10 passed，且证据不再依赖本机密钥
+
+`--smoke` 过去只在设了 `LINGYI_API_KEY` 时才 `loadOpenAICompletions()`——没密钥就跳过，
+"pi-ai 能加载"这条证据是有条件的。现已改为无条件加载，`modelConfigured` 单独表示密钥。
+实测（不设密钥）：`Maa 5.14.2 · pi-ai 1.8.0 · modelConfigured=false`，exit 0。
+另外单独验证 `loadOpenAICompletions()` 不需要密钥即可 resolve。
+
+### G1：仍是"能跑，但认不出东西"
+
+| 项 | 状态 | 落点 |
+|---|---|---|
+| OCR / 模板 / 元素 / 颜色断言 | **恒为 miss** | `src/cli/composition.ts:265` `NoRecognition` 按 kind 全返回 `hit:false`；组合根硬编码 `recognizer: 'none'`（`real-service.ts:515`） |
+| 录制 / 复跑 | **未接线** | `real-service.ts:652` 非 `explore` 直接抛；组合根只装配 `mode: 'explore'` |
+| 纠正 / 暂停 / 恢复 | **未接线** | `real-service.ts:909/920/924` 显式抛「未接线」 |
+| 中断步骤 | **未接线** | `RunController.cancelStepRequested` 没有被 `runLoop` 消费 |
+| 运行中 `run:snapshot` | **不可能诚实实现** | `RunReport` 只有结束态字段（terminal/envFingerprint/traceRef） |
+| 调度器 | **未接 GUI** | `listSchedules()` 返回 `[]`；没有创建/存储入口 |
+| 授权事件顺序 | **顺序反了** | 循环在拿到授权决定之后才发 `authorization.required`，GUI 授权门重复的那条按 `authId` 丢弃 |
+| 后置帧 | **本次已补** | `loop.ts` 改走 `screenshotStable`，`VerifyResult.frameStability` 透出判定 |
+
+**为什么"识别恒 miss"是最严重的一条**：PRD §3.1 的验收写的是"能自己看画面找牌/找按钮"。
+现在的真实链路只有模型看图 + 像素断言。也就是说，模板、OCR、元素这三类断言写进技能里都只会失败，
+而失败会被当成"目标没达成"——用户看到的是一个什么都认不出来的 agent，而不是一个报错说"识别没装"的 agent。
+
+### G2：编译闭环是扎实的，缺的是"发布之后"
+
+| 项 | 状态 | 落点 |
+|---|---|---|
+| 编译等价 / 篡改检测 / 迁移只读 / 受控复跑 | **真的** | `accept:compile` 5/5 |
+| 资产库、版本、回滚、stale | **已有** | `src/core/store/asset-store.ts`（#26） |
+| 单文件包导入导出 + F-06/F-08/F-09 | **已有** | `src/core/store/package-io.ts`（#26） |
+| Candidate 记录存储 | **缺** | 资产库只有 `workflow.json`，没有 `candidate.json`；`candidate:get/publish` 无真实数据源，`edit/reject` 未接线 |
+| 帧协议 `lingyi-frame://` | **缺** | 候选证据帧无法在界面加载 |
+| 发布审计徽标 | **缺** | 徽标没有落到审计记录 |
+
+### 已修的一条真问题（不是补丁）
+
+`stopRun` 的幂等判定原先在生成新回执之后才查缓存：运行还活着时连续两次 stop 会换时间戳。
+已改为先查 `stopReceipts` 再查 `active.stopReceipt`，最后才生成新回执。间歇性失败的测试是它的探针。
+
+### 仍未验证
+
+- 打包后的 GUI 没有做过端到端交互走查，只跑了 `--smoke`。
+- 干净 Win10/11 上的安装/卸载、G4 合规产物（`resources/maa/`、LICENSES、SBOM、
+  LGPL-COMPLIANCE、BUILD-INFO）都没做。
+- 真机只验了 Slay the Spire 2 一个游戏。它的菜单背景持续动画，
+  `screenshotStable` 实测 `stable=false` / `observedChange=true` / 8 次截图 / 1292ms——
+  **任何硬性要求 `stable===true` 的调用方在这个游戏上都会超时**，只有 `observedChange` 可用。
