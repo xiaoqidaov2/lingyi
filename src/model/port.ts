@@ -150,23 +150,29 @@ export class PiModelPort implements ModelPort {
 
   async act(input: DecisionInput, opts: CallOptions): Promise<ActOutput> {
     const callId = this.nextCallId();
-    const parts: (TextContent | ImageContent)[] = [{ type: 'text', text: buildUserText(input) }];
+    const text = buildUserText(input);
+    // 没有图时用纯字符串 content：那是 OpenAI 兼容端点最普遍的形态，少一层
+    // parts 解析的歧义。有图才升级成 parts 数组。
+    let userContent: string | (TextContent | ImageContent)[] = text;
 
     const frame = input.package.observation.frame;
     if (frame !== null && this.choice.imageInput) {
       const bytes = await this.frameBytes(frame);
       if (bytes !== undefined) {
-        parts.push({
-          type: 'image',
-          data: Buffer.from(bytes).toString('base64'),
-          mimeType: 'image/png',
-        });
+        userContent = [
+          { type: 'text', text },
+          {
+            type: 'image',
+            data: Buffer.from(bytes).toString('base64'),
+            mimeType: 'image/png',
+          },
+        ];
       }
     }
 
     const context: Context = {
       systemPrompt: buildSystemPrompt(input.tools),
-      messages: [{ role: 'user', content: parts, timestamp: Date.now() }],
+      messages: [{ role: 'user', content: userContent, timestamp: Date.now() }],
     };
 
     const attempts = 1 + opts.parseRetries;
@@ -196,15 +202,13 @@ export class PiModelPort implements ModelPort {
         );
       }
       // 重试时明确要求只输出 JSON（不改历史，避免把错误示例喂回去）。
+      const retryText = `${text}\n\nYour previous reply was not valid JSON. Reply with the JSON object only.`;
       context.messages[0] = {
         role: 'user',
-        content: [
-          {
-            type: 'text',
-            text: `${buildUserText(input)}\n\nYour previous reply was not valid JSON. Reply with the JSON object only.`,
-          },
-          ...parts.slice(1),
-        ],
+        content:
+          typeof userContent === 'string'
+            ? retryText
+            : [{ type: 'text', text: retryText }, ...userContent.slice(1)],
         timestamp: Date.now(),
       };
     }

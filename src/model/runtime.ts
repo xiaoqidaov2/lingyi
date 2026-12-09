@@ -1,6 +1,7 @@
-import type { AnyModel, MutableModels, Provider } from '@earendil-works/pi-ai';
-import { createModels, createProvider, envApiKeyAuth } from '@earendil-works/pi-ai';
+import type { AnyModel, ApiKeyAuth, MutableModels, Provider } from '@earendil-works/pi-ai';
+import { createModels, createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
 import type { ModelConfig } from './config.js';
 import { loadModelConfig } from './config.js';
 
@@ -57,12 +58,57 @@ function toChoice(model: AnyModel): ModelChoice {
   };
 }
 
+/**
+ * 从配置值解析的 api-key 鉴权。
+ *
+ * `resolve()` 只在真的没有 key 时返回 undefined，让 `getAvailable()` 如实过滤；
+ * 有 key 就返回它，并给出一个能显示在状态栏的来源标签（引用名，不是密钥）。
+ */
+function apiKeyAuth(apiKey: string, credentialRef: string): ApiKeyAuth {
+  return {
+    name: 'Model API key',
+    async resolve() {
+      if (apiKey.length === 0) return undefined;
+      return { auth: { apiKey }, source: credentialRef };
+    },
+  };
+}
+
+/**
+ * 把端点报上来的一个模型 id 变成完整 Model 对象。
+ *
+ * pi-ai 的流式路径要读 `cost.tiers`、`input`、`compat` 等元数据；只给 id 会在
+ * 第一次请求就崩（实测：`Cannot read properties of undefined (reading 'tiers')`）。
+ * 所以：**目录里有同 id 就用那份**（成本、输入能力、上下文全是准的），
+ * 没有就克隆一份目录模板再覆盖 id 与 name。克隆是诚实的近似——端点自己
+ * 没有报成本与上下文时，我们没有更好的来源。
+ */
+function discoveredModel(id: string, base: string, config: ModelConfig): AnyModel {
+  const known = (DEEPSEEK_MODELS as Record<string, AnyModel | undefined>)[id];
+  if (known !== undefined) return { ...known, baseUrl: base, provider: config.endpointId };
+  const template = (DEEPSEEK_MODELS as Record<string, AnyModel | undefined>)['deepseek-flash'];
+  if (template === undefined) throw new Error('no model catalog template available');
+  return {
+    ...template,
+    id,
+    name: id,
+    baseUrl: base,
+    provider: config.endpointId,
+    input: config.imageInput ? (['text', 'image'] as const) : (['text'] as const),
+    contextWindow: config.contextWindowTokens,
+    maxTokens: config.maxOutputTokens,
+  } as AnyModel;
+}
+
 function buildProvider(config: ModelConfig): Provider {
   return createProvider({
     id: config.endpointId,
     name: `endpoint ${config.endpointId}`,
     baseUrl: config.baseUrl,
-    auth: { apiKey: envApiKeyAuth('Model API key', ['LINGYI_API_KEY', 'DEEPSEEK_API_KEY']) },
+    // 鉴权直接取配置里的 key：环境变量只是配置的来源之一，不是唯一来源。
+    // 用 `envApiKeyAuth` 会让显式传入的 key（文件、参数）在 `getAvailable()` 时
+    // 被判成「未配置」，模型列表因此为空——这是实测到的问题。
+    auth: { apiKey: apiKeyAuth(config.apiKey, config.credentialRef) },
     // 静态基线留空：模型列表完全来自端点，避免把过期的目录当成真实能力。
     models: [],
     api: openAICompletionsApi(),
@@ -88,16 +134,7 @@ function buildProvider(config: ModelConfig): Provider {
       const ids = (payload.data ?? [])
         .map((entry) => entry.id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      return ids.map((id) => ({
-        id,
-        name: id,
-        api: 'openai-completions' as const,
-        baseUrl: base,
-        provider: config.endpointId,
-        input: config.imageInput ? (['text', 'image'] as const) : (['text'] as const),
-        contextWindow: config.contextWindowTokens,
-        maxTokens: config.maxOutputTokens,
-      })) as never;
+      return ids.map((id) => discoveredModel(id, base, config));
     },
   });
 }
