@@ -8,7 +8,8 @@
  *   device    -> contracts, @maaxyz/maa-node, Node built-ins, its own files
  *   model     -> contracts, @earendil-works/pi-ai, Node built-ins, its own files
  *   app       -> core, contracts, its own files
- *   main      -> app, core, device, model, contracts, electron, Node built-ins
+ *   main      -> app, core, device, model, contracts, electron, Node built-ins;
+ *                the CLI composition root is reusable (GUI reuses the same wiring)
  *   renderer  -> React, react-dom, type-only contracts (no Node built-ins)
  *   cli       -> app, core, contracts, Node built-ins; device/model only from
  *                the CLI composition root (index.ts or composition*.ts)
@@ -239,8 +240,14 @@ function main() {
           importerModule === 'cli' &&
           (targetModule === 'device' || targetModule === 'model') &&
           isCliCompositionRoot(importerRel);
+        // GUI 与 CLI 共用同一个组合根：main 只能引 `cli/composition*.ts`，
+        // 不能引 CLI 的命令行入口；device/model 的装配仍然只发生在组合根。
+        const guiComposition =
+          importerModule === 'main' &&
+          targetModule === 'cli' &&
+          path.basename(target).toLowerCase().startsWith('composition');
 
-        if (!rule.src.includes(targetModule) && !cliPortWiring) {
+        if (!rule.src.includes(targetModule) && !cliPortWiring && !guiComposition) {
           violations.push({
             ...where,
             message: `${importerModule} -> ${targetModule} (${spec.specifier}): ${importerModule} may import only ${rule.allow}`,

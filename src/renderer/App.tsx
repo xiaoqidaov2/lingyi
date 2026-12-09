@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useState, type ReactNode }
 import type {
   CapabilityEvent,
   CapabilitySnapshot,
+  GoalAcceptance,
   SessionSummary,
   SessionView,
 } from '../contracts/ipc.js';
@@ -63,7 +64,8 @@ type AppAction =
   | { kind: 'toggle'; id: string }
   | { kind: 'menu'; id: string | undefined }
   | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
-  | { kind: 'draft'; text: string };
+  | { kind: 'draft'; text: string }
+  | { kind: 'notice'; severity: 'info' | 'warning' | 'error'; text: string };
 
 function reduce(state: GuiAppState, action: AppAction): GuiAppState {
   switch (action.kind) {
@@ -94,6 +96,28 @@ function reduce(state: GuiAppState, action: AppAction): GuiAppState {
       return setDialog(state, action.dialog);
     case 'draft':
       return setDraft(state, action.text);
+    case 'notice': {
+      const at = new Date().toISOString();
+      return {
+        ...state,
+        gui: {
+          ...state.gui,
+          session: {
+            ...state.gui.session,
+            items: [
+              ...state.gui.session.items,
+              {
+                kind: 'system_notice',
+                itemId: `notice-${at}`,
+                severity: action.severity,
+                text: action.text,
+                at,
+              },
+            ],
+          },
+        },
+      };
+    }
     default:
       return state;
   }
@@ -139,10 +163,12 @@ export function App(): ReactNode {
         schedules: schedules.ok ? (schedules.data as ScheduleSummary[]) : [],
         activity: activity.ok ? (activity.data as ActivitySummary) : undefined,
       });
-      await bridge.invoke('lingyi:run:subscribe', {
-        runId: first.lastRun?.runId ?? 'run-01',
-        fromSeq: 0,
-      });
+      if (first.lastRun !== undefined) {
+        await bridge.invoke('lingyi:run:subscribe', {
+          runId: first.lastRun.runId,
+          fromSeq: 0,
+        });
+      }
     })();
 
     const offRun = bridge.on('lingyi:run:event', (payload) => {
@@ -223,14 +249,42 @@ export function App(): ReactNode {
 
   const submit = (text: string): void => {
     if (bridge === undefined || text.trim().length === 0) return;
-    void bridge.invoke('lingyi:goal:submit', {
-      text,
-      mode,
-      ...(mode === 'explore' && snapshot.budget !== undefined
-        ? { budget: snapshot.budget.policy }
-        : {}),
-    });
     dispatch({ kind: 'draft', text: '' });
+    void (async () => {
+      const submitted = await bridge.invoke('lingyi:goal:submit', {
+        text,
+        mode,
+        ...(mode === 'explore' && snapshot.budget !== undefined
+          ? { budget: snapshot.budget.policy }
+          : {}),
+      });
+      if (!submitted.ok) {
+        dispatch({ kind: 'notice', severity: 'error', text: submitted.message });
+        return;
+      }
+      const acceptance = submitted.data as GoalAcceptance;
+      if (!acceptance.accepted) {
+        dispatch({
+          kind: 'notice',
+          severity: 'warning',
+          text:
+            acceptance.code === undefined
+              ? T.notice.goalRejected
+              : fill(T.notice.goalRejectedWithCode, { code: acceptance.code }),
+        });
+        return;
+      }
+      if (acceptance.runId !== undefined) {
+        await bridge.invoke('lingyi:run:subscribe', {
+          runId: acceptance.runId,
+          fromSeq: 0,
+        });
+      }
+      const opened = await bridge.invoke('lingyi:session:open', {
+        sessionId: acceptance.sessionId,
+      });
+      if (opened.ok) dispatch({ kind: 'session', view: opened.data as SessionView });
+    })();
   };
 
   const sendCorrection = (text: string): void => {
@@ -303,31 +357,6 @@ export function App(): ReactNode {
               </span>
             </button>
           ))}
-        </div>
-        <div className="list-label">{T.app.workflowLibrary}</div>
-        <div className="list">
-          <button type="button" className="workflow-item">
-            <span>每日委托 · 标准流程</span>
-            <span className="card-meta">v1.5</span>
-          </button>
-          <button type="button" className="workflow-item">
-            <span>Weekly Boss · 讨伐</span>
-            <Badge tone="warning">stale</Badge>
-          </button>
-        </div>
-        <div className="rail-footer">
-          <button type="button" className="ghost-button">
-            {T.app.assets}
-          </button>
-          <button type="button" className="ghost-button">
-            {T.app.versions}
-          </button>
-          <button type="button" className="ghost-button">
-            {T.app.logs}
-          </button>
-          <button type="button" className="ghost-button">
-            {T.app.settings}
-          </button>
         </div>
       </aside>
 

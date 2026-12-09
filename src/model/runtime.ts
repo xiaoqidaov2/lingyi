@@ -1,4 +1,7 @@
 import type { AnyModel, ApiKeyAuth, MutableModels, Provider } from '@earendil-works/pi-ai';
+
+export { PI_AI_VERSION } from '@earendil-works/pi-ai';
+
 import { createModels, createProvider } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
@@ -137,6 +140,16 @@ function buildProvider(config: ModelConfig): Provider {
       return ids.map((id) => discoveredModel(id, base, config));
     },
   });
+}
+
+/**
+ * 冒烟专用：强制加载 OpenAI 兼容 API 模块。
+ *
+ * 正常路径由 pi-ai 的 `lazyApi` 在第一次请求时才 import；打包冒烟需要在没有
+ * 真实请求的情况下证明该模块被装进了产物，所以这里主动加载一次。
+ */
+export async function loadOpenAICompletions(): Promise<void> {
+  await import('@earendil-works/pi-ai/api/openai-completions');
 }
 
 export function createModelRuntime(overrides: Partial<ModelConfig> = {}): ModelRuntime {

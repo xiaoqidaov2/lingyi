@@ -1,13 +1,26 @@
 {
   "schemaVersion": 1,
-  "recordedAt": "2026-12-08T15:53:13.820Z",
+  "recordedAt": "2026-12-09T11:41:45.000Z",
   "item": "G0-6",
-  "status": "blocked",
-  "blockedReason": "electron_shell_not_built",
-  "conclusion": "Electron 打包未做：G0 不产出安装包，原生依赖加载验证推迟到 G1 有壳时（TRD §8.9 允许 G0-6 与 G1 壳同期）",
+  "status": "passed",
+  "conclusion": "Electron 打包后原生依赖可加载：win-unpacked 内含 MaaFramework.dll/MaaNode.node；--smoke 在无模型密钥时返回 Maa v5.14.2、pi-ai 1.8.0（OpenAI 兼容模块无条件加载），退出码 0",
   "evidence": {
-    "reason": "G0 采用进程内绑定形态，无 Electron 壳可打包",
-    "decision": "按 MausBot 裁定：G0 用 in_process 收尾，utilityProcess 推迟到 G1",
-    "resolvedBy": "在 G1 首次 electron-builder 打包后执行 capabilities() 验证"
+    "artifact": "dist-gui/win-unpacked/灵弈.exe",
+    "command": "LINGYI_SMOKE_OUT=<out> \"dist-gui/win-unpacked/灵弈.exe\" --smoke",
+    "exitCode": 0,
+    "maaFrameworkVersion": "5.14.2",
+    "binding": {
+      "package": "@maaxyz/maa-node",
+      "version": "5.14.2"
+    },
+    "piVersion": "1.8.0",
+    "piRuntimeLoaded": true,
+    "modelConfigured": false,
+    "directMlShipped": false,
+    "packagedFiles": [
+      "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll",
+      "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node"
+    ],
+    "note": "G0 阶段先记为 blocked（无 Electron 壳）；G1 首次 electron-builder 打包后按约定复跑。pi-ai 的加载验证不依赖模型密钥。"
   }
 }

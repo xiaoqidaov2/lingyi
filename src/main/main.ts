@@ -1,10 +1,15 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import type { MaaFrameworkVersion } from '../contracts/device.js';
+import { LingyiError } from '../contracts/errors.js';
 import type { RunEventBatch } from '../contracts/ipc.js';
+import { WindowsDevice } from '../device/windows/windows-device.js';
+import { createModelRuntime, loadOpenAICompletions, PI_AI_VERSION } from '../model/runtime.js';
 import { createRouter } from './ipc/router.js';
-import { DemoGuiService } from './services/demo-service.js';
-import type { EventSink } from './services/gui-service.js';
+import { createGuiService } from './services/create-service.js';
+import type { EventSink, GuiService } from './services/gui-service.js';
 
 /**
  * Electron 主进程（TRD §7.1）：安全默认值 + 白名单 IPC + 只加载本地页面。
@@ -12,6 +17,11 @@ import type { EventSink } from './services/gui-service.js';
  * - `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`
  * - `will-navigate` 与 `setWindowOpenHandler` 一律拒绝外部导航与新窗口
  * - 单实例锁：第二次启动聚焦已有窗口
+ *
+ * 服务选择（Issue #27）：
+ * - `--demo`：`DemoGuiService`，示例数据，供设计评审与离线演示。
+ * - 默认：`RealGuiService`，真实设备/模型/Loop；未接线的能力显式报错，绝不回退演示数据。
+ * - `--smoke`：不进 GUI，只加载 Maa 与 pi-ai 并打印版本，供打包产物冒烟（TRD §8.7）。
  *
  * 首版窗口尺寸按设计规范 §1.4：1440×900，最小 1200×760（三栏 + 中栏最小 560）。
  */
@@ -63,16 +73,54 @@ function createWindow(options: MainWindowOptions = {}): BrowserWindow {
   return win;
 }
 
-export function attachRouter(win: BrowserWindow): void {
-  const sink: EventSink = {
+/** 默认数据根：环境变量优先，否则 Electron 的 userData 目录。 */
+export function defaultDataRoot(): string {
+  const explicit = process.env.LINGYI_DATA_ROOT;
+  if (explicit !== undefined && explicit.trim().length > 0) return path.resolve(explicit.trim());
+  return path.join(app.getPath('userData'), 'data');
+}
+
+function windowSink(win: BrowserWindow): EventSink {
+  return {
     runEvent(batch: RunEventBatch) {
-      win.webContents.send('lingyi:run:event', batch);
+      if (!win.isDestroyed()) win.webContents.send('lingyi:run:event', batch);
     },
     capabilityEvent(event) {
-      win.webContents.send('lingyi:capability:event', event);
+      if (!win.isDestroyed()) win.webContents.send('lingyi:capability:event', event);
     },
   };
-  const service = new DemoGuiService(sink);
+}
+
+function broadcastSink(): EventSink {
+  return {
+    runEvent(batch: RunEventBatch) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send('lingyi:run:event', batch);
+      }
+    },
+    capabilityEvent(event) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send('lingyi:capability:event', event);
+      }
+    },
+  };
+}
+
+export type AttachRouterOptions = {
+  /** 复用同一份服务（多窗口/测试）；缺省时按 `demo` 新建。 */
+  service?: GuiService;
+  demo?: boolean;
+  dataRoot?: string;
+};
+
+export function attachRouter(win: BrowserWindow, options: AttachRouterOptions = {}): void {
+  const service =
+    options.service ??
+    createGuiService({
+      demo: options.demo ?? false,
+      sink: windowSink(win),
+      dataRoot: options.dataRoot ?? defaultDataRoot(),
+    });
   createRouter({
     service,
     register: (channel, handler) => {
@@ -108,20 +156,105 @@ function main(): void {
 
   void app.whenReady().then(() => {
     installSessionGuards();
+    const service = createGuiService({
+      demo: process.argv.includes('--demo'),
+      sink: broadcastSink(),
+      dataRoot: defaultDataRoot(),
+    });
     const win = createWindow();
-    attachRouter(win);
+    attachRouter(win, { service });
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         const next = createWindow();
-        attachRouter(next);
+        attachRouter(next, { service });
       }
     });
   });
 }
 
-// 测试通过 `--demo` 之外的参数不启动；直接运行时进入正常生命周期。
+/* ------------------------------------------------------------------- smoke */
+
+type SmokeResult = {
+  ok: boolean;
+  maaFrameworkVersion?: MaaFrameworkVersion;
+  binding?: { package: string; version: string };
+  windowsBuild?: string;
+  piVersion?: string;
+  /** pi-ai 的 OpenAI 兼容模块无条件加载；与有没有 key 无关。 */
+  piRuntimeLoaded?: boolean;
+  /** 只表示本机是否配置了模型密钥；不影响 pi-ai 加载验证。 */
+  modelConfigured?: boolean;
+  error?: { code?: string; message: string };
+};
+
+/**
+ * 打包冒烟：不打开窗口，只加载原生依赖并打印版本。
+ *
+ * 结果同时写到 `LINGYI_SMOKE_OUT`（缺省 userData/smoke.json）——Windows 的 GUI
+ * 子系统进程没有可靠 stdout，文件和退出码才是可验证的证据。
+ */
+async function runSmoke(): Promise<void> {
+  const out = process.env.LINGYI_SMOKE_OUT ?? path.join(app.getPath('userData'), 'smoke.json');
+  let result: SmokeResult;
+  try {
+    const device = new WindowsDevice();
+    const capabilities = device.capabilities();
+    await device.dispose();
+
+    const piVersion = PI_AI_VERSION;
+    // 无条件加载：G0-6 的证据不能依赖本机是否配了模型密钥。
+    await loadOpenAICompletions();
+    const apiKey = process.env.LINGYI_API_KEY;
+    const modelConfigured = apiKey !== undefined && apiKey.length > 0;
+    if (modelConfigured) {
+      createModelRuntime({ apiKey });
+    }
+
+    result = {
+      ok: true,
+      maaFrameworkVersion: capabilities.maaFrameworkVersion,
+      binding: capabilities.binding,
+      windowsBuild: capabilities.windowsBuild,
+      ...(piVersion === undefined ? {} : { piVersion }),
+      piRuntimeLoaded: true,
+      modelConfigured,
+    };
+  } catch (error) {
+    result = {
+      ok: false,
+      error: {
+        ...(error instanceof LingyiError ? { code: error.code } : {}),
+        message: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
+
+  try {
+    mkdirSync(path.dirname(out), { recursive: true });
+    writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+  } catch {
+    // 写不到文件时仍以退出码表达结果。
+  }
+  if (result.ok) {
+    console.log(
+      `[lingyi-smoke] Maa ${result.maaFrameworkVersion?.major}.${result.maaFrameworkVersion?.minor}.${result.maaFrameworkVersion?.patch} · pi-ai ${result.piVersion ?? '?'} · modelConfigured=${String(result.modelConfigured)}`,
+    );
+    app.exit(0);
+  } else {
+    console.error(
+      `[lingyi-smoke] FAILED ${result.error?.code ?? ''}: ${result.error?.message ?? ''}`,
+    );
+    app.exit(1);
+  }
+}
+
+// 测试通过 `LINGYI_GUI_NO_BOOT=1` 跳过生命周期；`--smoke` 不进 GUI。
 if (process.env.LINGYI_GUI_NO_BOOT !== '1') {
-  main();
+  if (process.argv.includes('--smoke')) {
+    void app.whenReady().then(runSmoke);
+  } else {
+    main();
+  }
 }
 
 export { createWindow, rendererDir, repoRoot };

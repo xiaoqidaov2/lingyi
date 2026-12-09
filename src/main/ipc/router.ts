@@ -1,4 +1,4 @@
-import { ERROR } from '../../contracts/errors.js';
+import { ERROR, LingyiError } from '../../contracts/errors.js';
 import {
   INVOKE_CHANNELS,
   type InvokeChannelName,
@@ -74,7 +74,15 @@ export function createRouter(options: RouterOptions): Router {
       data = await call.call(service, parsed.payload);
     } catch (error) {
       log(`[ipc] ${name} 失败：${error instanceof Error ? error.message : String(error)}`);
-      return errorEnvelope(parsed.requestId, errorCodeOf(error), '处理请求时出错，请打开日志');
+      // 只有显式标记的「未接线」错误把中文说明带回渲染进程；其余错误保留通用文案，
+      // 避免把绝对路径、堆栈或提示词带进 IPC（NFR-06）。detail 是契约内的诊断码。
+      const unwired = error instanceof LingyiError && error.detail === 'unwired';
+      return errorEnvelope(
+        parsed.requestId,
+        errorCodeOf(error),
+        unwired ? error.message : '处理请求时出错，请打开日志',
+        error instanceof LingyiError ? error.detail : undefined,
+      );
     }
 
     const envelope = { requestId: parsed.requestId, ok: true as const, data };

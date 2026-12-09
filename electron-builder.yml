@@ -1,14 +1,16 @@
 appId: com.lingyi.gui
 productName: 灵弈
 asar: true
-npmRebuild: false
+npmRebuild: true
+beforeBuild: scripts/build/before-build.cjs
 directories:
+  app: dist-pack
   output: dist-gui
 files:
-  - dist/src/main/**
-  - dist/src/contracts/**
-  - dist/renderer/**
-  - dist/preload/**
+  - dist/**
   - package.json
-  - "!node_modules/@maaxyz/**"
-  - "!node_modules/@earendil-works/**"
+  # TRD §8.7 / §8.8：DirectML.dll 不得随包分发（无例外记录时）。
+  - "!**/DirectML.dll"
+asarUnpack:
+  # 原生绑定与随包 DLL 必须落在 asar 外，Windows 才能 dlopen。
+  - dist/node_modules/@maaxyz/maa-node-win32-x64/**/*

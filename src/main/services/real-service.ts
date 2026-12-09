@@ -1,0 +1,1565 @@
+import { access, mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { buildProbeCacheKey } from '../../app/probe.js';
+import {
+  type CliModelOptions,
+  type RunConfig as CompositionRunConfig,
+  createCliPorts,
+  gameProfileRefOf,
+  readGameProfile,
+  runComposition,
+} from '../../cli/composition.js';
+import { candidateSchema, type WorkflowCandidate } from '../../contracts/candidate.js';
+import type { TerminalState } from '../../contracts/common.js';
+import type { DevicePort, IntegrityLevel, WindowBinding } from '../../contracts/device.js';
+import { probePlanSchema } from '../../contracts/device.js';
+import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
+import type { GameProfile, GameProfileRef, ProbeTarget } from '../../contracts/game.js';
+import type {
+  AuthReceipt,
+  CandidateView,
+  CapabilitySnapshot,
+  ConversationItem,
+  GoalAcceptance,
+  GoalSubmitRequest,
+  InvokeRequestOf,
+  InvokeResponseOf,
+  RunSnapshot,
+  SessionSummary,
+  SessionView,
+  StopReceipt,
+} from '../../contracts/ipc.js';
+import { authorizationDecisionSchema } from '../../contracts/ipc.js';
+import type {
+  BudgetPolicy,
+  BudgetSnapshot,
+  PendingSideEffect,
+  RunEvent,
+  RunState,
+} from '../../contracts/run.js';
+import { runRequestSchema } from '../../contracts/run.js';
+import type { Assertion } from '../../contracts/workflow.js';
+import { assertionSchema } from '../../contracts/workflow.js';
+import { RunController } from '../../core/loop/controller.js';
+import type { LoopResult } from '../../core/loop/loop.js';
+import type {
+  AuthorizationDecision,
+  AuthorizationGate,
+  AuthorizationRequest,
+  Clock,
+  EventSink as LoopEventSink,
+} from '../../core/loop/ports.js';
+import { AssetStore } from '../../core/store/asset-store.js';
+import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
+import { isRecord } from '../../core/trace/json.js';
+import { Win32Query } from '../../device/windows/win32-query.js';
+import { WindowsDevice } from '../../device/windows/windows-device.js';
+import type { EventSink, GuiService } from './gui-service.js';
+import { RunEventBroker } from './run-broker.js';
+
+/**
+ * 真实 GUI 服务（Issue #27）：把 `GuiService` 接到真实运行、设备与资产库。
+ *
+ * 三条规则：
+ * 1. 演示数据只属于 `DemoGuiService`。这里任何拿不到的事实都抛契约错误码，绝不
+ *    回退到 `demo-fixtures.ts`。
+ * 2. 运行只走 `runComposition`（CLI 同一条组合根）：引导 → 绑定 → 探测 → 七步循环。
+ *    事件经 `RunEventBroker` 编号、合批并重放。
+ * 3. 尚未实现的语义（运行中纠正、暂停/恢复、立即中断、录制/复跑模式、候选编辑）
+ *    以 `IPC_INTERNAL_ERROR` + 中文「未接线」消息显式失败；界面据此显示错误，
+ *    而不是假装成功。
+ *
+ * 运行配置来自 `<dataRoot>/gui-runtime.json`，schema 见 `docs/GUI-RUNTIME.md`。
+ */
+
+/* --------------------------------------------------------------- runtime config */
+
+export type GuiRuntimeConfig = {
+  readonly dataRoot: string;
+  readonly executable: string;
+  readonly executableArgs: readonly string[];
+  readonly gameProfilePath: string;
+  readonly allowRoots: readonly string[];
+  readonly hostIntegrity: IntegrityLevel;
+  readonly taskGoalType: string;
+  readonly goalAssertions: readonly Assertion[];
+  readonly model: CliModelOptions;
+  readonly budget: BudgetPolicy;
+  readonly foreground: boolean;
+  readonly settleMs: number | undefined;
+  /** 档案读一次就固定：运行开始后换档案会让报告与探测键对不上。 */
+  readonly profile: GameProfile;
+  readonly gameProfileRef: GameProfileRef;
+  readonly probeTargets: readonly ProbeTarget[];
+};
+
+const INTEGRITY_LEVELS: readonly IntegrityLevel[] = [
+  'untrusted',
+  'low',
+  'medium',
+  'high',
+  'system',
+];
+
+const DEFAULT_BUDGET: BudgetPolicy = {
+  maxSteps: 12,
+  maxDurationMs: 600_000,
+  maxTokens: 200_000,
+};
+
+export const RUNTIME_CONFIG_FILE = 'gui-runtime.json';
+
+function requireString(source: Record<string, unknown>, key: string): string {
+  const value = source[key];
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      `gui-runtime.json: ${key} must be a non-empty string`,
+    );
+  }
+  return value.trim();
+}
+
+function optionalString(source: Record<string, unknown>, key: string): string | undefined {
+  const value = source[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      `gui-runtime.json: ${key} must be a string`,
+    );
+  }
+  return value.trim();
+}
+
+function optionalStringArray(source: Record<string, unknown>, key: string): readonly string[] {
+  const value = source[key];
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      `gui-runtime.json: ${key} must be a string array`,
+    );
+  }
+  return value as string[];
+}
+
+function resolveFrom(base: string, value: string): string {
+  return path.isAbsolute(value) ? value : path.resolve(base, value);
+}
+
+/**
+ * 读取并校验运行配置。文件缺失、字段缺失与档案不合法都在这里显式失败；
+ * 不在调用点补默认值来「让它跑起来」。
+ */
+export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntimeConfig> {
+  const file = path.join(dataRoot, RUNTIME_CONFIG_FILE);
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (cause) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      '未接线：缺少 gui-runtime.json。GUI 真实运行需要 executable、gameProfilePath 与 model 配置，详见 docs/GUI-RUNTIME.md。',
+      { cause },
+    );
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (cause) {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
+      cause,
+    });
+  }
+  if (!isRecord(raw)) {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 必须是对象');
+  }
+
+  const base = path.dirname(file);
+  const executable = resolveFrom(base, requireString(raw, 'executable'));
+  const gameProfilePath = resolveFrom(base, requireString(raw, 'gameProfilePath'));
+  const allowRoots = optionalStringArray(raw, 'allowRoots').map((root) => resolveFrom(base, root));
+
+  const hostIntegrityRaw = optionalString(raw, 'hostIntegrity') ?? 'medium';
+  const hostIntegrity = INTEGRITY_LEVELS.find((level) => level === hostIntegrityRaw);
+  if (hostIntegrity === undefined) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      `gui-runtime.json: hostIntegrity must be one of ${INTEGRITY_LEVELS.join('|')}`,
+    );
+  }
+
+  const assertionsRaw = raw.goalAssertions;
+  if (!Array.isArray(assertionsRaw) || assertionsRaw.length === 0) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      'gui-runtime.json: goalAssertions must be a non-empty array (a run needs a goal check)',
+    );
+  }
+  const goalAssertions: Assertion[] = assertionsRaw.map((entry, index) => {
+    const parsed = assertionSchema.safeParse(entry);
+    if (!parsed.success) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `gui-runtime.json: goalAssertions[${index}] is not a valid assertion: ${parsed.error.issues
+          .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+          .join('; ')}`,
+      );
+    }
+    return parsed.data;
+  });
+
+  const budgetRaw = raw.budget;
+  const budgetSource = isRecord(budgetRaw) ? budgetRaw : {};
+  const positive = (key: keyof BudgetPolicy, fallback: number): number => {
+    const value = budgetSource[key];
+    if (value === undefined) return fallback;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `gui-runtime.json: budget.${key} must be a positive integer`,
+      );
+    }
+    return value;
+  };
+  const budget: BudgetPolicy = {
+    maxSteps: positive('maxSteps', DEFAULT_BUDGET.maxSteps),
+    maxDurationMs: positive('maxDurationMs', DEFAULT_BUDGET.maxDurationMs),
+    maxTokens: positive('maxTokens', DEFAULT_BUDGET.maxTokens),
+  };
+
+  const modelRaw = raw.model;
+  const modelSource = isRecord(modelRaw) ? modelRaw : {};
+  const model: CliModelOptions = {
+    ...(optionalString(modelSource, 'baseUrl') === undefined
+      ? {}
+      : { baseUrl: optionalString(modelSource, 'baseUrl') as string }),
+    ...(optionalString(modelSource, 'endpointId') === undefined
+      ? {}
+      : { endpointId: optionalString(modelSource, 'endpointId') as string }),
+    ...(optionalString(modelSource, 'modelId') === undefined
+      ? {}
+      : { modelId: optionalString(modelSource, 'modelId') as string }),
+    ...(optionalString(modelSource, 'apiKeyFile') === undefined
+      ? {}
+      : { apiKeyFile: resolveFrom(base, optionalString(modelSource, 'apiKeyFile') as string) }),
+  };
+
+  const profile = await readGameProfile(gameProfilePath);
+  const foreground = raw.foreground === true;
+  const settleRaw = raw.settleMs;
+  const settleMs =
+    settleRaw === undefined
+      ? undefined
+      : typeof settleRaw === 'number' && Number.isInteger(settleRaw) && settleRaw >= 0
+        ? settleRaw
+        : (() => {
+            throw new LingyiError(
+              ERROR.CONTRACT_PARAM_INVALID,
+              'gui-runtime.json: settleMs must be a non-negative integer',
+            );
+          })();
+
+  return {
+    dataRoot,
+    executable,
+    executableArgs: optionalStringArray(raw, 'executableArgs'),
+    gameProfilePath,
+    allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
+    hostIntegrity,
+    taskGoalType: optionalString(raw, 'taskGoalType') ?? 'custom',
+    goalAssertions,
+    model,
+    budget,
+    foreground,
+    settleMs,
+    profile,
+    gameProfileRef: gameProfileRefOf(profile),
+    probeTargets: profile.probeTargets ?? [],
+  };
+}
+
+/* ------------------------------------------------------------------ sessions */
+
+export type SessionRecordRun = {
+  runId: string;
+  mode: SessionSummary['mode'];
+  startedAt: string;
+  terminal?: TerminalState;
+  reportRef?: string;
+};
+
+export type StoredRunExtras = {
+  readonly sessionId: string;
+  readonly mode: SessionSummary['mode'];
+  readonly startedAt: string;
+  readonly gameProfileRef: GameProfileRef;
+  terminated?: {
+    readonly terminal: TerminalState;
+    readonly reason?: string;
+    readonly errorCode?: ErrorCode;
+    readonly endedAt: string;
+    readonly modelCalls: number;
+    readonly steps: number;
+    readonly budget: BudgetSnapshot;
+    /** 执行器没有返回 trace（如组合根在启动前失败）时为 undefined。 */
+    readonly tracePath?: string;
+    readonly pendingSideEffects: readonly PendingSideEffect[];
+  };
+};
+
+export type StoredSession = {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly mode: SessionSummary['mode'];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly items: ConversationItem[];
+  readonly runs: SessionRecordRun[];
+  readonly runExtras: Record<string, StoredRunExtras>;
+  lastRun?: { runId: string; terminal?: TerminalState; at: string };
+};
+
+type SessionsFile = {
+  schemaVersion: 1;
+  updatedAt: string;
+  sessions: StoredSession[];
+};
+
+function parseSessionsFile(raw: unknown): StoredSession[] {
+  if (!isRecord(raw) || raw.schemaVersion !== 1 || !Array.isArray(raw.sessions)) {
+    throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, '会话记录文件结构不合法');
+  }
+  for (const entry of raw.sessions) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.sessionId !== 'string' ||
+      typeof entry.title !== 'string' ||
+      typeof entry.mode !== 'string' ||
+      !Array.isArray(entry.items) ||
+      !Array.isArray(entry.runs) ||
+      !isRecord(entry.runExtras)
+    ) {
+      throw new LingyiError(ERROR.CONTRACT_VALIDATION_FAILED, '会话记录条目结构不合法');
+    }
+  }
+  return raw.sessions as unknown as StoredSession[];
+}
+
+/* ------------------------------------------------------------- authorization */
+
+type PendingAuthorization = {
+  readonly runId: string;
+  readonly stepId: string;
+  readonly resolve: (granted: boolean) => void;
+};
+
+/**
+ * GUI 授权门：危险动作在运行内的真实等待点。
+ *
+ * 循环只在 `move('authorization_required')` 之后调用授权门，因此这里发出的
+ * `authorization.required` 事件带有真实的运行状态（`AwaitingAuthorization`）。
+ * 循环在拿到决定后还会再发一次同名事件；服务层按 `authId` 丢弃重复的那条，
+ * 否则界面上已确认的卡片会被重置回 pending。
+ */
+class GuiAuthorizationGate implements AuthorizationGate {
+  private sequence = 0;
+  private readonly pending = new Map<string, PendingAuthorization>();
+  private readonly receipts = new Map<string, AuthReceipt>();
+  private readonly emitted = new Set<string>();
+
+  constructor(
+    private readonly deps: {
+      runId: string;
+      workflowVersion: string | undefined;
+      emit: (event: RunEvent) => boolean;
+      state: () => RunState | undefined;
+      now: () => string;
+    },
+  ) {}
+
+  async request(request: AuthorizationRequest): Promise<AuthorizationDecision> {
+    if (request.sideEffect === 'readOnly' || request.sideEffect === 'reversible') {
+      return {
+        authId: `auth-${request.runId}-${request.stepId}-${++this.sequence}`,
+        granted: true,
+        reason: 'auto_grant',
+      };
+    }
+
+    this.sequence += 1;
+    const authId = `auth-${request.runId}-${request.stepId}-${this.sequence}`;
+    this.emitted.add(authId);
+    const emitted = this.deps.emit({
+      runId: request.runId,
+      stepId: request.stepId,
+      state: this.deps.state() ?? 'AwaitingAuthorization',
+      timestamp: this.deps.now(),
+      type: 'authorization.required',
+      authId,
+      actionDigest: request.actionDigest,
+      sideEffect: request.sideEffect,
+      ...(this.deps.workflowVersion === undefined
+        ? {}
+        : { workflowVersion: this.deps.workflowVersion }),
+    });
+    if (!emitted) {
+      this.emitted.delete(authId);
+      return { authId, granted: false, reason: 'event_rejected' };
+    }
+
+    const decision = Promise.withResolvers<boolean>();
+    this.pending.set(authId, {
+      runId: request.runId,
+      stepId: request.stepId,
+      resolve: decision.resolve,
+    });
+    const granted = await decision.promise;
+    return { authId, granted, reason: granted ? 'confirmed' : 'refused' };
+  }
+
+  /** 循环随后发出的同 `authId` 事件由服务层跳过。 */
+  owns(authId: string): boolean {
+    return this.emitted.has(authId);
+  }
+
+  respond(input: InvokeRequestOf<'lingyi:auth:respond'>): AuthReceipt {
+    const parsed = authorizationDecisionSchema.parse(input);
+    const existing = this.receipts.get(parsed.authId);
+    if (existing !== undefined) return existing;
+
+    const entry = this.pending.get(parsed.authId);
+    if (entry === undefined) {
+      throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, '授权已失效或不存在', {
+        detail: 'dangerous_step_unconfirmed',
+      });
+    }
+    if (parsed.scope.runId !== entry.runId || parsed.scope.stepId !== entry.stepId) {
+      throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, '授权范围与待确认步骤不匹配');
+    }
+
+    this.pending.delete(parsed.authId);
+    entry.resolve(parsed.decision === 'approve_once');
+    const receipt: AuthReceipt = {
+      authId: parsed.authId,
+      decision: parsed.decision,
+      recordedAt: this.deps.now(),
+    };
+    this.receipts.set(parsed.authId, receipt);
+    return receipt;
+  }
+
+  /** 停止/结束时拒绝所有未决授权，保证循环不会卡在等待上。 */
+  denyAll(): void {
+    for (const [authId, entry] of this.pending) {
+      this.pending.delete(authId);
+      entry.resolve(false);
+    }
+  }
+
+  hasPending(): boolean {
+    return this.pending.size > 0;
+  }
+}
+
+/* ------------------------------------------------------------------ run ports */
+
+/** 默认执行器：真实组合根。测试可注入替身，但服务层语义不变。 */
+export type GuiRunExecutorArgs = {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly goalText: string;
+  readonly taskGoalType: string;
+  readonly goalAssertions: readonly Assertion[];
+  readonly budget: BudgetPolicy;
+  readonly config: GuiRuntimeConfig;
+  readonly events: LoopEventSink;
+  readonly authorization: AuthorizationGate;
+  readonly clock: Clock;
+  readonly signal: AbortSignal;
+  /** 注册「停止时该做什么」，例如取消设备输入。 */
+  readonly onStop: (action: () => void) => void;
+};
+
+export type GuiRunExecutorResult = {
+  readonly result: LoopResult;
+  readonly tracePath: string;
+};
+
+export type GuiRunExecutor = (args: GuiRunExecutorArgs) => Promise<GuiRunExecutorResult>;
+
+/** 真实执行器：与 CLI `run` 共用 `createCliPorts` + `runComposition`。 */
+export const defaultGuiRunExecutor: GuiRunExecutor = async (args) => {
+  const ports = await createCliPorts({
+    dataRoot: args.config.dataRoot,
+    allowRoots: args.config.allowRoots,
+    executable: args.config.executable,
+    model: {
+      ...(args.config.model.baseUrl === undefined ? {} : { baseUrl: args.config.model.baseUrl }),
+      ...(args.config.model.apiKeyFile === undefined
+        ? {}
+        : { apiKeyFile: args.config.model.apiKeyFile }),
+      ...(args.config.model.endpointId === undefined
+        ? {}
+        : { endpointId: args.config.model.endpointId }),
+      modelId: args.config.model.modelId ?? 'auto',
+    },
+    events: args.events,
+    clock: args.clock,
+    unattended: false,
+    hostIntegrity: args.config.hostIntegrity,
+    probeTargets: args.config.probeTargets,
+    gameProfileRef: args.config.gameProfileRef,
+    recognizer: 'none',
+  });
+
+  args.onStop(() => ports.ports.device.cancel('user_stop'));
+
+  const config: CompositionRunConfig = {
+    dataRoot: args.config.dataRoot,
+    allowRoots: args.config.allowRoots,
+    gameProfileRef: args.config.gameProfileRef,
+    goal: { text: args.goalText, taskGoalType: args.taskGoalType },
+    goalAssertions: args.goalAssertions,
+    budget: args.budget,
+    sessionId: args.sessionId,
+    runId: args.runId,
+    modelProfileId: ports.ports.model.profile.id,
+    ...(args.config.settleMs === undefined ? {} : { settleMs: args.config.settleMs }),
+    ...(args.config.foreground
+      ? {
+          foregroundConsent: {
+            grantedAt: new Date(args.clock.now()).toISOString(),
+            scope: 'gui-run',
+          },
+        }
+      : {}),
+  };
+
+  try {
+    const outcome = await runComposition({
+      config,
+      ports: { ...ports.ports, authorization: args.authorization },
+      launch: {
+        executable: args.config.executable,
+        ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
+      },
+      signal: args.signal,
+    });
+    return { result: outcome.result, tracePath: outcome.tracePath };
+  } finally {
+    await ports.close();
+  }
+};
+
+/* ------------------------------------------------------------------- service */
+
+type ActiveRun = {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly startedAt: string;
+  readonly config: GuiRuntimeConfig;
+  readonly gate: GuiAuthorizationGate;
+  readonly controller: RunController;
+  readonly stopActions: (() => void)[];
+  stopReceipt: StopReceipt | undefined;
+  tracePath: string | undefined;
+};
+
+export type RealGuiServiceOptions = {
+  readonly sink: EventSink;
+  readonly dataRoot: string;
+  readonly clock?: Clock;
+  /** 测试注入设备；缺省时才创建 `WindowsDevice`（真实 Maa 绑定）。 */
+  readonly device?: DevicePortLike;
+  readonly executor?: GuiRunExecutor;
+  /** 测试注入配置；缺省时从 `<dataRoot>/gui-runtime.json` 读取。 */
+  readonly runtimeConfig?: GuiRuntimeConfig;
+};
+
+type DevicePortLike = Pick<
+  DevicePort,
+  'capabilities' | 'listWindows' | 'bind' | 'probeInput' | 'cancel'
+> & { dispose(): Promise<void> };
+
+export class RealGuiService implements GuiService {
+  private readonly sink: EventSink;
+  private readonly dataRoot: string;
+  private readonly clock: Clock;
+  private readonly executor: GuiRunExecutor;
+  private readonly broker: RunEventBroker;
+  private readonly sessionsFile: string;
+  private readonly assetStore: AssetStore;
+  private sessions: StoredSession[] | undefined;
+  private writeChain: Promise<void> = Promise.resolve();
+  private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly finishing = new Set<Promise<void>>();
+  private readonly stopReceipts = new Map<string, StopReceipt>();
+  private configPromise: Promise<GuiRuntimeConfig> | undefined;
+  private injectedConfig: GuiRuntimeConfig | undefined;
+  private device: DevicePortLike | undefined;
+  private readonly injectedDevice: DevicePortLike | undefined;
+  private query: Win32Query | undefined;
+  private rawBinding: WindowBinding | undefined;
+  private binding: InvokeResponseOf<'lingyi:capability:get'>['binding'];
+  private lastProbe: InvokeResponseOf<'lingyi:capability:get'>['probe'];
+  private lastCapabilityError: InvokeResponseOf<'lingyi:capability:get'>['lastError'];
+  private runSequence = 0;
+
+  constructor(options: RealGuiServiceOptions) {
+    this.sink = options.sink;
+    this.dataRoot = options.dataRoot;
+    this.clock = options.clock ?? { now: () => Date.now() };
+    this.executor = options.executor ?? defaultGuiRunExecutor;
+    this.injectedDevice = options.device;
+    this.injectedConfig = options.runtimeConfig;
+    this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
+    this.assetStore = new AssetStore(this.dataRoot);
+    this.broker = new RunEventBroker({
+      sink: options.sink,
+      now: () => this.clock.now(),
+      log: (message) => console.error(message),
+    });
+  }
+
+  /* ------------------------------------------------------------------ session */
+
+  async listSessions(): Promise<InvokeResponseOf<'lingyi:session:list'>> {
+    const sessions = await this.loadSessions();
+    return sessions
+      .map((session) => this.summaryOf(session))
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  async openSession(payload: InvokeRequestOf<'lingyi:session:open'>): Promise<SessionView> {
+    const session = await this.mustSession(payload.sessionId);
+    return {
+      session: this.summaryOf(session),
+      items: [...session.items],
+      runs: session.runs.map((run) => ({ ...run })),
+      candidates: [],
+    };
+  }
+
+  async submitGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
+    const sessions = await this.loadSessions();
+
+    if (this.activeRuns.size > 0) {
+      throw new LingyiError(ERROR.RUN_ALREADY_ACTIVE, '已有运行在进行，停止后才能发送新目标');
+    }
+    if (payload.mode !== 'explore') {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        '未接线：录制与复跑模式尚未接入组合根（当前 runLoop 只装配 explore）',
+      );
+    }
+
+    const config = await this.configOrThrow();
+
+    const session: StoredSession =
+      payload.sessionId === undefined
+        ? this.newSession(payload.text, payload.mode)
+        : this.mustSessionIn(sessions, payload.sessionId);
+
+    const runId = `run-${this.clock.now().toString(36)}-${++this.runSequence}`;
+    const messageId = `msg-${this.clock.now().toString(36)}-${this.runSequence}`;
+    const startedAt = this.nowIso();
+    const budget = payload.budget ?? config.budget;
+    const item: ConversationItem = {
+      kind: 'user_goal',
+      itemId: messageId,
+      text: payload.text,
+      mode: payload.mode,
+      at: startedAt,
+    };
+    const card: ConversationItem = {
+      kind: 'card',
+      itemId: `card-${runId}`,
+      cardRef: { cardType: 'run', id: runId },
+    };
+
+    this.broker.createRun(runId);
+    let gate: GuiAuthorizationGate;
+    gate = new GuiAuthorizationGate({
+      runId,
+      workflowVersion: undefined,
+      emit: (event) => this.emitRunEvent(gate, event),
+      state: () => this.broker.lastState(runId),
+      now: () => this.nowIso(),
+    });
+    const controller = new RunController({
+      clock: this.clock,
+      run: async (args) => {
+        const active = this.activeRuns.get(args.runId);
+        if (active === undefined) {
+          throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '运行上下文丢失');
+        }
+        const outcome = await this.executor({
+          runId: args.runId,
+          sessionId: active.sessionId,
+          goalText: payload.text,
+          taskGoalType: config.taskGoalType,
+          goalAssertions: config.goalAssertions,
+          budget,
+          config,
+          events: {
+            emit: (event: RunEvent) => {
+              this.emitRunEvent(gate, event);
+            },
+          },
+          authorization: gate,
+          clock: this.clock,
+          signal: args.options.signal,
+          onStop: (action) => {
+            const current = this.activeRuns.get(runId);
+            current?.stopActions.push(action);
+          },
+        });
+        active.tracePath = outcome.tracePath;
+        return outcome.result;
+      },
+    });
+
+    // 控制器只拿这份请求做类型与范围检查；真正的请求由组合根在绑定完成后重建，
+    // 并带上真实 windowBindingId（TRD §7.1：绑定只来自组合根）。
+    const request = runRequestSchema.parse({
+      schemaVersion: 1,
+      sessionId: session.sessionId,
+      mode: payload.mode,
+      goal: { text: payload.text, taskGoalType: config.taskGoalType },
+      gameProfileRef: config.gameProfileRef,
+      windowBindingId: 'gui-pending-binding',
+      params: {},
+      goalAssertions: [...config.goalAssertions],
+      authorizationRefs: [],
+      budget,
+      modelProfileId: 'gui-runtime',
+    });
+
+    const active: ActiveRun = {
+      runId,
+      sessionId: session.sessionId,
+      startedAt,
+      config,
+      gate,
+      controller,
+      stopActions: [],
+      stopReceipt: undefined,
+      tracePath: undefined,
+    };
+    this.activeRuns.set(runId, active);
+
+    const updated: StoredSession = {
+      ...session,
+      items: [...session.items, item, card],
+      runs: [...session.runs, { runId, mode: payload.mode, startedAt }],
+      runExtras: {
+        ...session.runExtras,
+        [runId]: {
+          sessionId: session.sessionId,
+          mode: payload.mode,
+          startedAt,
+          gameProfileRef: config.gameProfileRef,
+        },
+      },
+      lastRun: { runId, at: startedAt },
+      updatedAt: startedAt,
+    };
+    await this.commitSession(updated);
+
+    const handle = controller.start({
+      request,
+      options: { runId, signal: new AbortController().signal },
+      state: {
+        inputSent: () => this.inputSent(runId),
+        waiting: () => this.broker.lastState(runId) === 'Guarding',
+        sideEffect: () => this.currentSideEffect(runId),
+      },
+    });
+
+    const finishing = handle.done
+      .then(
+        (result) => this.finishRun(active, result, undefined),
+        (error: unknown) => this.finishRun(active, undefined, error),
+      )
+      .catch((error: unknown) => {
+        console.error(
+          `[gui] run ${active.runId} could not be finalized: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    this.finishing.add(finishing);
+    void finishing.finally(() => {
+      this.finishing.delete(finishing);
+    });
+
+    return {
+      sessionId: session.sessionId,
+      messageId,
+      runId,
+      accepted: true,
+    };
+  }
+
+  async subscribeRun(
+    payload: InvokeRequestOf<'lingyi:run:subscribe'>,
+  ): Promise<InvokeResponseOf<'lingyi:run:subscribe'>> {
+    if (!this.broker.hasRun(payload.runId)) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已被清理');
+    }
+    return this.broker.subscribe(payload.runId, payload.fromSeq);
+  }
+
+  async runSnapshot(
+    payload: InvokeRequestOf<'lingyi:run:snapshot'>,
+  ): Promise<InvokeResponseOf<'lingyi:run:snapshot'>> {
+    const session = await this.findRunSession(payload.runId);
+    if (session === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
+    }
+    const extras = session.runExtras[payload.runId];
+    if (extras === undefined || extras.terminated === undefined) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        '运行尚未结束，报告未生成（运行中请按事件流重建卡片）',
+      );
+    }
+    if (!this.broker.hasRun(payload.runId)) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行事件已超出内存窗口，无法重建快照');
+    }
+
+    if (extras.terminated.tracePath === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行没有生成 Trace，无法生成报告');
+    }
+
+    const recent = this.broker.recent(payload.runId);
+    const started = recent.find((entry) => entry.event.type === 'run.started');
+    if (started === undefined || started.event.type !== 'run.started') {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '缺少 run.started，无法生成报告');
+    }
+
+    const steps = this.stepCounts(payload.runId, extras.terminated.steps);
+    const report = {
+      schemaVersion: 1 as const,
+      runId: payload.runId,
+      sessionId: session.sessionId,
+      mode: session.mode,
+      gameProfileRef: extras.gameProfileRef,
+      startedAt: extras.startedAt,
+      endedAt: extras.terminated.endedAt,
+      terminal: extras.terminated.terminal,
+      ...(extras.terminated.reason === undefined
+        ? {}
+        : { terminalReason: extras.terminated.reason }),
+      modelCalls: extras.terminated.modelCalls,
+      steps,
+      budget: extras.terminated.budget,
+      envFingerprint: started.event.envFingerprint,
+      traceRef: { traceId: payload.runId, path: extras.terminated.tracePath },
+      pendingSideEffects: [...extras.terminated.pendingSideEffects],
+      ...(extras.terminated.errorCode === undefined
+        ? {}
+        : { errorCode: extras.terminated.errorCode }),
+    };
+
+    const snapshot: RunSnapshot = {
+      report,
+      lastSeq: this.broker.lastSeq(payload.runId),
+      recent,
+      pendingSideEffects: [...extras.terminated.pendingSideEffects],
+    };
+    return snapshot;
+  }
+
+  async stopRun(payload: InvokeRequestOf<'lingyi:run:stop'>): Promise<StopReceipt> {
+    // 幂等先于回执生成：第二次 stop 必须返回第一次的时间戳与边界，不能换新值。
+    const recorded = this.stopReceipts.get(payload.runId);
+    if (recorded !== undefined) return recorded;
+
+    const active = this.activeRuns.get(payload.runId);
+    if (active === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已经停止');
+    }
+    if (active.stopReceipt !== undefined) {
+      this.stopReceipts.set(payload.runId, active.stopReceipt);
+      return active.stopReceipt;
+    }
+
+    const receipt: StopReceipt = {
+      stopRequestedAt: this.nowIso(),
+      boundary: this.stopBoundary(payload.runId),
+    };
+    active.stopReceipt = receipt;
+    this.stopReceipts.set(payload.runId, receipt);
+
+    active.gate.denyAll();
+    for (const action of active.stopActions) {
+      try {
+        action();
+      } catch {
+        // 设备可能已随窗口退出；停止本身不因清理失败而回滚。
+      }
+    }
+    active.controller.cancel();
+    return receipt;
+  }
+
+  async correctRun(): Promise<InvokeResponseOf<'lingyi:run:correct'>> {
+    throw this.unwired('运行中纠正', '需要 Loop 控制通道（TRD §4.3 的外部纠正注入尚未接线）');
+  }
+
+  async interruptStep(): Promise<InvokeResponseOf<'lingyi:run:interruptStep'>> {
+    throw this.unwired(
+      '立即中断当前步骤',
+      'runLoop 还不消费 RunControlChannel.cancelStepRequested',
+    );
+  }
+
+  async pauseRun(): Promise<null> {
+    throw this.unwired('暂停运行', 'runLoop 没有暂停点；先停止再重新开始');
+  }
+
+  async resumeRun(): Promise<InvokeResponseOf<'lingyi:run:resume'>> {
+    throw this.unwired('恢复运行', 'GUI 尚未接入 checkpoint 恢复流程');
+  }
+
+  /* ------------------------------------------------------------------ candidate */
+
+  async getCandidate(payload: InvokeRequestOf<'lingyi:candidate:get'>): Promise<CandidateView> {
+    const found = await this.findCandidateRecord(payload.candidateId);
+    if (found === null) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        '未接线：资产库里没有候选记录（candidate.json）。候选审查卡需要编译/修复流程把 Candidate 落库。',
+      );
+    }
+    const evidence = await Promise.all(
+      found.candidate.evidence.map(async (ref) => ({
+        ...ref,
+        available: ref.frameSha256 === undefined ? false : await this.frameExists(ref.frameSha256),
+        ...(ref.frameSha256 === undefined ? {} : { frameSha256: ref.frameSha256 }),
+      })),
+    );
+    return {
+      candidate: found.candidate,
+      evidence,
+      publishBlockers: [...found.publishBlockers],
+    };
+  }
+
+  async publishCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:publish'>,
+  ): Promise<InvokeResponseOf<'lingyi:candidate:publish'>> {
+    const found = await this.findCandidateRecord(payload.candidateId);
+    if (found === null) {
+      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
+    }
+    if (found.candidate.status !== 'ready_for_review') {
+      throw new LingyiError(
+        ERROR.CANDIDATE_INVALID,
+        `候选状态为 ${found.candidate.status}，不能发布`,
+      );
+    }
+    if (found.candidate.badges.includes('migration_read_only')) {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, '只读迁移候选不能发布');
+    }
+    const missingBadges = found.candidate.badges.filter(
+      (badge) => !payload.acknowledgedBadges.includes(badge),
+    );
+    if (missingBadges.length > 0) {
+      throw new LingyiError(
+        ERROR.CANDIDATE_INVALID,
+        `发布确认缺少徽标：${missingBadges.join(', ')}`,
+      );
+    }
+    if (found.publishBlockers.length > 0) {
+      const blocker = found.publishBlockers[0];
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, blocker?.message ?? '存在发布阻塞项', {
+        ...(blocker?.detail === undefined ? {} : { detail: blocker.detail }),
+      });
+    }
+    const published = await this.assetStore.publish(found.assetId, found.version);
+    return {
+      candidateId: payload.candidateId,
+      version: published.version,
+      publishedAt: published.publishedAt,
+      ...(published.contentHash === undefined ? {} : { contentHash: published.contentHash }),
+    };
+  }
+
+  async editCandidate(): Promise<{ candidateId: string }> {
+    throw this.unwired('候选编辑', '编辑需要 Candidate 写回存储（当前资产库只读编译产物）');
+  }
+
+  async rejectCandidate(): Promise<null> {
+    throw this.unwired('拒绝候选', '拒绝历史需要 Candidate 记录存储');
+  }
+
+  /* -------------------------------------------------------------- authorization */
+
+  async respondAuthorization(
+    payload: InvokeRequestOf<'lingyi:auth:respond'>,
+  ): Promise<AuthReceipt> {
+    const active = this.activeRuns.get(payload.scope.runId);
+    if (active === undefined) {
+      throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, '运行已结束，授权失效');
+    }
+    return active.gate.respond(payload);
+  }
+
+  /* ---------------------------------------------------------------- capability */
+
+  async getCapability(): Promise<CapabilitySnapshot> {
+    const snapshot: CapabilitySnapshot = {
+      ...(this.binding === undefined ? {} : { binding: this.binding }),
+      ...(this.lastProbe === undefined ? {} : { probe: this.lastProbe }),
+      ...(this.lastCapabilityError === undefined ? {} : { lastError: this.lastCapabilityError }),
+    };
+
+    let probeDevice: DevicePortLike;
+    try {
+      probeDevice = this.deviceOrThrow();
+      probeDevice.capabilities();
+      this.lastCapabilityError = undefined;
+    } catch (error) {
+      this.lastCapabilityError = {
+        code: error instanceof LingyiError ? error.code : ERROR.DEVICE_MAA_LOAD_FAILED,
+        message: error instanceof Error ? error.message : String(error),
+      };
+      return {
+        ...snapshot,
+        lastError: this.lastCapabilityError,
+      };
+    }
+
+    return {
+      ...(this.binding === undefined ? {} : { binding: this.binding }),
+      ...(this.lastProbe === undefined ? {} : { probe: this.lastProbe }),
+    };
+  }
+
+  async listWindows(
+    payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
+  ): Promise<InvokeResponseOf<'lingyi:capability:listWindows'>> {
+    try {
+      return await this.deviceOrThrow().listWindows(payload);
+    } catch (error) {
+      if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND) {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  async bindWindow(payload: InvokeRequestOf<'lingyi:capability:bind'>): Promise<{ jobId: string }> {
+    const binding = await this.deviceOrThrow().bind(payload);
+    this.rawBinding = binding;
+    this.binding = {
+      windowTitle: binding.title,
+      windowClass: binding.className,
+      clientArea: { ...binding.clientArea },
+      dpi: binding.dpi,
+      windowMode: binding.windowMode,
+    };
+    const jobId = `job-bind-${this.clock.now().toString(36)}`;
+    void this.runProbeJob(jobId, binding);
+    return { jobId };
+  }
+
+  async reprobe(payload: InvokeRequestOf<'lingyi:capability:reprobe'>): Promise<{ jobId: string }> {
+    const binding = this.rawBinding;
+    if (binding === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '尚未绑定窗口，无法重新探测');
+    }
+    const jobId = `job-reprobe-${this.clock.now().toString(36)}-${payload.reason}`;
+    void this.runProbeJob(jobId, binding);
+    return { jobId };
+  }
+
+  /* ------------------------------------------------------------ budget/activity */
+
+  async getBudget(
+    payload: InvokeRequestOf<'lingyi:budget:get'>,
+  ): Promise<InvokeResponseOf<'lingyi:budget:get'>> {
+    const config = await this.configOrNull();
+    const policy = config?.budget ?? DEFAULT_BUDGET;
+    if (payload.runId !== undefined) {
+      const session = await this.findRunSession(payload.runId);
+      const terminated = session?.runExtras[payload.runId]?.terminated;
+      if (terminated !== undefined) {
+        return { policy, snapshot: terminated.budget };
+      }
+      const last = this.broker.hasRun(payload.runId)
+        ? this.broker.lastEvent(payload.runId)
+        : undefined;
+      if (last !== undefined) {
+        return { policy, snapshot: this.snapshotFromEvents(payload.runId) };
+      }
+    }
+    return {
+      policy,
+      snapshot: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+    };
+  }
+
+  async listSchedules(): Promise<InvokeResponseOf<'lingyi:schedule:list'>> {
+    // 调度器尚未接进 GUI：没有存储、没有创建入口，因此这里没有可列出的任务。
+    // 返回空数组是事实，不是演示数据；写入型入口在首版不存在。
+    return [];
+  }
+
+  async todayActivity(): Promise<InvokeResponseOf<'lingyi:activity:today'>> {
+    const sessions = await this.loadSessions();
+    const today = new Date(this.clock.now());
+    const sameDay = (iso: string): boolean => {
+      const at = new Date(iso);
+      return (
+        at.getFullYear() === today.getFullYear() &&
+        at.getMonth() === today.getMonth() &&
+        at.getDate() === today.getDate()
+      );
+    };
+
+    let runs = 0;
+    let succeeded = 0;
+    let failed = 0;
+    let stopped = 0;
+    let modelCalls = 0;
+    let tokens = 0;
+    let cost: number | null = 0;
+    for (const session of sessions) {
+      for (const run of session.runs) {
+        if (!sameDay(run.startedAt)) continue;
+        runs += 1;
+        const extras = session.runExtras[run.runId]?.terminated;
+        if (extras === undefined) continue;
+        if (extras.terminal === 'Done') succeeded += 1;
+        else if (extras.terminal === 'Aborted') stopped += 1;
+        else failed += 1;
+        modelCalls += extras.modelCalls;
+        tokens += extras.budget.tokensUsed;
+        if (extras.budget.costUsed === null) cost = null;
+        else if (cost !== null) cost += extras.budget.costUsed;
+      }
+    }
+
+    return { runs, succeeded, failed, stopped, modelCalls, tokens, costUsd: cost };
+  }
+
+  /* ------------------------------------------------------------------ internals */
+
+  private async configOrThrow(): Promise<GuiRuntimeConfig> {
+    if (this.injectedConfig !== undefined) return this.injectedConfig;
+    this.configPromise ??= loadGuiRuntimeConfig(this.dataRoot);
+    return this.configPromise;
+  }
+
+  private async configOrNull(): Promise<GuiRuntimeConfig | null> {
+    try {
+      return await this.configOrThrow();
+    } catch {
+      return null;
+    }
+  }
+
+  private nowIso(): string {
+    return new Date(this.clock.now()).toISOString();
+  }
+
+  private unwired(feature: string, reason: string): LingyiError {
+    return new LingyiError(ERROR.IPC_INTERNAL_ERROR, `未接线：${feature}。${reason}`, {
+      detail: 'unwired',
+    });
+  }
+
+  private async loadSessions(): Promise<StoredSession[]> {
+    if (this.sessions !== undefined) return this.sessions;
+    try {
+      const text = await readFile(this.sessionsFile, 'utf8');
+      this.sessions = parseSessionsFile(JSON.parse(text));
+    } catch (error) {
+      if (isErrnoCode(error, 'ENOENT')) {
+        this.sessions = [];
+      } else if (error instanceof LingyiError) {
+        throw error;
+      } else {
+        throw new LingyiError(
+          ERROR.CONTRACT_VALIDATION_FAILED,
+          '会话记录无法读取；为避免覆盖历史，已停止加载',
+          { cause: error },
+        );
+      }
+    }
+    return this.sessions;
+  }
+
+  private async persistSessions(sessions: readonly StoredSession[]): Promise<void> {
+    const payload: SessionsFile = {
+      schemaVersion: 1,
+      updatedAt: this.nowIso(),
+      sessions: [...sessions],
+    };
+    const file = this.sessionsFile;
+    this.writeChain = this.writeChain.then(async () => {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`);
+    });
+    await this.writeChain;
+  }
+
+  private newSession(title: string, mode: SessionSummary['mode']): StoredSession {
+    const at = this.nowIso();
+    const clipped = title.length > 24 ? `${title.slice(0, 24)}…` : title;
+    return {
+      sessionId: `ses-${this.clock.now().toString(36)}-${this.runSequence + 1}`,
+      title: clipped,
+      mode,
+      createdAt: at,
+      updatedAt: at,
+      items: [],
+      runs: [],
+      runExtras: {},
+    };
+  }
+
+  private summaryOf(session: StoredSession): SessionSummary {
+    return {
+      sessionId: session.sessionId,
+      title: session.title,
+      mode: session.mode,
+      ...(session.lastRun === undefined ? {} : { lastRun: session.lastRun }),
+      updatedAt: session.updatedAt,
+    };
+  }
+
+  private async mustSession(sessionId: string): Promise<StoredSession> {
+    return this.mustSessionIn(await this.loadSessions(), sessionId);
+  }
+
+  private mustSessionIn(sessions: readonly StoredSession[], sessionId: string): StoredSession {
+    const found = sessions.find((entry) => entry.sessionId === sessionId);
+    if (found === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `会话不存在：${sessionId}`);
+    }
+    return found;
+  }
+
+  /** 先落盘再替换内存缓存：调用方看到的状态一定是已持久化的状态。 */
+  private async commitSession(next: StoredSession): Promise<void> {
+    const current = this.sessions ?? (await this.loadSessions());
+    const index = current.findIndex((entry) => entry.sessionId === next.sessionId);
+    const copy =
+      index === -1
+        ? [...current, next]
+        : current.map((entry) => (entry.sessionId === next.sessionId ? next : entry));
+    await this.persistSessions(copy);
+    this.sessions = copy;
+  }
+
+  private async findRunSession(runId: string): Promise<StoredSession | undefined> {
+    const sessions = await this.loadSessions();
+    return sessions.find((session) => session.runs.some((run) => run.runId === runId));
+  }
+
+  private emitRunEvent(gate: GuiAuthorizationGate, event: RunEvent): boolean {
+    if (event.type === 'authorization.required' && gate.owns(event.authId)) {
+      return true;
+    }
+    return this.broker.emit(event);
+  }
+
+  private inputSent(runId: string): boolean {
+    const recent = this.broker.recent(runId);
+    let dispatched = -1;
+    let verified = -1;
+    recent.forEach((entry, index) => {
+      if (entry.event.type === 'action.dispatched') dispatched = index;
+      if (entry.event.type === 'verify.completed') verified = index;
+    });
+    return dispatched > verified;
+  }
+
+  private currentSideEffect(
+    runId: string,
+  ): 'readOnly' | 'reversible' | 'irreversible' | 'dangerous' {
+    const recent = this.broker.recent(runId);
+    for (let index = recent.length - 1; index >= 0; index -= 1) {
+      const event = recent[index]?.event;
+      if (event === undefined) continue;
+      if (event.type === 'decision.ready') return event.action.sideEffect;
+      if (event.type === 'action.dispatched') return event.sideEffect;
+    }
+    return 'readOnly';
+  }
+
+  private stopBoundary(runId: string): StopReceipt['boundary'] {
+    return this.inputSent(runId) ? 'after_input' : 'before_input';
+  }
+
+  private snapshotFromEvents(runId: string): BudgetSnapshot {
+    const recent = this.broker.recent(runId);
+    const last = [...recent]
+      .reverse()
+      .find((entry) => entry.event.type === 'budget.updated')?.event;
+    if (last !== undefined && last.type === 'budget.updated') {
+      return {
+        stepsUsed: last.stepsUsed,
+        durationMs: last.durationMs,
+        tokensUsed: last.tokensUsed,
+        costUsed: last.costUsed,
+      };
+    }
+    const checkpoint = [...recent]
+      .reverse()
+      .find((entry) => entry.event.type === 'checkpoint.written')?.event;
+    if (checkpoint !== undefined && checkpoint.type === 'checkpoint.written') {
+      return checkpoint.budget;
+    }
+    return { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
+  }
+
+  private async finishRun(
+    active: ActiveRun,
+    result: LoopResult | undefined,
+    error: unknown,
+  ): Promise<void> {
+    const endedAt = this.nowIso();
+    active.gate.denyAll();
+    this.activeRuns.delete(active.runId);
+
+    const terminal: TerminalState = result?.terminal ?? 'Failed';
+    const errorCode: ErrorCode | undefined =
+      result?.errorCode ??
+      (error instanceof LingyiError
+        ? error.code
+        : error === undefined
+          ? undefined
+          : ERROR.IPC_INTERNAL_ERROR);
+    const reason =
+      result?.reason ??
+      (error === undefined ? undefined : error instanceof Error ? error.message : String(error));
+    const tracePath = active.tracePath;
+
+    // 组合根可能在发出任何事件前就失败（缺模型密钥、游戏档案不合法）。给渲染进程
+    // 一条真实的结束事件，卡片才能显示失败原因，而不是停在空运行上。
+    if (this.broker.lastEvent(active.runId)?.type !== 'run.ended') {
+      this.broker.emit({
+        runId: active.runId,
+        stepId: '',
+        state: terminal,
+        timestamp: endedAt,
+        type: 'run.ended',
+        terminal,
+        ...(reason === undefined ? {} : { reason }),
+        ...(errorCode === undefined ? {} : { errorCode }),
+      });
+    }
+    this.broker.finish(active.runId);
+
+    const sessions = await this.loadSessions().catch(() => [] as StoredSession[]);
+    const session = sessions.find((entry) => entry.sessionId === active.sessionId);
+    if (session === undefined) return;
+
+    const extras: StoredRunExtras = {
+      sessionId: active.sessionId,
+      mode: session.mode,
+      startedAt: active.startedAt,
+      gameProfileRef: active.config.gameProfileRef,
+      terminated: {
+        terminal,
+        ...(reason === undefined ? {} : { reason }),
+        ...(errorCode === undefined ? {} : { errorCode }),
+        endedAt,
+        modelCalls: result?.modelCalls ?? 0,
+        steps: result?.steps ?? 0,
+        budget: result?.budget ?? { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+        ...(tracePath === undefined ? {} : { tracePath }),
+        pendingSideEffects: result?.pendingSideEffects ?? [],
+      },
+    };
+
+    const summary = result?.terminal === 'Done' ? '运行完成' : `运行结束：${terminal}`;
+    const conclusion: ConversationItem = {
+      kind: 'agent_conclusion',
+      itemId: `concl-${active.runId}`,
+      runId: active.runId,
+      terminal,
+      summary,
+      at: endedAt,
+    };
+    const notice: ConversationItem[] =
+      terminal === 'Done'
+        ? []
+        : [
+            {
+              kind: 'system_notice',
+              itemId: `notice-${active.runId}`,
+              severity: 'error',
+              text:
+                errorCode === undefined
+                  ? `运行以 ${terminal} 结束${reason === undefined ? '' : `：${reason}`}`
+                  : `运行以 ${terminal} 结束（${errorCode}）${reason === undefined ? '' : `：${reason}`}`,
+              at: endedAt,
+            },
+          ];
+
+    const updated: StoredSession = {
+      ...session,
+      items: [...session.items, conclusion, ...notice],
+      runs: session.runs.map((run) => (run.runId === active.runId ? { ...run, terminal } : run)),
+      runExtras: { ...session.runExtras, [active.runId]: extras },
+      lastRun: { runId: active.runId, terminal, at: endedAt },
+      updatedAt: endedAt,
+    };
+    await this.commitSession(updated);
+  }
+
+  private stepCounts(
+    runId: string,
+    totalSteps: number,
+  ): { total: number; succeeded: number; failed: number; interrupted: number; skipped: number } {
+    const recent = this.broker.recent(runId);
+    const lastByStep = new Map<string, boolean>();
+    let interrupted = 0;
+    for (const entry of recent) {
+      const event = entry.event;
+      if (event.type === 'verify.completed') lastByStep.set(event.stepId, event.passed);
+      if (event.type === 'side_effect.interrupted') interrupted += 1;
+    }
+    const succeeded = [...lastByStep.values()].filter((passed) => passed).length;
+    const failed = [...lastByStep.values()].filter((passed) => !passed).length;
+    return {
+      total: totalSteps,
+      succeeded,
+      failed,
+      interrupted,
+      skipped: Math.max(0, totalSteps - succeeded - failed - interrupted),
+    };
+  }
+
+  private deviceOrThrow(): DevicePortLike {
+    if (this.injectedDevice !== undefined) return this.injectedDevice;
+    this.device ??= new WindowsDevice();
+    return this.device;
+  }
+
+  private queryOrCreate(): Win32Query {
+    this.query ??= new Win32Query();
+    return this.query;
+  }
+
+  private async runProbeJob(jobId: string, binding: WindowBinding): Promise<void> {
+    const config = await this.configOrNull();
+    if (config === null) {
+      this.lastCapabilityError = {
+        code: ERROR.CONTRACT_PARAM_INVALID,
+        message: '未接线：缺少 gui-runtime.json，无法探测输入方式',
+      };
+      return;
+    }
+    try {
+      const device = this.deviceOrThrow();
+      const capabilities = device.capabilities();
+      const facts = await this.queryOrCreate().query(binding.hwndHex);
+      const gameIntegrity = facts?.integrity ?? config.hostIntegrity;
+      const cacheKey = buildProbeCacheKey({
+        binding,
+        gameProfileRef: config.gameProfileRef,
+        capabilities,
+        environment: {
+          hostIntegrity: config.hostIntegrity,
+          gameIntegrity,
+          displayHandleResolution: 'matched',
+          contentProtected: false,
+        },
+      });
+      const target = config.probeTargets[0];
+      const result = await device.probeInput(
+        probePlanSchema.parse({
+          binding,
+          cacheKey,
+          ...(target === undefined ? {} : { target }),
+          allowForeground: false,
+        }),
+        new AbortController().signal,
+      );
+      this.lastProbe = result;
+      this.sink.capabilityEvent({ type: 'probe.completed', jobId, result });
+      this.lastCapabilityError = undefined;
+    } catch (error) {
+      this.lastCapabilityError = {
+        code: error instanceof LingyiError ? error.code : ERROR.DEVICE_PROBE_FAILED,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  private async frameExists(sha256: string): Promise<boolean> {
+    const file = path.join(
+      this.dataRoot,
+      'frames',
+      'blobs',
+      'sha256',
+      sha256.slice(0, 2),
+      `${sha256}.png`,
+    );
+    try {
+      await access(file);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async findCandidateRecord(candidateId: string): Promise<{
+    candidate: WorkflowCandidate;
+    assetId: string;
+    version: string;
+    publishBlockers: CandidateView['publishBlockers'];
+  } | null> {
+    const summaries = await this.assetStore.list({ kind: 'workflow' });
+    for (const summary of summaries) {
+      for (const version of summary.versions) {
+        const asset = await this.assetStore.get(summary.id, version.version);
+        const file = asset.files.find((entry) => entry.path === 'candidate.json');
+        if (file === undefined) continue;
+        let raw: unknown;
+        try {
+          raw = JSON.parse(new TextDecoder().decode(file.data));
+        } catch {
+          continue;
+        }
+        const parsed = candidateSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.candidateType !== 'workflow') continue;
+        if (parsed.data.candidateId !== candidateId) continue;
+        return {
+          candidate: parsed.data,
+          assetId: summary.id,
+          version: version.version,
+          publishBlockers: [...asset.publishBlockers],
+        };
+      }
+    }
+    return null;
+  }
+
+  /** 等待所有运行收尾（报告、会话落盘）完成；测试与退出流程用。 */
+  async waitForIdle(): Promise<void> {
+    while (this.finishing.size > 0) {
+      await Promise.all([...this.finishing]);
+    }
+    await this.writeChain;
+  }
+
+  async dispose(): Promise<void> {
+    for (const active of this.activeRuns.values()) {
+      active.gate.denyAll();
+      active.controller.cancel();
+    }
+    this.activeRuns.clear();
+    this.broker.dispose();
+    await this.query?.close().catch(() => undefined);
+    await this.device?.dispose().catch(() => undefined);
+  }
+}

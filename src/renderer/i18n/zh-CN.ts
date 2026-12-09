@@ -241,6 +241,10 @@ export const T = {
     Aborted: '已停止',
     BudgetExhausted: '预算耗尽',
   },
+  notice: {
+    goalRejected: '目标未被接受',
+    goalRejectedWithCode: '目标未被接受（{code}）',
+  },
 } as const;
 
 /**

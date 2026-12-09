@@ -21,3 +21,4 @@ dist-preload/
 
 # Private model credentials; never committed.
 .secrets/
+dist-pack/

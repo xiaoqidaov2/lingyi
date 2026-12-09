@@ -16,48 +16,61 @@ import type {
 /**
  * 每个方法对应一个 invoke 通道的载荷；路由层负责信封与 Zod 校验，服务层只管语义。
  * 首版只接线三张卡片与三栏所需通道；未接线语义的通道返回明确的失败信封，不伪造数据。
+ *
+ * 返回值统一允许 `Promise`：真实服务读资产库、设备与运行结果都是异步的，演示服务
+ * 保持同步返回；路由层本来就 `await`，两种实现可以直接互换。
  */
+
+/** 服务方法可以同步返回，也可以返回 Promise。 */
+export type Awaitable<T> = T | Promise<T>;
+
 export type GuiService = {
-  listSessions(): InvokeResponseOf<'lingyi:session:list'>;
-  openSession(payload: InvokeRequestOf<'lingyi:session:open'>): SessionView;
-  submitGoal(payload: GoalSubmitRequest): GoalAcceptance;
+  listSessions(): Awaitable<InvokeResponseOf<'lingyi:session:list'>>;
+  openSession(payload: InvokeRequestOf<'lingyi:session:open'>): Awaitable<SessionView>;
+  submitGoal(payload: GoalSubmitRequest): Awaitable<GoalAcceptance>;
   subscribeRun(
     payload: InvokeRequestOf<'lingyi:run:subscribe'>,
-  ): InvokeResponseOf<'lingyi:run:subscribe'>;
+  ): Awaitable<InvokeResponseOf<'lingyi:run:subscribe'>>;
   runSnapshot(
     payload: InvokeRequestOf<'lingyi:run:snapshot'>,
-  ): InvokeResponseOf<'lingyi:run:snapshot'>;
+  ): Awaitable<InvokeResponseOf<'lingyi:run:snapshot'>>;
   correctRun(
     payload: InvokeRequestOf<'lingyi:run:correct'>,
-  ): InvokeResponseOf<'lingyi:run:correct'>;
-  stopRun(payload: InvokeRequestOf<'lingyi:run:stop'>): StopReceipt;
+  ): Awaitable<InvokeResponseOf<'lingyi:run:correct'>>;
+  stopRun(payload: InvokeRequestOf<'lingyi:run:stop'>): Awaitable<StopReceipt>;
   interruptStep(
     payload: InvokeRequestOf<'lingyi:run:interruptStep'>,
-  ): InvokeResponseOf<'lingyi:run:interruptStep'>;
-  pauseRun(payload: InvokeRequestOf<'lingyi:run:pause'>): null;
-  resumeRun(payload: InvokeRequestOf<'lingyi:run:resume'>): InvokeResponseOf<'lingyi:run:resume'>;
-  getCandidate(payload: InvokeRequestOf<'lingyi:candidate:get'>): CandidateView;
-  editCandidate(payload: InvokeRequestOf<'lingyi:candidate:edit'>): { candidateId: string };
+  ): Awaitable<InvokeResponseOf<'lingyi:run:interruptStep'>>;
+  pauseRun(payload: InvokeRequestOf<'lingyi:run:pause'>): Awaitable<null>;
+  resumeRun(
+    payload: InvokeRequestOf<'lingyi:run:resume'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:run:resume'>>;
+  getCandidate(payload: InvokeRequestOf<'lingyi:candidate:get'>): Awaitable<CandidateView>;
+  editCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:edit'>,
+  ): Awaitable<{ candidateId: string }>;
   publishCandidate(
     payload: InvokeRequestOf<'lingyi:candidate:publish'>,
-  ): InvokeResponseOf<'lingyi:candidate:publish'>;
-  rejectCandidate(payload: InvokeRequestOf<'lingyi:candidate:reject'>): null;
+  ): Awaitable<InvokeResponseOf<'lingyi:candidate:publish'>>;
+  rejectCandidate(payload: InvokeRequestOf<'lingyi:candidate:reject'>): Awaitable<null>;
   respondAuthorization(
     payload: InvokeRequestOf<'lingyi:auth:respond'>,
-  ): InvokeResponseOf<'lingyi:auth:respond'>;
-  getCapability(payload: InvokeRequestOf<'lingyi:capability:get'>): CapabilitySnapshot;
+  ): Awaitable<InvokeResponseOf<'lingyi:auth:respond'>>;
+  getCapability(payload: InvokeRequestOf<'lingyi:capability:get'>): Awaitable<CapabilitySnapshot>;
   listWindows(
     payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
-  ): InvokeResponseOf<'lingyi:capability:listWindows'>;
-  bindWindow(payload: InvokeRequestOf<'lingyi:capability:bind'>): { jobId: string };
-  reprobe(payload: InvokeRequestOf<'lingyi:capability:reprobe'>): { jobId: string };
-  getBudget(payload: InvokeRequestOf<'lingyi:budget:get'>): InvokeResponseOf<'lingyi:budget:get'>;
+  ): Awaitable<InvokeResponseOf<'lingyi:capability:listWindows'>>;
+  bindWindow(payload: InvokeRequestOf<'lingyi:capability:bind'>): Awaitable<{ jobId: string }>;
+  reprobe(payload: InvokeRequestOf<'lingyi:capability:reprobe'>): Awaitable<{ jobId: string }>;
+  getBudget(
+    payload: InvokeRequestOf<'lingyi:budget:get'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:budget:get'>>;
   listSchedules(
     payload: InvokeRequestOf<'lingyi:schedule:list'>,
-  ): InvokeResponseOf<'lingyi:schedule:list'>;
+  ): Awaitable<InvokeResponseOf<'lingyi:schedule:list'>>;
   todayActivity(
     payload: InvokeRequestOf<'lingyi:activity:today'>,
-  ): InvokeResponseOf<'lingyi:activity:today'>;
+  ): Awaitable<InvokeResponseOf<'lingyi:activity:today'>>;
 };
 
 /** 事件推送出口：主进程 → 渲染进程，只走两个白名单事件通道。 */
