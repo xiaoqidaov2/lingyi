@@ -534,7 +534,24 @@
       "rerunGate": "G3",
       "injectPoint": "Skill 门控①：A/B 分量对比与 strength 交换",
       "expected": "选中 A；交换 strength 后结果不变",
-      "tests": []
+      "tests": [
+        {
+          "file": "test/skill/relevance.test.ts",
+          "name": "F-34: A (0.86, strength 0.3) beats B (0.25, strength 0.8)"
+        },
+        {
+          "file": "test/skill/relevance.test.ts",
+          "name": "F-34: swapping the two strength values leaves selection and order unchanged"
+        },
+        {
+          "file": "test/skill/relevance.test.ts",
+          "name": "F-34: the decision carries no skill body, only metadata"
+        },
+        {
+          "file": "test/skill/relevance.test.ts",
+          "name": "audit: three components, total, manifest hashes and audit id recompute offline"
+        }
+      ]
     },
     {
       "id": "F-35",
