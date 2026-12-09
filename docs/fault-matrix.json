@@ -660,6 +660,10 @@
         {
           "file": "test/loop/controller.test.ts",
           "name": "F-42: cancelling the whole run aborts the signal the loop was given"
+        },
+        {
+          "file": "test/scheduler/scheduler.test.ts",
+          "name": "a manual run first blocks the scheduled trigger with RUN_ALREADY_ACTIVE and leaves history"
         }
       ]
     },
