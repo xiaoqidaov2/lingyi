@@ -243,6 +243,24 @@ export const T = {
   },
 } as const;
 
+/**
+ * 允许按运行时值访问的字典子树（如 `T.runStatus[status]`）。
+ *
+ * 字典完整性测试只认可这里列出的动态键；新增「键由变量决定」的访问前，
+ * 必须先把子树登记到这里，否则测试失败。
+ */
+export const DYNAMIC_KEYS = [
+  'modes',
+  'runStatus',
+  'terminal',
+  'sideEffect',
+  'phases',
+  'candidateCard.status',
+  'candidateCard.origin',
+  'candidateCard.badges',
+  'confirmCard.invalidReason',
+] as const;
+
 /** 错误码 → 中文句子（只覆盖界面会显示的原因码，其余给出统一兜底）。 */
 export const ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   BUDGET_EXCEEDED: '预算已用尽，运行安全停止',
