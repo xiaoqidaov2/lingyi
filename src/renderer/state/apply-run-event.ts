@@ -187,6 +187,15 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
 
     case 'side_effect.interrupted': {
       const pending = event.pendingSideEffect;
+      if (pending === undefined) {
+        // Boundary A/B or a reversible boundary C interrupt: no pending effect,
+        // only the step's interrupted status is recorded.
+        next.currentStep = withStep(next.currentStep, {
+          stepId: event.stepId,
+          dispatched: false,
+        });
+        break;
+      }
       const index = next.pendingSideEffects.findIndex(
         (entry) => entry.stepId === pending.stepId && entry.actionDigest === pending.actionDigest,
       );
@@ -342,12 +351,15 @@ export function rebuildRunView(
     startedAt: report.startedAt,
     budget: report.budget,
     pendingSideEffects: [...report.pendingSideEffects],
-    terminal: {
-      state: report.terminal,
-      errorCode: report.errorCode,
-      reason: report.terminalReason,
-      reportRef: report.traceRef.traceId,
-    },
+    terminal:
+      report.terminal === undefined
+        ? undefined
+        : {
+            state: report.terminal,
+            errorCode: report.errorCode,
+            reason: report.terminalReason,
+            reportRef: report.traceRef.traceId,
+          },
   };
   const { state: replayed } = applyRunEvents(seeded, recent);
   return {

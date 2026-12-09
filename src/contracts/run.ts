@@ -457,6 +457,8 @@ export const verifyCompletedEventSchema = z.strictObject({
   assertions: z.array(assertionResultSchema),
   attempt: z.number().int().nonnegative(),
   frameStability: frameStabilitySchema.optional(),
+  /** User correction pending at this boundary; applies at the next decision. */
+  correction: z.string().min(1).optional(),
 });
 
 export const noProgressDetectedEventSchema = z.strictObject({
@@ -471,7 +473,12 @@ export const sideEffectInterruptedEventSchema = z.strictObject({
   ...baseEventFields,
   type: z.literal('side_effect.interrupted'),
   boundary: z.enum(['A', 'B', 'C']),
-  pendingSideEffect: pendingSideEffectSchema,
+  /**
+   * Present only when an `irreversible` / `dangerous` input may have landed.
+   * Boundary A/B interrupts and reversible boundary C interrupts have no pending
+   * effect; the trace step still records `status: 'interrupted'`.
+   */
+  pendingSideEffect: pendingSideEffectSchema.optional(),
 });
 
 export const checkpointWrittenEventSchema = z.strictObject({
@@ -544,7 +551,43 @@ export const runEventSchema = z.discriminatedUnion('type', [
 export type RunEvent = z.infer<typeof runEventSchema>;
 export type RunEventType = RunEvent['type'];
 
-/* -------------------------------------------------------------- RunReport */
+/* --------------------------------------------------------------- RunReport */
+
+export const runStepCountsSchema = z.strictObject({
+  total: z.number().int().nonnegative(),
+  succeeded: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  interrupted: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+});
+
+export type RunStepCounts = z.infer<typeof runStepCountsSchema>;
+
+/**
+ * In-flight run state (TRD §4.2, §8.9). The loop publishes it after every
+ * committed step, on pause/resume and before the terminal event, so a service
+ * can answer `run:snapshot` while the run is still going: it combines these
+ * fields with the event stream (`lastSeq`, `recent`) and `traceRef`.
+ */
+export const runProgressSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  runId: z.string().min(1),
+  sessionId: z.string().min(1),
+  mode: runModeSchema,
+  workflowRef: workflowRefSchema.optional(),
+  gameProfileRef: gameProfileRefSchema,
+  startedAt: z.iso.datetime(),
+  /** Current state, never a fabricated terminal. */
+  state: runStateSchema,
+  stepId: z.string(),
+  modelCalls: z.number().int().nonnegative(),
+  steps: runStepCountsSchema,
+  budget: budgetSnapshotSchema,
+  envFingerprint: envFingerprintSchema,
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+});
+
+export type RunProgress = z.infer<typeof runProgressSchema>;
 
 export const runReportSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -555,17 +598,14 @@ export const runReportSchema = z.strictObject({
   gameProfileRef: gameProfileRefSchema,
   startedAt: z.iso.datetime(),
   endedAt: z.iso.datetime().optional(),
-  terminal: terminalStateSchema,
+  /** Absent while the run is still going; `state` then carries the live phase. */
+  terminal: terminalStateSchema.optional(),
+  /** Live phase of an unfinished report; optional for finished reports. */
+  state: runStateSchema.optional(),
   terminalReason: z.string().min(1).optional(),
   /** Must be 0 for rerun (LY-07). */
   modelCalls: z.number().int().nonnegative(),
-  steps: z.strictObject({
-    total: z.number().int().nonnegative(),
-    succeeded: z.number().int().nonnegative(),
-    failed: z.number().int().nonnegative(),
-    interrupted: z.number().int().nonnegative(),
-    skipped: z.number().int().nonnegative(),
-  }),
+  steps: runStepCountsSchema,
   budget: budgetSnapshotSchema,
   envFingerprint: envFingerprintSchema,
   traceRef: traceRefSchema,

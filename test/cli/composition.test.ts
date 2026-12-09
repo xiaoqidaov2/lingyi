@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { PolicyAuthorizationGate } from '../../src/app/authorization.js';
 import { DeviceRuntimeProbe } from '../../src/app/probe.js';
-import { type RunConfig, runComposition } from '../../src/cli/composition.js';
+import { buildRunRequest, type RunConfig, runComposition } from '../../src/cli/composition.js';
 import type {
   DeviceCapabilities,
   DevicePort,
@@ -28,6 +28,7 @@ import type {
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../../src/contracts/game.js';
 import type { HostPort, LaunchResult } from '../../src/contracts/host.js';
+import type { ModelPort } from '../../src/contracts/model.js';
 import type {
   RecognitionImage,
   RecognitionRequest,
@@ -494,6 +495,165 @@ test('a run starts with the game closed and finishes the seven-step loop', async
     );
   } finally {
     await stub.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('buildRunRequest carries the requested mode; replay needs no workflowRef', () => {
+  const base: RunConfig = {
+    dataRoot: 'C:/tmp/data',
+    allowRoots: ['C:/tmp/data'],
+    gameProfileRef: GAME_REF,
+    goal: { text: 'replay the recording', taskGoalType: 'custom' },
+    goalAssertions: [SETTINGS_OPEN],
+    budget: { maxSteps: 5, maxDurationMs: 60_000, maxTokens: 1000 },
+    mode: 'replay',
+  };
+  const replay = buildRunRequest(base, 'binding-1');
+  assert.equal(replay.mode, 'replay');
+  assert.equal(buildRunRequest({ ...base, mode: 'record' }, 'binding-1').mode, 'record');
+  assert.throws(() => buildRunRequest({ ...base, mode: 'rerun' }, 'binding-1'));
+});
+
+test('replay executes a recorded action journal with zero model calls and writes its trace', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-composition-replay-'));
+  const mock = new MockDevice({ clock: clock.now, acceptedModes: ['post_message'] });
+  const device = new GatedDevice(mock);
+  device.release();
+  const host = new LaunchingHost(() => undefined);
+  const events: RunEvent[] = [];
+  const cache = new MemoryProbeCacheStore();
+  const traceIn = join(dataRoot, 'recorded.jsonl');
+  const frameRef = {
+    sha256: 'c'.repeat(64),
+    relPath: 'frames/recorded.png',
+    width: 1280,
+    height: 720,
+    space: 'screenshot' as const,
+    kind: 'full' as const,
+    capturedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const recorded = (seq: number, action: Record<string, unknown>): string =>
+    JSON.stringify({
+      schemaVersion: 1,
+      type: 'step',
+      seq,
+      step: {
+        seq,
+        startedAt: '2026-01-01T00:00:00.000Z',
+        durationMs: 1,
+        beforeFrame: frameRef,
+        action,
+        assertionResults: [],
+        status: 'success',
+      },
+    });
+  await writeFile(
+    traceIn,
+    `${[
+      recorded(1, {
+        kind: 'tap',
+        target: { strategy: 'normalized', x: 0.4, y: 0.8 },
+        sideEffect: 'reversible',
+        reason: 'recorded tap',
+      }),
+      recorded(2, {
+        kind: 'tap',
+        target: { strategy: 'normalized', x: 0.4, y: 0.8 },
+        sideEffect: 'reversible',
+        reason: 'recorded tap',
+      }),
+    ].join('\n')}\n`,
+  );
+  let modelCalls = 0;
+  const forbiddenModel: ModelPort = {
+    profile: {
+      id: 'deterministic',
+      endpointId: 'none',
+      modelId: 'none',
+      credentialRef: 'none',
+      capabilities: {
+        imageInput: false,
+        structuredOutput: 'text_only',
+        portableSchema: false,
+        contextWindowTokens: 1,
+        maxOutputTokens: 1,
+        streaming: false,
+      },
+    },
+    act: async () => {
+      modelCalls += 1;
+      throw new Error('replay must not call a model');
+    },
+    summarize: async () => {
+      modelCalls += 1;
+      throw new Error('replay must not call a model');
+    },
+  };
+
+  try {
+    const outcome = await runComposition({
+      config: {
+        dataRoot,
+        allowRoots: [dataRoot],
+        gameProfileRef: GAME_REF,
+        goal: { text: 'replay the recording', taskGoalType: 'custom' },
+        goalAssertions: [SETTINGS_OPEN],
+        budget: { maxSteps: 5, maxDurationMs: 60_000, maxTokens: 1000 },
+        mode: 'replay',
+        traceIn,
+        runId: 'run-replay',
+        modelTimeoutMs: 5000,
+      },
+      ports: {
+        device,
+        host,
+        model: forbiddenModel,
+        recognizer: new ScreenRecognizer(mock),
+        authorization: new PolicyAuthorizationGate({ unattended: true }),
+        probeCache: cache,
+        clock,
+        events: {
+          emit: (event) => {
+            events.push(event);
+          },
+        },
+        createProbe: async (binding) =>
+          new DeviceRuntimeProbe({
+            device,
+            binding,
+            gameProfileRef: GAME_REF,
+            probeTargets: [PROBE_TARGET],
+            cache,
+            clock,
+            environment: {
+              hostIntegrity: 'medium',
+              gameIntegrity: 'medium',
+              displayHandleResolution: 'matched',
+              contentProtected: false,
+            },
+          }),
+      },
+      launch: { executable: EXECUTABLE, pollIntervalMs: 1, timeoutMs: 1000 },
+      signal: new AbortController().signal,
+      sleep: async () => undefined,
+    });
+
+    assert.equal(outcome.request.mode, 'replay');
+    assert.equal(outcome.result.terminal, 'Done');
+    assert.equal(outcome.result.modelCalls, 0);
+    assert.equal(modelCalls, 0, 'the model port is never reached');
+    assert.equal(
+      mock.callsLog.filter((call) => call.method === 'click').length,
+      3,
+      'probe click plus the two recorded taps',
+    );
+    const replayTrace = (await readFile(outcome.tracePath, 'utf8')).trim().split('\n');
+    assert.equal(replayTrace.length, 2, 'the replay writes its own step evidence');
+    assert.ok(
+      events.some((event) => event.type === 'decision.ready' && event.source === 'workflow'),
+    );
+  } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }
 });

@@ -103,6 +103,11 @@ export const traceStepSchema = z.strictObject({
   status: z.enum(['success', 'failed', 'interrupted', 'skipped']),
   /** 模型原文引用，仅探索运行。 */
   modelTextRef: z.string().min(1).optional(),
+  /**
+   * 决定本次动作时已注入的用户纠正原文（TRD §4.3）。
+   * 该字段标记纠正的生效边界：纠正不会改写上一轮已发的输入。
+   */
+  correction: z.string().min(1).optional(),
 });
 
 export type TraceStep = z.infer<typeof traceStepSchema>;

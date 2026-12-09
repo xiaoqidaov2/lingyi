@@ -25,13 +25,16 @@ import type {
 import { agentActionSchema, TOOL_NAMES } from '../../contracts/model.js';
 import type {
   BudgetSnapshot,
+  Correction,
   FrameStability,
   LedgerDiff,
   PendingSideEffect,
   RunCheckpoint,
   RunEvent,
+  RunProgress,
   RunRequest,
   RunState,
+  RunStepCounts,
   StateLedger,
   VerifyResult,
 } from '../../contracts/run.js';
@@ -44,6 +47,7 @@ import {
   type ObservationRecord,
   truncateText,
 } from './context.js';
+import type { LoopControlChannel, StepCancelRequest } from './control.js';
 import { checkPathFence, checkShellCommand } from './host-guard.js';
 import { NoProgressDetector } from './no-progress.js';
 import type { LoopPorts, ProbeOutcome, WindowStateQuery } from './ports.js';
@@ -145,6 +149,10 @@ export type LoopRunOptions = {
   trajectoryLimit?: number;
   systemPolicy?: string;
   skill?: SkillLayer;
+  /** 服务层控制面；未注入时循环仍可独立运行（CLI、测试）。 */
+  control?: LoopControlChannel;
+  /** 运行中进度（每轮提交、暂停/恢复、结束前）；服务层据此拼 runSnapshot。 */
+  onProgress?: (progress: RunProgress) => void;
 };
 
 export type LoopResult = {
@@ -183,7 +191,9 @@ type GuardOutcome =
 type DispatchOutcome =
   | { kind: 'sent'; dispatchMs: number }
   | { kind: 'unknown'; dispatchMs: number }
-  | { kind: 'failed'; code: ErrorCode; dispatchMs: number };
+  | { kind: 'failed'; code: ErrorCode; dispatchMs: number }
+  /** cancelStep ended a wait before any input left the process (boundary B). */
+  | { kind: 'cancelled'; dispatchMs: number };
 
 type TapResolution =
   | { kind: 'point'; point: RelPoint }
@@ -318,6 +328,18 @@ const SIDE_EFFECT_RANK: Record<SideEffectLevel, number> = {
   reversible: 1,
   irreversible: 2,
   dangerous: 3,
+};
+
+/** 动作类型中真正向设备/系统发送输入的集合（取消边界 C 的判据）。 */
+const INPUT_ACTION_KINDS: Readonly<Record<string, true>> = {
+  tap: true,
+  key: true,
+  launchApp: true,
+  shell: true,
+  writeFile: true,
+  osClick: true,
+  osKey: true,
+  clipboardWrite: true,
 };
 
 /**
@@ -499,6 +521,7 @@ export async function runLoop(
   const { signal } = options;
   const clock = ports.clock;
   const timestamp = (): string => nowIso(clock);
+  const startedAt = timestamp();
   const runId = options.runId ?? `run-${clock.now().toString(36)}-${++runSequence}`;
   const modelTimeoutMs = options.modelTimeoutMs ?? 30_000;
   const assertionTimeoutMs = options.assertionTimeoutMs ?? 2_000;
@@ -506,6 +529,7 @@ export async function runLoop(
   const stableFrameTimeoutMs = options.stableFrameTimeoutMs ?? 1_000;
   const maxDispatchRetries = options.maxDispatchRetries ?? 1;
   const trajectoryLimit = options.trajectoryLimit ?? 8;
+  const control = options.control;
 
   const meter = new BudgetMeter(request.budget, clock);
   const detector = new NoProgressDetector({
@@ -522,17 +546,66 @@ export async function runLoop(
   let checkpointSeq = 0;
   let ledger = emptyLedger();
   let envDigest = '';
+  let envFingerprint: RunProgress['envFingerprint'] | undefined;
   let lastGoalPassed = false;
   let lastVerify: VerifyResult | undefined;
   let correction: string | undefined;
+  let appliedCorrection: Correction | undefined;
   let forcedStrategy = false;
   let verifyAttempt = 0;
   let fatalError: { code: ErrorCode; message: string } | undefined;
+  /** 当前步骤的输入状态，控制器据此判定取消边界（TRD §4.3）。 */
+  let inputSent = false;
+  let waiting = false;
+  let currentSideEffect: SideEffectLevel = 'readOnly';
+  /** 当前步骤的中断信号：cancelStep 只中断等待/验证，不终止整个运行。 */
+  let stepAbort: AbortController | undefined;
+  const stepSignal = (): AbortSignal =>
+    stepAbort === undefined ? signal : AbortSignal.any([signal, stepAbort.signal]);
+  const stepAborted = (): boolean => stepAbort?.signal.aborted === true && !signal.aborted;
+  const stepCounts: RunStepCounts = {
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    interrupted: 0,
+    skipped: 0,
+  };
   const history: ObservationRecord[] = [];
   const trajectorySteps: TrajectoryStep[] = [];
 
+  control?.bind(
+    {
+      inputSent: () => inputSent,
+      waiting: () => waiting,
+      sideEffect: () => currentSideEffect,
+    },
+    () => stepAbort?.abort(),
+  );
+
   const emit = (event: RunEvent): void => {
     ports.events.emit(event);
+  };
+
+  const publishProgress = (): void => {
+    if (envFingerprint === undefined) return;
+    const progress: RunProgress = {
+      schemaVersion: 1,
+      runId,
+      sessionId: request.sessionId,
+      mode: request.mode,
+      ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
+      gameProfileRef: request.gameProfileRef,
+      startedAt,
+      state,
+      stepId,
+      modelCalls,
+      steps: { ...stepCounts },
+      budget: meter.snapshot(),
+      envFingerprint,
+      pendingSideEffects: [...ledger.pendingSideEffects],
+    };
+    control?.publish(progress);
+    options.onProgress?.(progress);
   };
 
   const base = (): { runId: string; stepId: string; state: RunState; timestamp: string } => ({
@@ -562,6 +635,7 @@ export async function runLoop(
   };
 
   const finish = (terminal: TerminalState, reason?: string, errorCode?: ErrorCode): LoopResult => {
+    publishProgress();
     emit({
       ...base(),
       type: 'run.ended',
@@ -590,15 +664,16 @@ export async function runLoop(
   const evaluate = async (
     assertions: readonly Assertion[],
     frame: Frame,
+    evalSignal: AbortSignal = signal,
   ): Promise<{ passed: boolean; results: AssertionResult[] }> => {
     const evaluation = await raceAbort(
       ports.assertions.evaluate({
         assertions: [...assertions],
         frame,
         timeoutMs: assertionTimeoutMs,
-        signal,
+        signal: evalSignal,
       }),
-      signal,
+      evalSignal,
     );
     return { passed: evaluation.passed, results: evaluation.results };
   };
@@ -635,6 +710,29 @@ export async function runLoop(
       budget: meter.snapshot(),
     });
     checkpointSeq += 1;
+  };
+
+  /**
+   * 安全点暂停（TRD §4.3）：写 checkpoint，等 resume，暂停时长不进 duration
+   * 预算。返回 `'cancelled'` 表示暂停期间整个运行被取消，调用方应结束运行。
+   */
+  const pauseIfRequested = async (resumeState: RunState): Promise<'resumed' | 'cancelled'> => {
+    if (control === undefined || !control.pauseRequested()) return 'resumed';
+    meter.pause();
+    move('pause');
+    try {
+      await writeCheckpoint(stepId === '' ? 'run-start' : stepId, verifyAttempt, ports.trace.seq);
+      publishProgress();
+      await control.whenResumed(signal);
+    } catch (error) {
+      if (isAbort(error, signal)) return 'cancelled';
+      throw error;
+    } finally {
+      meter.resume();
+    }
+    move('resume', { resumeState }, 'resumed from pause');
+    publishProgress();
+    return 'resumed';
   };
 
   const traceModelCall = async (callId: string, usage: Usage): Promise<void> => {
@@ -796,7 +894,12 @@ export async function runLoop(
         return raceAbort(device.key(action.keys, inputOptions(probe)), signal);
       case 'wait': {
         const timeoutMs = action.timeoutMs ?? 1_000;
-        await raceAbort(device.wait(timeoutMs, signal), signal);
+        waiting = true;
+        try {
+          await raceAbort(device.wait(timeoutMs, stepSignal()), stepSignal());
+        } finally {
+          waiting = false;
+        }
         return {
           mode: probe.inputMode,
           dispatched: false,
@@ -840,6 +943,9 @@ export async function runLoop(
         result = await dispatchOnce(action, point, probe);
       } catch (error) {
         if (isAbort(error, signal)) throw error;
+        if (stepAborted()) {
+          return { kind: 'cancelled', dispatchMs: Math.max(0, clock.now() - started) };
+        }
         return {
           kind: 'failed',
           code: codeOf(error) ?? ERROR.DEVICE_INPUT_UNAVAILABLE,
@@ -1015,6 +1121,7 @@ export async function runLoop(
 
   move('start');
   envDigest = sha256(stableStringify(probe.envFingerprint));
+  envFingerprint = probe.envFingerprint;
   emit({
     ...base(),
     type: 'run.started',
@@ -1048,8 +1155,16 @@ export async function runLoop(
 
     stepIndex += 1;
     stepId = `step-${String(stepIndex).padStart(3, '0')}`;
+    stepAbort = new AbortController();
+    inputSent = false;
+    waiting = false;
+    currentSideEffect = 'readOnly';
+    appliedCorrection = undefined;
     const roundStartedAt = timestamp();
     const roundStartMs = clock.now();
+
+    const pausedBetweenSteps = await pauseIfRequested('Observing');
+    if (pausedBetweenSteps === 'cancelled') return abortNow();
 
     // 1. Observing
     let frame: Frame;
@@ -1094,6 +1209,14 @@ export async function runLoop(
     let rejectedByGuard = false;
 
     const exhaustedBeforeDecision = meter.exhausted();
+    if (exhaustedBeforeDecision === undefined) {
+      // 纠正只在下一次决策生效（applyAt: 'nextDecision'），绝不撤回已发输入。
+      const injected = control?.consumeCorrection();
+      if (injected !== undefined) {
+        appliedCorrection = injected;
+        correction = injected.text;
+      }
+    }
     if (exhaustedBeforeDecision !== undefined) {
       // No model call after the budget is spent. The synthetic read-only action
       // still travels the registered edges so the run ends as BudgetExhausted.
@@ -1280,6 +1403,9 @@ export async function runLoop(
     }
 
     // 3. Guarding
+    const pausedBeforeGuard = await pauseIfRequested('Guarding');
+    if (pausedBeforeGuard === 'cancelled') return abortNow();
+
     let guardOutcome: GuardOutcome;
     try {
       guardOutcome = await evaluateGuard(action, read.anchors, probe);
@@ -1302,6 +1428,13 @@ export async function runLoop(
 
     const effectiveSideEffect = guardOutcome.effectiveSideEffect;
     const point = guardOutcome.kind === 'reject' ? undefined : guardOutcome.point;
+    // 步骤级中断与记录结果先于护栏结果声明：护栏通过后也要在进入 Acting 前消费取消。
+    let afterFrameRef: FrameRef | undefined;
+    let status: 'success' | 'failed' | 'interrupted' = 'success';
+    let interrupted = false;
+    let interruptBoundary: 'A' | 'B' | 'C' | undefined;
+    let pendingInterrupt: PendingSideEffect | undefined;
+    let cancelRequest: StepCancelRequest | undefined;
     if (guardOutcome.kind === 'reject') {
       rejectedByGuard = true;
       emit({
@@ -1369,57 +1502,101 @@ export async function runLoop(
         move('authorization_refused');
       }
     } else {
-      move('guard_passed');
+      // 护栏通过后、进入 Acting 前是取消的安全点：取消请求在这里直接提交为
+      // interrupted，状态走 Guarding→Verifying，绝不进入 Acting（TRD §4.3）。
+      cancelRequest = control?.takeCancelStep();
+      if (cancelRequest !== undefined) {
+        interrupted = true;
+        interruptBoundary = 'A';
+        status = 'interrupted';
+        move('step_cancelled');
+      } else {
+        move('guard_passed');
+      }
     }
 
+    if (rejectedByGuard) status = 'failed';
+
     // 4. Acting
-    let afterFrameRef: FrameRef | undefined;
-    let status: 'success' | 'failed' = rejectedByGuard ? 'failed' : 'success';
     if (currentState() === 'Acting') {
-      let dispatch: DispatchOutcome;
-      lastHostSummary = undefined;
-      try {
-        dispatch = await dispatchAction(action, point, probe);
-      } catch (error) {
-        if (isAbort(error, signal)) return abortNow();
-        move('dispatch_failed', undefined, messageOf(error));
-        return finish('Failed', messageOf(error), codeOf(error) ?? ERROR.DEVICE_INPUT_UNAVAILABLE);
-      }
-      emit({
-        ...base(),
-        type: 'action.dispatched',
-        inputMode: probe.inputMode,
-        sideEffect: effectiveSideEffect,
-        dispatchMs: dispatch.dispatchMs,
-      });
-      if (dispatch.kind === 'failed') {
-        status = 'failed';
-        move('dispatch_failed', undefined, `dispatch failed: ${dispatch.code}`);
-        return finish('Failed', `dispatch failed: ${dispatch.code}`, dispatch.code);
-      }
-      if (dispatch.kind === 'unknown') {
-        if (effectiveSideEffect === 'irreversible' || effectiveSideEffect === 'dangerous') {
-          const pending: PendingSideEffect = {
-            stepId,
-            actionDigest: sha256(stableStringify(action)),
-            sideEffect: effectiveSideEffect,
-            status: 'unknown',
-            confirmation: 'pending',
-            recordedAt: timestamp(),
-          };
-          ledger = { ...ledger, pendingSideEffects: [...ledger.pendingSideEffects, pending] };
-          move('cancel');
+      currentSideEffect = effectiveSideEffect;
+      // 授权路径可能在等待期间收到取消；派发前再消费一次。
+      cancelRequest = control?.takeCancelStep();
+      if (cancelRequest !== undefined) {
+        interrupted = true;
+        interruptBoundary = 'A';
+        status = 'interrupted';
+        move('step_cancelled');
+      } else {
+        let dispatch: DispatchOutcome;
+        lastHostSummary = undefined;
+        try {
+          dispatch = await dispatchAction(action, point, probe);
+        } catch (error) {
+          if (isAbort(error, signal)) return abortNow();
+          move('dispatch_failed', undefined, messageOf(error));
           return finish(
-            'Aborted',
-            'side effect outcome unknown; confirmation required',
-            ERROR.DEVICE_TIMEOUT,
+            'Failed',
+            messageOf(error),
+            codeOf(error) ?? ERROR.DEVICE_INPUT_UNAVAILABLE,
           );
         }
+        if (dispatch.kind === 'cancelled') {
+          // 边界 B：等待被 cancelStep 结束，未发出输入。
+          interrupted = true;
+          interruptBoundary = 'B';
+          status = 'interrupted';
+          move('step_cancelled');
+        } else {
+          emit({
+            ...base(),
+            type: 'action.dispatched',
+            inputMode: probe.inputMode,
+            sideEffect: effectiveSideEffect,
+            dispatchMs: dispatch.dispatchMs,
+          });
+          if (dispatch.kind === 'failed') {
+            status = 'failed';
+            move('dispatch_failed', undefined, `dispatch failed: ${dispatch.code}`);
+            return finish('Failed', `dispatch failed: ${dispatch.code}`, dispatch.code);
+          }
+          if (dispatch.kind === 'unknown') {
+            if (effectiveSideEffect === 'irreversible' || effectiveSideEffect === 'dangerous') {
+              pendingInterrupt = {
+                stepId,
+                actionDigest: sha256(stableStringify(action)),
+                sideEffect: effectiveSideEffect,
+                status: 'unknown',
+                confirmation: 'pending',
+                recordedAt: timestamp(),
+              };
+              ledger = {
+                ...ledger,
+                pendingSideEffects: [...ledger.pendingSideEffects, pendingInterrupt],
+              };
+              emit({
+                ...base(),
+                type: 'side_effect.interrupted',
+                boundary: 'C',
+                pendingSideEffect: pendingInterrupt,
+              });
+              move('cancel', { hasPendingSideEffect: true });
+              return finish(
+                'Aborted',
+                'side effect outcome unknown; confirmation required',
+                ERROR.DEVICE_TIMEOUT,
+              );
+            }
+          }
+          inputSent = INPUT_ACTION_KINDS[action.kind] === true;
+          acted = true;
+          move('action_dispatched');
+        }
       }
-      acted = true;
-      move('action_dispatched');
     } else if (rejectedByGuard) {
       status = 'failed';
+      // 被护栏拒绝的一轮没有输入；顺手清掉排队中的取消请求，避免落到下一轮。
+      control?.takeCancelStep();
     }
 
     // 5. Verifying
@@ -1427,28 +1604,38 @@ export async function runLoop(
     let frameStability: FrameStability | undefined;
     let verify: VerifyResult;
     if (currentState() === 'Verifying' && acted) {
+      const queuedCancel = control?.takeCancelStep();
+      if (queuedCancel !== undefined) {
+        interrupted = true;
+        interruptBoundary = 'C';
+        status = 'interrupted';
+      }
       try {
         if (action.kind === 'tap' || action.kind === 'key' || action.kind === 'wait') {
-          if (settleMs > 0) await raceAbort(device.wait(settleMs, signal), signal);
+          waiting = true;
+          if (settleMs > 0) await raceAbort(device.wait(settleMs, stepSignal()), stepSignal());
           // 动作后立即截图会拍到重绘中的旧帧（红箭头问题的根源）。
           // 等画面先变化、再连续两帧相同才当作后置帧；超时则用最后一帧并留痕。
           if (stableFrameTimeoutMs > 0) {
             const settled = await raceAbort(
               device.screenshotStable({
                 timeoutMs: stableFrameTimeoutMs,
-                signal,
+                signal: stepSignal(),
                 ...(options.stableFramePollIntervalMs !== undefined
                   ? { pollIntervalMs: options.stableFramePollIntervalMs }
                   : {}),
               }),
-              signal,
+              stepSignal(),
             );
             // 帧存储只接受纯 Frame（严格校验），稳定判定单独走 verify.frameStability。
             const { stable, observedChange, polls, elapsedMs, ...plainFrame } = settled;
             verifyFrame = plainFrame;
             frameStability = { stable, observedChange, polls, elapsedMs };
           } else {
-            verifyFrame = await raceAbort(device.screenshot({ signal }), signal);
+            verifyFrame = await raceAbort(
+              device.screenshot({ signal: stepSignal() }),
+              stepSignal(),
+            );
           }
           afterFrameRef = await raceAbort(ports.frames.put(verifyFrame), signal);
         } else {
@@ -1459,7 +1646,8 @@ export async function runLoop(
             ? request.goalAssertions
             : // 通用执行层的 expectedPost 可选；缺省视为无断言要验。
               (action.expectedPost ?? []);
-        const evaluation = await evaluate(assertionsToCheck, verifyFrame);
+        waiting = true;
+        const evaluation = await evaluate(assertionsToCheck, verifyFrame, stepSignal());
         verify = {
           passed: evaluation.passed,
           assertions: evaluation.results,
@@ -1469,18 +1657,62 @@ export async function runLoop(
         if (!evaluation.passed) status = 'failed';
       } catch (error) {
         if (isAbort(error, signal)) return abortNow();
-        fatalError ??= {
-          code: codeOf(error) ?? ERROR.WORKFLOW_ASSERTION_FAILED,
-          message: messageOf(error),
+        if (stepAborted()) {
+          // “立即中断”停止了等待：后置断言记为未知，不假设成立（TRD §4.3）。
+          verify = { passed: false, assertions: [], attempt: verifyAttempt };
+          interrupted = true;
+          interruptBoundary = 'C';
+          status = 'interrupted';
+        } else {
+          fatalError ??= {
+            code: codeOf(error) ?? ERROR.WORKFLOW_ASSERTION_FAILED,
+            message: messageOf(error),
+          };
+          verify = { passed: false, assertions: [], attempt: verifyAttempt };
+          status = 'failed';
+        }
+      } finally {
+        waiting = false;
+      }
+      // 验证期间到达的非立即取消：断言已经跑完，仍在下一轮前生效。
+      if (!interrupted && control?.takeCancelStep() !== undefined) {
+        interrupted = true;
+        interruptBoundary = 'C';
+        status = 'interrupted';
+      }
+      // 已发的不可逆/危险步骤被中断且结果未确认：进入待确认副作用。
+      if (
+        interrupted &&
+        (effectiveSideEffect === 'irreversible' || effectiveSideEffect === 'dangerous') &&
+        (!verify.passed || queuedCancel?.immediate === true)
+      ) {
+        pendingInterrupt = {
+          stepId,
+          actionDigest: sha256(stableStringify(action)),
+          sideEffect: effectiveSideEffect,
+          status: 'possibly_executed',
+          confirmation: 'pending',
+          recordedAt: timestamp(),
         };
-        verify = { passed: false, assertions: [], attempt: verifyAttempt };
-        status = 'failed';
+        ledger = {
+          ...ledger,
+          pendingSideEffects: [...ledger.pendingSideEffects, pendingInterrupt],
+        };
       }
     } else {
       verify = { passed: false, assertions: [], attempt: verifyAttempt };
     }
     verifyAttempt += 1;
-    if (correction !== undefined) verify = { ...verify, correction };
+    const correctionForVerify = appliedCorrection?.text ?? control?.pendingCorrection()?.text;
+    if (correctionForVerify !== undefined) verify = { ...verify, correction: correctionForVerify };
+    if (interrupted && interruptBoundary !== undefined) {
+      emit({
+        ...base(),
+        type: 'side_effect.interrupted',
+        boundary: interruptBoundary,
+        ...(pendingInterrupt === undefined ? {} : { pendingSideEffect: pendingInterrupt }),
+      });
+    }
     lastVerify = verify;
     emit({
       ...base(),
@@ -1489,10 +1721,15 @@ export async function runLoop(
       assertions: verify.assertions,
       attempt: verify.attempt,
       ...(verify.frameStability === undefined ? {} : { frameStability: verify.frameStability }),
+      ...(verify.correction === undefined ? {} : { correction: verify.correction }),
     });
 
     // 6. Record: trace, checkpoint, budget
     meter.recordStep();
+    stepCounts.total = stepIndex;
+    if (status === 'success') stepCounts.succeeded += 1;
+    else if (status === 'interrupted') stepCounts.interrupted += 1;
+    else stepCounts.failed += 1;
     let traceSeq = ports.trace.seq + 1;
     try {
       traceSeq = await raceAbort(
@@ -1508,6 +1745,7 @@ export async function runLoop(
             ? {}
             : { ledgerDiff: traceLedgerDiff(read.ledgerDiff) }),
           status,
+          ...(appliedCorrection === undefined ? {} : { correction: appliedCorrection.text }),
         }),
         signal,
       );
@@ -1530,6 +1768,7 @@ export async function runLoop(
       tokensUsed: budget.tokensUsed,
       costUsed: budget.costUsed,
     });
+    publishProgress();
     trajectorySteps.push({
       stepId,
       seq: traceSeq,
@@ -1548,6 +1787,11 @@ export async function runLoop(
     if (fatalError !== undefined) {
       move('unrecoverable', undefined, fatalError.message);
       return finish('Failed', fatalError.message, fatalError.code);
+    }
+
+    if (pendingInterrupt !== undefined) {
+      move('cancel', { hasPendingSideEffect: true });
+      return finish('Aborted', 'side effect interrupted; confirmation required');
     }
 
     let goalPassed = false;
@@ -1575,36 +1819,52 @@ export async function runLoop(
       return finish('BudgetExhausted', `budget exhausted: ${exhaustedBy}`, ERROR.BUDGET_EXCEEDED);
     }
 
-    const verdict = detector.observe(
-      {
-        stepId,
-        actionKind: action.kind,
-        actionDigest: sha256(stableStringify(action)),
-        ledgerDiff: read.ledgerDiff,
-        counts: acted && action.kind !== 'wait',
-      },
-      ledger,
-    );
-    if (verdict.detected) {
-      emit({
-        ...base(),
-        type: 'no_progress.detected',
-        windowStepCount: verdict.windowStepCount,
-        progressFieldsSnapshot: verdict.progressFieldsSnapshot,
-        repeatedActionCount: verdict.repeatedActionCount,
-      });
-      if (request.mode !== 'explore' || forcedStrategy) {
-        move('no_progress');
-        return finish('Failed', `no progress: ${verdict.reason}`, ERROR.WORKFLOW_ASSERTION_FAILED);
-      }
-      forcedStrategy = true;
-      detector.reset();
-      correction = `No progress detected (${verdict.reason}); change strategy and do not repeat the same action.`;
-      // The next decision sees it as `lastResult.correction` (TRD §4.3).
-      if (lastVerify !== undefined) lastVerify = { ...lastVerify, correction };
+    // Verifying 中收到的纠正：先进入 CorrectionPending，下一轮重新观察后再决策
+    // （禁止 Verifying -> Acting，TRD §4.10A）。
+    if (control?.pendingCorrection() !== undefined) {
+      move('correction_requested');
+      move('round_restart');
+      continue;
     }
 
-    if (verify.passed) move('verification_passed');
+    // interrupted 步骤不计入无进展步数，也不重置计数（TRD §4.3）。
+    if (!interrupted) {
+      const verdict = detector.observe(
+        {
+          stepId,
+          actionKind: action.kind,
+          actionDigest: sha256(stableStringify(action)),
+          ledgerDiff: read.ledgerDiff,
+          counts: acted && action.kind !== 'wait',
+        },
+        ledger,
+      );
+      if (verdict.detected) {
+        emit({
+          ...base(),
+          type: 'no_progress.detected',
+          windowStepCount: verdict.windowStepCount,
+          progressFieldsSnapshot: verdict.progressFieldsSnapshot,
+          repeatedActionCount: verdict.repeatedActionCount,
+        });
+        if (request.mode !== 'explore' || forcedStrategy) {
+          move('no_progress');
+          return finish(
+            'Failed',
+            `no progress: ${verdict.reason}`,
+            ERROR.WORKFLOW_ASSERTION_FAILED,
+          );
+        }
+        forcedStrategy = true;
+        detector.reset();
+        correction = `No progress detected (${verdict.reason}); change strategy and do not repeat the same action.`;
+        // The next decision sees it as `lastResult.correction` (TRD §4.3).
+        if (lastVerify !== undefined) lastVerify = { ...lastVerify, correction };
+      }
+    }
+
+    if (interrupted) move('verification_failed', undefined, 'step interrupted by cancelStep');
+    else if (verify.passed) move('verification_passed');
     else move('verification_failed');
   }
 }

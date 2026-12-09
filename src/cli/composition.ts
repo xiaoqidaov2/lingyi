@@ -12,7 +12,7 @@ import {
   probeCacheKeyHash,
 } from '../app/probe.js';
 import { StateChangeVerifier } from '../app/probe-verifier.js';
-import type { FrameRef } from '../contracts/common.js';
+import type { FrameRef, RunMode } from '../contracts/common.js';
 import type {
   DevicePort,
   DisplayHandleResolution,
@@ -20,19 +20,21 @@ import type {
   IntegrityLevel,
   WindowBinding,
 } from '../contracts/device.js';
+import { ERROR, LingyiError } from '../contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../contracts/game.js';
 import { type GameProfile, gameProfileSchema } from '../contracts/game.js';
 import type { HostPolicy, HostPort } from '../contracts/host.js';
-import type { ModelPort } from '../contracts/model.js';
+import type { ModelPort, ModelProfile } from '../contracts/model.js';
 import type {
   RecognitionImage,
   RecognitionRequest,
   RecognitionResult,
   Recognizer,
 } from '../contracts/recognition.js';
-import type { BudgetPolicy, RunRequest } from '../contracts/run.js';
+import type { BudgetPolicy, RunProgress, RunRequest } from '../contracts/run.js';
 import { runRequestSchema } from '../contracts/run.js';
 import type { Assertion } from '../contracts/workflow.js';
+import type { LoopControlChannel } from '../core/loop/control.js';
 import type { LoopRunOptions } from '../core/loop/loop.js';
 import { type LoopDependencies, type LoopResult, runLoop } from '../core/loop/loop.js';
 import type {
@@ -47,6 +49,7 @@ import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
+import { readTraceSteps, TraceReplaySource } from '../core/workflow/trace-replay.js';
 import { WindowsHost } from '../device/windows/host-actions.js';
 import { Win32Query } from '../device/windows/win32-query.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
@@ -74,6 +77,12 @@ export type RunConfig = {
   readonly goal: { readonly text: string; readonly taskGoalType: string };
   readonly goalAssertions: readonly Assertion[];
   readonly budget: BudgetPolicy;
+  /** 缺省 explore；record/replay 需要 traceIn。 */
+  readonly mode?: RunMode;
+  /** record/replay 的动作日志（JSONL Trace 或完整 Trace JSON）。 */
+  readonly traceIn?: string;
+  /** 覆盖默认 `<dataRoot>/traces/<runId>/trace.jsonl`。 */
+  readonly traceOut?: string;
   readonly sessionId?: string;
   readonly runId?: string;
   readonly params?: Record<string, string | number | boolean>;
@@ -88,6 +97,8 @@ export type RunConfig = {
   readonly trajectoryLimit?: number;
   readonly noProgressWindowSteps?: number;
   readonly systemPolicy?: string;
+  /** 运行中进度出口；服务层拼 runSnapshot 用。 */
+  readonly onProgress?: (progress: RunProgress) => void;
   /** 观察层诊断出口（识别失败在这里出现，不会打断运行）。 */
   readonly onObservationFailure?: (failure: { message: string }) => void;
 };
@@ -144,7 +155,7 @@ export function buildRunRequest(config: RunConfig, windowBindingId: string): Run
   return runRequestSchema.parse({
     schemaVersion: 1,
     sessionId: config.sessionId ?? 'cli-session',
-    mode: 'explore',
+    mode: config.mode ?? 'explore',
     goal: { text: config.goal.text, taskGoalType: config.goal.taskGoalType },
     gameProfileRef: config.gameProfileRef,
     windowBindingId,
@@ -169,9 +180,25 @@ export async function runComposition(args: {
   readonly ports: CompositionPorts;
   readonly launch: BootstrapOptions;
   readonly signal: AbortSignal;
+  /** 服务层控制面（pause/resume/cancelStep/correct/snapshot）。 */
+  readonly control?: LoopControlChannel;
   readonly sleep?: (ms: number) => Promise<void>;
 }): Promise<CompositionResult> {
   const { config, ports } = args;
+  const mode = config.mode ?? 'explore';
+
+  if (mode === 'rerun') {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      'a workflow rerun needs a Workflow replay source; use runWorkflowReplay',
+    );
+  }
+  if (mode !== 'explore' && config.traceIn === undefined) {
+    throw new LingyiError(
+      ERROR.TRACE_INSUFFICIENT,
+      `${mode} mode needs traceIn: the action journal to record or replay`,
+    );
+  }
 
   const bootstrap = await ensureBoundWindow({
     device: ports.device,
@@ -186,7 +213,8 @@ export async function runComposition(args: {
   const frameRoot = join(config.dataRoot, 'frames');
   const checkpointRoot = join(config.dataRoot, 'checkpoints');
   const frames = new FileFrameStore(frameRoot);
-  const trace = await FileTraceSink.open(join(config.dataRoot, 'traces', runId, 'trace.jsonl'));
+  const tracePath = config.traceOut ?? join(config.dataRoot, 'traces', runId, 'trace.jsonl');
+  const trace = await FileTraceSink.open(tracePath);
   // 每个存储自己负责目录后缀：checkpoint 落在 <root>/checkpoints/<runId>/。
   const checkpoints = new FileCheckpointStore(config.dataRoot);
 
@@ -205,6 +233,15 @@ export async function runComposition(args: {
   const probe = await ports.createProbe(bootstrap.binding);
   const request = buildRunRequest(config, bootstrap.binding.bindingId);
 
+  const traceIn = config.traceIn;
+  let replay: TraceReplaySource | undefined;
+  if (mode !== 'explore' && traceIn !== undefined) {
+    replay = new TraceReplaySource(
+      await readTraceSteps(traceIn),
+      mode === 'record' ? 'human' : 'workflow',
+    );
+  }
+
   const dependencies: LoopDependencies = {
     ports: {
       clock: ports.clock,
@@ -221,11 +258,14 @@ export async function runComposition(args: {
     observer,
     host: ports.host,
     hostPolicy: { allowedRoots: [...config.allowRoots] },
+    ...(replay === undefined ? {} : { replay }),
   };
 
   const options: LoopRunOptions = {
     signal: args.signal,
     runId,
+    ...(args.control === undefined ? {} : { control: args.control }),
+    ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
     ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
     ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
     ...(config.assertionTimeoutMs === undefined
@@ -243,6 +283,12 @@ export async function runComposition(args: {
   };
 
   const result = await runLoop(dependencies, request, options);
+  if (mode !== 'explore' && result.modelCalls !== 0) {
+    throw new LingyiError(
+      ERROR.MODEL_REQUEST_FAILED,
+      `${mode} called a model ${result.modelCalls} time(s); the deterministic run is invalid`,
+    );
+  }
   return {
     result,
     binding: bootstrap.binding,
@@ -321,6 +367,8 @@ export type CliPortsOptions = {
    */
   readonly displayHandleResolution?: DisplayHandleResolution;
   readonly contentProtected?: boolean;
+  /** record/replay 不需要模型端点；true 时端口对任何调用都报 MODEL_REQUEST_FAILED。 */
+  readonly skipModel?: boolean;
   /** 值守时的确认回调；缺省表示没有人可问。 */
   readonly confirm?: (request: AuthorizationRequest) => Promise<boolean>;
 };
@@ -351,6 +399,29 @@ function frameBytesReader(dataRoot: string): (ref: FrameRef) => Promise<Uint8Arr
   };
 }
 
+/** record/replay 的模型端口：任何调用都是运行缺陷，必须显式失败。 */
+function noModelPort(): ModelPort {
+  const profile: ModelProfile = {
+    id: 'deterministic',
+    endpointId: 'none',
+    modelId: 'none',
+    credentialRef: 'none',
+    capabilities: {
+      imageInput: false,
+      structuredOutput: 'text_only',
+      portableSchema: false,
+      contextWindowTokens: 1,
+      maxOutputTokens: 1,
+      streaming: false,
+    },
+  };
+  const reject = (): Promise<never> =>
+    Promise.reject(
+      new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'this run mode must never call a model'),
+    );
+  return { profile, act: reject, summarize: reject };
+}
+
 /** 真实端口装配。`--dry-run` 也会走这里的前半段（设备能力、模型列表）。 */
 export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts> {
   const recognizerChoice: RecognizerChoice = options.recognizer ?? 'none';
@@ -366,38 +437,47 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
     allowedExecutables: [options.executable],
   };
   const host = new WindowsHost({ policy });
-  const runtime: ModelRuntime = createModelRuntime({
-    ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
-    ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
-    ...(options.model.apiKeyFile === undefined
-      ? {}
-      : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
-    ...(options.model.endpointId === undefined ? {} : { endpointId: options.model.endpointId }),
-    ...(options.model.credentialRef === undefined
-      ? {}
-      : { credentialRef: options.model.credentialRef }),
-  });
-  const available = await runtime.list();
-  const choice: ModelChoice = runtime.select(options.model.modelId ?? 'auto', available);
+  const runtime: ModelRuntime | undefined =
+    options.skipModel === true
+      ? undefined
+      : createModelRuntime({
+          ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
+          ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
+          ...(options.model.apiKeyFile === undefined
+            ? {}
+            : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
+          ...(options.model.endpointId === undefined
+            ? {}
+            : { endpointId: options.model.endpointId }),
+          ...(options.model.credentialRef === undefined
+            ? {}
+            : { credentialRef: options.model.credentialRef }),
+        });
+  const available = runtime === undefined ? [] : await runtime.list();
+  const choice: ModelChoice | undefined =
+    runtime === undefined ? undefined : runtime.select(options.model.modelId ?? 'auto', available);
 
   let callSeq = 0;
-  const model = new PiModelPort({
-    runtime,
-    choice,
-    frameBytes: frameBytesReader(options.dataRoot),
-    nextCallId: () => {
-      callSeq += 1;
-      return `cli-call-${callSeq}`;
-    },
-    ...(choice.inputPerMTok === null || choice.outputPerMTok === null
-      ? {}
-      : {
-          pricing: {
-            inputPerMTok: choice.inputPerMTok,
-            outputPerMTok: choice.outputPerMTok,
+  const model =
+    runtime === undefined || choice === undefined
+      ? noModelPort()
+      : new PiModelPort({
+          runtime,
+          choice,
+          frameBytes: frameBytesReader(options.dataRoot),
+          nextCallId: () => {
+            callSeq += 1;
+            return `cli-call-${callSeq}`;
           },
-        }),
-  });
+          ...(choice.inputPerMTok === null || choice.outputPerMTok === null
+            ? {}
+            : {
+                pricing: {
+                  inputPerMTok: choice.inputPerMTok,
+                  outputPerMTok: choice.outputPerMTok,
+                },
+              }),
+        });
 
   const cache = new MemoryProbeCacheStore();
   const displayHandleResolution = options.displayHandleResolution ?? 'matched';
@@ -444,13 +524,22 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
 
   return {
     ports,
-    model: {
-      endpointId: runtime.config.endpointId,
-      modelId: choice.id,
-      imageInput: choice.imageInput,
-      contextWindowTokens: choice.contextWindow,
-      offered: available.map((entry) => entry.id),
-    },
+    model:
+      runtime === undefined || choice === undefined
+        ? {
+            endpointId: '(none)',
+            modelId: '(none)',
+            imageInput: false,
+            contextWindowTokens: 1,
+            offered: [],
+          }
+        : {
+            endpointId: runtime.config.endpointId,
+            modelId: choice.id,
+            imageInput: choice.imageInput,
+            contextWindowTokens: choice.contextWindow,
+            offered: available.map((entry) => entry.id),
+          },
     recognizer: recognizerChoice,
     close: async () => {
       await device.dispose();

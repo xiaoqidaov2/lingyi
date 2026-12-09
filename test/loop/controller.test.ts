@@ -13,8 +13,8 @@ import type { LoopResult, LoopRunOptions } from '../../src/core/loop/loop.js';
 /**
  * F-19（纠正/取消三边界）与 F-42（调度与手动启动同时发生）。
  *
- * 边界判定与运行锁都在 `RunController` 里；这里用注入的 runner 替身，
- * 不启动真实设备与模型。
+ * 边界判定在 `LoopControl` 里，按运行回填的状态计算；锁与句柄在
+ * `RunController` 里。这里用注入的 runner 替身，不启动真实设备与模型。
  */
 
 const START = Date.UTC(2026, 11, 8, 7, 30, 0);
@@ -63,7 +63,6 @@ function result(overrides: Partial<LoopResult> = {}): LoopResult {
     modelCalls: 0,
     steps: 1,
     budget: {
-      policy: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 1000 },
       stepsUsed: 1,
       durationMs: 0,
       tokensUsed: 0,
@@ -157,18 +156,16 @@ test('F-19: a correction is visible to the run on its next decision and never re
   let seen: Correction | undefined;
   let channelReads = 0;
 
-  const run: LoopRunner = async ({ channel }) => {
-    // 模拟运行在下一轮决策前读取纠正：先让出一轮，模拟一次观察/决策间隔。
+  const run: LoopRunner = async ({ control }) => {
     await Promise.resolve();
-    seen = channel.pendingCorrection();
+    seen = control.pendingCorrection();
     channelReads += 1;
     return result();
   };
 
   const control = controller(run);
-  const handle = control.start({ request: request(), options: options(), state: state() });
+  const handle = control.start({ request: request(), options: options() });
 
-  // 运行是异步启动的：先让它挂起，再注入纠正，模拟「用户在运行中纠正」。
   handle.correct({ text: '先不要领限时奖励', applyAt: 'nextDecision' });
   await handle.done;
 
@@ -182,6 +179,25 @@ test('F-19: correcting with no active run reports false instead of throwing', ()
   assert.equal(control.correct({ text: 'x', applyAt: 'nextDecision' }), false);
 });
 
+/* -------------------------------------------- F-19: pause / resume 句柄 */
+
+test('F-19: pause and resume reach the run control', async () => {
+  let sawPause = false;
+  const run: LoopRunner = async ({ control }) => {
+    control.pause();
+    sawPause = control.pauseRequested();
+    control.resume();
+    await control.whenResumed(new AbortController().signal);
+    return result();
+  };
+  const control = controller(run);
+  const handle = control.start({ request: request(), options: options() });
+  handle.pause();
+  handle.resume();
+  await handle.done;
+  assert.equal(sawPause, true);
+});
+
 /* ---------------------------------------- F-42: 单活跃运行与并发拒绝 */
 
 test('F-42: a second start while one run is active is rejected with RUN_ALREADY_ACTIVE', async () => {
@@ -193,10 +209,10 @@ test('F-42: a second start while one run is active is rejected with RUN_ALREADY_
   };
 
   const control = controller(run);
-  const first = control.start({ request: request(), options: options(), state: state() });
+  const first = control.start({ request: request(), options: options() });
 
   assert.throws(
-    () => control.start({ request: request(), options: options(), state: state() }),
+    () => control.start({ request: request(), options: options() }),
     (error: unknown) => {
       assert.ok(error instanceof LingyiError);
       assert.equal(error.code, ERROR.RUN_ALREADY_ACTIVE);
@@ -217,10 +233,9 @@ test('F-42: the lock is released even when the run fails', async () => {
     throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'window gone');
   };
   const control = controller(run);
-  const handle = control.start({ request: request(), options: options(), state: state() });
+  const handle = control.start({ request: request(), options: options() });
 
   await assert.rejects(handle.done);
-  // 释放发生在 finally 上；给微任务一个机会。
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(control.busy, false);
 });
@@ -233,9 +248,9 @@ test('F-42: after a run ends a new one can start', async () => {
   };
   const control = controller(run);
 
-  const first = control.start({ request: request(), options: options(), state: state() });
+  const first = control.start({ request: request(), options: options() });
   await first.done;
-  const second = control.start({ request: request(), options: options(), state: state() });
+  const second = control.start({ request: request(), options: options() });
   await second.done;
 
   assert.equal(calls, 2);
@@ -261,7 +276,7 @@ test('F-42: cancelling the whole run aborts the signal the loop was given', asyn
   };
 
   const control = controller(run);
-  const handle = control.start({ request: request(), options: options(), state: state() });
+  const handle = control.start({ request: request(), options: options() });
 
   control.cancel();
   await handle.done;
@@ -281,7 +296,6 @@ test('F-42: the controller owns the abort signal instead of borrowing the caller
   const handle = control.start({
     request: request(),
     options: options(callerSignal),
-    state: state(),
   });
   await handle.done;
 

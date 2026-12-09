@@ -1,6 +1,7 @@
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { ProbeEnvironment } from '../app/probe.js';
+import type { RunMode } from '../contracts/common.js';
 import type { IntegrityLevel, WindowSummary } from '../contracts/device.js';
 import type { GameProfile } from '../contracts/game.js';
 import type { RunEvent } from '../contracts/run.js';
@@ -43,6 +44,9 @@ export type RunOptions = {
   readonly allowRoots: readonly string[];
   readonly goalAssertions: readonly Assertion[];
   readonly dryRun: boolean;
+  readonly mode: RunMode;
+  readonly traceIn?: string;
+  readonly traceOut?: string;
   readonly modelId: string;
   readonly baseUrl?: string;
   readonly apiKeyFile?: string;
@@ -53,6 +57,7 @@ export type RunOptions = {
   readonly maxSteps: number;
   readonly maxDurationMs: number;
   readonly maxTokens: number;
+  readonly modelTimeoutMs: number;
   readonly settleMs: number;
   readonly recognizer: 'none';
   readonly foreground: boolean;
@@ -80,6 +85,10 @@ model (OpenAI-compatible endpoint)
   --api-key-file <file>     read the API key from a file
 
 run
+  --mode <explore|record|replay>
+                            decision source (default: explore)
+  --trace-in <file>         action journal for record/replay (Trace JSONL or Trace JSON)
+  --trace-out <file>        write this run's Trace here (default under --data-root)
   --dry-run                 preflight only: no launch, no bind, no input
   --host-integrity <level>  untrusted|low|medium|high|system (required for a real run)
   --unattended              deny irreversible/dangerous actions instead of asking
@@ -88,6 +97,7 @@ run
   --max-steps <n>           step budget (default 12)
   --max-duration-ms <n>     duration budget (default 600000)
   --max-tokens <n>          token budget (default 200000)
+  --model-timeout-ms <n>    one model call timeout (default 30000)
   --settle-ms <n>           wait after an input before the verification frame
   --recognizer <none>       recognition engine (this build ships none)
   --foreground              allow foreground input for this run
@@ -169,12 +179,16 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   let hostIntegrity: IntegrityLevel | undefined;
   let taskGoalType = 'custom';
   let dryRun = false;
+  let mode: RunMode = 'explore';
+  let traceIn: string | undefined;
+  let traceOut: string | undefined;
   let unattended = false;
   let recognizer: 'none' = 'none';
   let foreground = false;
   let maxSteps = 12;
   let maxDurationMs = 600_000;
   let maxTokens = 200_000;
+  let modelTimeoutMs = 30_000;
   let settleMs = 0;
 
   for (let index = 1; index < argv.length; index += 1) {
@@ -234,6 +248,12 @@ export function parseArgs(argv: readonly string[]): RunOptions {
       case '--max-tokens':
         maxTokens = positiveInt(takeValue(argv, ++index, '--max-tokens'), '--max-tokens');
         break;
+      case '--model-timeout-ms':
+        modelTimeoutMs = positiveInt(
+          takeValue(argv, ++index, '--model-timeout-ms'),
+          '--model-timeout-ms',
+        );
+        break;
       case '--settle-ms': {
         const raw = takeValue(argv, ++index, '--settle-ms');
         const value = Number(raw);
@@ -251,6 +271,20 @@ export function parseArgs(argv: readonly string[]): RunOptions {
         recognizer = 'none';
         break;
       }
+      case '--mode': {
+        const value = takeValue(argv, ++index, '--mode');
+        if (value !== 'explore' && value !== 'record' && value !== 'replay') {
+          throw new UsageError('--mode must be explore, record or replay');
+        }
+        mode = value;
+        break;
+      }
+      case '--trace-in':
+        traceIn = takeValue(argv, ++index, '--trace-in');
+        break;
+      case '--trace-out':
+        traceOut = takeValue(argv, ++index, '--trace-out');
+        break;
       case '--dry-run':
         dryRun = true;
         break;
@@ -275,6 +309,9 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   if (goalAssertions.length === 0) {
     throw new UsageError('at least one --goal-assertion is required (a run needs a goal check)');
   }
+  if (mode !== 'explore' && traceIn === undefined) {
+    throw new UsageError(`--mode ${mode} needs --trace-in: the action journal to replay`);
+  }
   if (!dryRun && hostIntegrity === undefined) {
     throw new UsageError(
       '--host-integrity is required for a real run: the device port cannot read the host ' +
@@ -292,6 +329,9 @@ export function parseArgs(argv: readonly string[]): RunOptions {
     allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
     goalAssertions,
     dryRun,
+    mode,
+    ...(traceIn === undefined ? {} : { traceIn }),
+    ...(traceOut === undefined ? {} : { traceOut }),
     modelId,
     ...(baseUrl === undefined ? {} : { baseUrl }),
     ...(apiKeyFile === undefined ? {} : { apiKeyFile }),
@@ -302,6 +342,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
     maxSteps,
     maxDurationMs,
     maxTokens,
+    modelTimeoutMs,
     settleMs,
     recognizer,
     foreground,
@@ -341,7 +382,7 @@ function describeEvent(event: RunEvent): string {
     case 'no_progress.detected':
       return `steps=${event.windowStepCount} repeated=${event.repeatedActionCount}`;
     case 'side_effect.interrupted':
-      return `status=${event.pendingSideEffect.status}`;
+      return `boundary=${event.boundary} status=${event.pendingSideEffect?.status ?? 'no_pending_effect'}`;
     case 'checkpoint.written':
       return `seq=${event.seq}`;
     case 'budget.updated':
@@ -409,10 +450,12 @@ async function dryRun(options: RunOptions): Promise<number> {
   printGameProfile(profile);
 
   console.log('\nrequest');
-  line('mode', 'explore');
+  line('mode', options.mode);
   line('goal', options.goal);
   line('taskGoalType', options.taskGoalType);
   line('goalAssertions', String(options.goalAssertions.length));
+  line('traceIn', options.traceIn ?? '(none)');
+  line('traceOut', options.traceOut ?? `${options.dataRoot}/traces/<runId>/trace.jsonl`);
   line(
     'budget',
     `steps=${options.maxSteps} duration=${options.maxDurationMs}ms tokens=${options.maxTokens}`,
@@ -445,6 +488,7 @@ async function dryRun(options: RunOptions): Promise<number> {
       probeTargets: profile.probeTargets ?? [],
       gameProfileRef: gameProfileRefOf(profile),
       recognizer: options.recognizer,
+      ...(options.mode === 'explore' ? {} : { skipModel: true }),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -607,6 +651,7 @@ async function realRun(options: RunOptions): Promise<number> {
     probeTargets: profile.probeTargets ?? [],
     gameProfileRef: gameProfileRefOf(profile),
     recognizer: options.recognizer,
+    ...(options.mode === 'explore' ? {} : { skipModel: true }),
     ...(options.unattended
       ? {}
       : {
@@ -638,7 +683,11 @@ async function realRun(options: RunOptions): Promise<number> {
           maxTokens: options.maxTokens,
         },
         progressFields: options.progressFields,
-        modelProfileId: ports.ports.model.profile.id,
+        mode: options.mode,
+        ...(options.traceIn === undefined ? {} : { traceIn: options.traceIn }),
+        ...(options.traceOut === undefined ? {} : { traceOut: options.traceOut }),
+        ...(options.mode === 'explore' ? { modelProfileId: ports.ports.model.profile.id } : {}),
+        modelTimeoutMs: options.modelTimeoutMs,
         settleMs: options.settleMs,
         ...(options.foreground
           ? {
