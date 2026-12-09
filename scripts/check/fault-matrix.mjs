@@ -5,9 +5,9 @@
  * 规则（TRD §8.3、§8.9A）：
  *   - 43 行必须全部登记，编号连续无缺。
  *   - 每行必须给出 gate 与 rerunGate，且 rerunGate 必须是 G1..G4 之一。
- *   - gate 为 G1 的行必须至少绑定一个测试（G1 只保留运行时用例）。
+ *   - gate 为 G1 或 G2 的行必须至少绑定一个测试（G1/G2 已收口）。
  *   - 每个绑定的测试文件必须存在，且文件里必须真的有同名 test()。
- *   - gate 不是 G1 的行允许 tests 为空（属后续阶段）。
+ *   - gate 不是 G1/G2 的行允许 tests 为空（属后续阶段）。
  *
  * 用法：node scripts/check/fault-matrix.mjs [--root <repo-root>]
  * 退出码：0 通过，1 失败，2 用法或 IO 错误。
@@ -94,8 +94,8 @@ function testNamesIn(file) {
 
 for (const row of matrix.rows) {
   const tests = Array.isArray(row.tests) ? row.tests : [];
-  if (row.gate === 'G1' && tests.length === 0) {
-    errors.push(`${row.id}: gate G1 requires at least one bound test`);
+  if ((row.gate === 'G1' || row.gate === 'G2') && tests.length === 0) {
+    errors.push(`${row.id}: gate ${row.gate} requires at least one bound test`);
   }
   for (const binding of tests) {
     const names = testNamesIn(binding.file);
@@ -123,8 +123,10 @@ for (const row of matrix.rows) {
 if (errors.length > 0) fail(errors);
 
 const g1 = matrix.rows.filter((row) => row.gate === 'G1');
-const bound = g1.filter((row) => row.tests.length > 0);
+const g2 = matrix.rows.filter((row) => row.gate === 'G2');
+const boundG1 = g1.filter((row) => row.tests.length > 0);
+const boundG2 = g2.filter((row) => row.tests.length > 0);
 const totalBindings = matrix.rows.reduce((sum, row) => sum + (row.tests?.length ?? 0), 0);
 console.log(
-  `[fault-matrix] OK — ${matrix.rows.length} rows, G1 ${bound.length}/${g1.length} bound, ${totalBindings} test bindings, ${referenced.size} files`,
+  `[fault-matrix] OK — ${matrix.rows.length} rows, G1 ${boundG1.length}/${g1.length} bound, G2 ${boundG2.length}/${g2.length} bound, ${totalBindings} test bindings, ${referenced.size} files`,
 );

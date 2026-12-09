@@ -85,9 +85,12 @@
         {
           "file": "test/trace/resume.test.ts",
           "name": "rejects an unsupported checkpoint schema version before touching the device"
+        },
+        {
+          "file": "test/store/package-io.test.ts",
+          "name": "a higher schemaVersion is rejected with CONTRACT_SCHEMA_VERSION_UNSUPPORTED (F-06)"
         }
-      ],
-      "note": "当前覆盖的是 checkpoint 版本；Skill/Workflow 包导入版本校验属 G2 待补"
+      ]
     },
     {
       "id": "F-07",
@@ -112,9 +115,12 @@
         {
           "file": "test/trace/frame-store.test.ts",
           "name": "rejects a frame whose declared hash does not match its bytes"
+        },
+        {
+          "file": "test/store/package-io.test.ts",
+          "name": "a CHECKS.json checksum mismatch is rejected with STORE_CHECKSUM_MISMATCH (F-08)"
         }
-      ],
-      "note": "帧级校验已覆盖；资产库 CHECKS.json 导入校验属 G2 待补"
+      ]
     },
     {
       "id": "F-09",
@@ -122,7 +128,12 @@
       "rerunGate": "G2",
       "injectPoint": "Skill 包：结构非法",
       "expected": "SKILL_PACKAGE_INVALID",
-      "tests": []
+      "tests": [
+        {
+          "file": "test/store/package-io.test.ts",
+          "name": "a package without CHECKS.json is rejected with SKILL_PACKAGE_INVALID (F-09)"
+        }
+      ]
     },
     {
       "id": "F-10",
@@ -130,7 +141,12 @@
       "rerunGate": "G2",
       "injectPoint": "Skill 版本：同版本不同内容",
       "expected": "SKILL_VERSION_CONFLICT",
-      "tests": []
+      "tests": [
+        {
+          "file": "test/store/asset-store.test.ts",
+          "name": "same version with the same content is idempotent; different content conflicts (F-10)"
+        }
+      ]
     },
     {
       "id": "F-11",
@@ -430,6 +446,10 @@
         {
           "file": "test/trace/trace-sink.test.ts",
           "name": "recovers from a torn final append without losing committed steps"
+        },
+        {
+          "file": "test/store/asset-store.test.ts",
+          "name": "a failed commit leaves no half-written version and no temp directory"
         }
       ]
     },
@@ -559,7 +579,12 @@
       "rerunGate": "G3",
       "injectPoint": "Skill 门控②：与历史被拒候选相似度 >0.80",
       "expected": "CANDIDATE_INVALID / rejected_direction_repeat",
-      "tests": []
+      "tests": [
+        {
+          "file": "test/skill/repair.test.ts",
+          "name": "rejected direction above 0.80 is blocked and names the hit candidate"
+        }
+      ]
     },
     {
       "id": "F-36",
@@ -567,7 +592,12 @@
       "rerunGate": "G3",
       "injectPoint": "Skill 门控③：包含 6 处原子编辑的候选",
       "expected": "CANDIDATE_INVALID / edit_budget_exceeded",
-      "tests": []
+      "tests": [
+        {
+          "file": "test/skill/repair.test.ts",
+          "name": "six atomic edits reject the whole candidate without truncation"
+        }
+      ]
     },
     {
       "id": "F-37",
@@ -589,7 +619,12 @@
       "rerunGate": "G3",
       "injectPoint": "Canary：同一 Skill 已有活跃候选时生成新候选",
       "expected": "新候选排队；活跃候选数 ≤1",
-      "tests": []
+      "tests": [
+        {
+          "file": "test/skill/active-candidate.test.ts",
+          "name": "F-38 Canary：同一 Skill 已有活跃候选时生成新候选"
+        }
+      ]
     },
     {
       "id": "F-39",

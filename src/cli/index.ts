@@ -1,0 +1,409 @@
+#!/usr/bin/env node
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { ERROR, LingyiError } from '../contracts/errors.js';
+import { type Trace, traceSchema } from '../contracts/trace.js';
+import { compile } from '../core/compiler/compile.js';
+import { AssetStore } from '../core/store/asset-store.js';
+import { exportPackage, importPackage } from '../core/store/package-io.js';
+
+/**
+ * `lingyi` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
+ *
+ * 七个命令：`run`、`compile`、`list`、`publish`、`rollback`、`export`、`import`。
+ * 退出码只有 0（成功）与 1（失败）；失败先打印错误码，再打印可读原因。
+ *
+ * `run` 需要组合根（Issue #25）把设备、模型、观察与授权接起来。本入口不复制那套
+ * 装配：默认实现按需加载同目录的 `composition.js` 并调用其 `runOnce()`。组合根尚未
+ * 合并时命令明确失败，不假装跑过一次。
+ */
+
+export type CliIO = {
+  out(line: string): void;
+  err(line: string): void;
+};
+
+export type RunCommandArgs = {
+  readonly root: string;
+  readonly executable: string;
+  readonly goal: string;
+};
+
+export type RunExecutor = (args: RunCommandArgs) => Promise<number>;
+
+export type CliDeps = {
+  readonly io?: CliIO;
+  readonly createStore?: (root: string) => AssetStore;
+  readonly now?: () => Date;
+  readonly run?: RunExecutor;
+};
+
+type Flags = Map<string, string>;
+
+type ParsedArgs = {
+  command: string;
+  positionals: string[];
+  flags: Flags;
+};
+
+const USAGE = `lingyi — 本地资产生命周期
+
+用法:
+  lingyi run --executable <path> --goal <text>
+  lingyi compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
+  lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
+  lingyi publish <id> <version>
+  lingyi rollback <id> <version>
+  lingyi export <id> <version> --out <file>
+  lingyi import <file>
+
+全局:
+  --root <dir>   数据根，默认 $LINGYI_DATA_ROOT 或当前目录
+  --help         显示本帮助
+`;
+
+class UsageError extends Error {}
+
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const flags: Flags = new Map();
+  let command: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === undefined) continue;
+    if (arg === '--help' || arg === '-h') {
+      flags.set('help', 'true');
+      continue;
+    }
+    if (arg.startsWith('--')) {
+      const body = arg.slice(2);
+      const equals = body.indexOf('=');
+      if (equals >= 0) {
+        flags.set(body.slice(0, equals), body.slice(equals + 1));
+        continue;
+      }
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('--')) {
+        flags.set(body, 'true');
+        continue;
+      }
+      flags.set(body, value);
+      index += 1;
+      continue;
+    }
+    if (command === undefined) command = arg;
+    else positionals.push(arg);
+  }
+  if (command === undefined) {
+    if (flags.has('help')) return { command: 'help', positionals, flags };
+    throw new UsageError('缺少命令');
+  }
+  return { command, positionals, flags };
+}
+
+function requireFlag(flags: Flags, name: string): string {
+  const value = flags.get(name);
+  if (value === undefined || value === 'true' || value.length === 0) {
+    throw new UsageError(`缺少 --${name}`);
+  }
+  return value;
+}
+
+function optionalFlag(flags: Flags, name: string): string | undefined {
+  const value = flags.get(name);
+  return value === undefined || value === 'true' ? undefined : value;
+}
+
+function resolveRoot(flags: Flags, cwd: string): string {
+  return path.resolve(cwd, optionalFlag(flags, 'root') ?? process.env.LINGYI_DATA_ROOT ?? '.');
+}
+
+function isMissingComposition(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'ERR_MODULE_NOT_FOUND' &&
+    String('message' in error ? error.message : '').includes('composition')
+  );
+}
+
+async function defaultRun(args: RunCommandArgs): Promise<number> {
+  // 静态 import 会在组合根存在之前就让构建失败；该模块按设计是可选的运行时接缝。
+  const specifier = './composition.js';
+  try {
+    const module = (await import(specifier)) as Record<string, unknown>;
+    const runOnce = module.runOnce;
+    if (typeof runOnce !== 'function') {
+      throw new Error('composition.js must export runOnce(args): Promise<number>');
+    }
+    return await (runOnce as RunExecutor)(args);
+  } catch (error) {
+    if (isMissingComposition(error)) {
+      throw new Error(
+        'run is not wired in this build: the composition root (src/cli/composition.ts, Issue #25) is missing',
+      );
+    }
+    throw error;
+  }
+}
+
+/* ------------------------------------------------------------------ commands */
+
+async function commandCompile(
+  flags: Flags,
+  store: AssetStore,
+  now: () => Date,
+  io: CliIO,
+): Promise<number> {
+  const tracePath = requireFlag(flags, 'trace');
+  const out = requireFlag(flags, 'out');
+  const version = optionalFlag(flags, 'version') ?? '0.1.0';
+  const name = optionalFlag(flags, 'name') ?? out;
+  const progressFields = (optionalFlag(flags, 'progress-fields') ?? '')
+    .split(',')
+    .map((field) => field.trim())
+    .filter((field) => field.length > 0);
+
+  let trace: Trace;
+  try {
+    trace = traceSchema.parse(JSON.parse(await readFile(tracePath, 'utf8')));
+  } catch (cause) {
+    if (cause instanceof LingyiError) throw cause;
+    throw new LingyiError(
+      ERROR.CONTRACT_VALIDATION_FAILED,
+      `cannot read or parse trace ${tracePath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+  }
+
+  const result = compile(trace, {
+    workflowId: out,
+    workflowName: name,
+    version,
+    createdAt: now().toISOString(),
+    origin: 'compile',
+    ...(progressFields.length === 0 ? {} : { confirmedProgressFields: progressFields }),
+  });
+  if (!result.ok) {
+    io.err(`${result.code}/${result.detail}: compile rejected ${tracePath}`);
+    return 1;
+  }
+
+  const record = await store.saveCandidate(result.candidate);
+  io.out(
+    JSON.stringify(
+      {
+        id: record.assetId,
+        version: record.version,
+        contentHash: record.contentHash,
+        candidateId: result.candidate.candidateId,
+        publishBlockers: record.publishBlockers,
+      },
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
+async function commandList(flags: Flags, store: AssetStore, io: CliIO): Promise<number> {
+  const kind = optionalFlag(flags, 'kind');
+  if (kind !== undefined && kind !== 'workflow' && kind !== 'skill' && kind !== 'profile') {
+    throw new UsageError(`--kind must be workflow, skill or profile, got ${kind}`);
+  }
+  const status = optionalFlag(flags, 'status');
+  if (
+    status !== undefined &&
+    status !== 'candidate' &&
+    status !== 'published' &&
+    status !== 'stale' &&
+    status !== 'archived'
+  ) {
+    throw new UsageError(`--status is not a known value: ${status}`);
+  }
+  const assets = await store.list({
+    ...(kind === undefined ? {} : { kind }),
+    ...(status === undefined ? {} : { status }),
+  });
+  io.out(JSON.stringify(assets, null, 2));
+  return 0;
+}
+
+async function commandPublish(
+  positionals: string[],
+  store: AssetStore,
+  io: CliIO,
+): Promise<number> {
+  const [id, version] = positionals;
+  if (id === undefined || version === undefined) {
+    throw new UsageError('用法: lingyi publish <id> <version>');
+  }
+  const ref = await store.publish(id, version);
+  io.out(JSON.stringify(ref, null, 2));
+  return 0;
+}
+
+async function commandRollback(
+  positionals: string[],
+  store: AssetStore,
+  io: CliIO,
+): Promise<number> {
+  const [id, version] = positionals;
+  if (id === undefined || version === undefined) {
+    throw new UsageError('用法: lingyi rollback <id> <version>');
+  }
+  const ref = await store.rollback(id, version);
+  io.out(JSON.stringify(ref, null, 2));
+  return 0;
+}
+
+async function commandExport(
+  positionals: string[],
+  flags: Flags,
+  store: AssetStore,
+  io: CliIO,
+): Promise<number> {
+  const [id, version] = positionals;
+  if (id === undefined || version === undefined) {
+    throw new UsageError('用法: lingyi export <id> <version> --out <file>');
+  }
+  const out = requireFlag(flags, 'out');
+  const asset = await store.get(id, version);
+  const exported = exportPackage(
+    asset.assetId,
+    asset.version,
+    asset.files.map((file) => ({ path: file.path, data: file.data })),
+  );
+  await writeFile(out, exported.bytes);
+  io.out(
+    JSON.stringify(
+      {
+        path: path.resolve(out),
+        bytes: exported.bytes.byteLength,
+        packageSha256: exported.checks.packageSha256,
+      },
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
+async function commandImport(positionals: string[], store: AssetStore, io: CliIO): Promise<number> {
+  const [file] = positionals;
+  if (file === undefined) throw new UsageError('用法: lingyi import <file>');
+  const bytes = new Uint8Array(await readFile(file));
+  const imported = importPackage(bytes, { source: path.basename(file) });
+  if (!imported.result.ok) {
+    const failure = imported.result.checks.find((check) => !check.passed);
+    const code = failure?.code ?? ERROR.SKILL_PACKAGE_INVALID;
+    io.err(
+      `${code}${failure?.detail === undefined ? '' : `/${failure.detail}`}: ${imported.result.warnings.join('; ')}`,
+    );
+    return 1;
+  }
+  const id = imported.result.skillId;
+  const version = imported.result.version;
+  if (id === undefined || version === undefined) {
+    io.err(
+      `${ERROR.SKILL_PACKAGE_INVALID}: package has no manifest.json or workflow.json to identify the asset`,
+    );
+    return 1;
+  }
+  const record = await store.save({
+    id,
+    version,
+    kind: imported.kind ?? 'skill',
+    files: imported.files.map((entry) => ({ path: entry.path, data: entry.data })),
+    publishBlockers: [],
+  });
+  io.out(
+    JSON.stringify(
+      {
+        ...imported.result,
+        contentHash: record.contentHash,
+      },
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
+/* ---------------------------------------------------------------------- main */
+
+export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
+  const io: CliIO = deps.io ?? {
+    out: (line) => console.log(line),
+    err: (line) => console.error(line),
+  };
+  const cwd = process.cwd();
+  const now = deps.now ?? (() => new Date());
+  const createStore = deps.createStore ?? ((root: string) => new AssetStore(root));
+
+  let parsed: ParsedArgs;
+  try {
+    parsed = parseArgs(argv);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      io.err(error.message);
+      io.err(USAGE);
+      return 1;
+    }
+    throw error;
+  }
+
+  if (parsed.flags.has('help')) {
+    io.out(USAGE);
+    return 0;
+  }
+
+  try {
+    const root = resolveRoot(parsed.flags, cwd);
+    const store = createStore(root);
+    switch (parsed.command) {
+      case 'run': {
+        const executable = requireFlag(parsed.flags, 'executable');
+        const goal = requireFlag(parsed.flags, 'goal');
+        const run = deps.run ?? defaultRun;
+        return await run({ root, executable, goal });
+      }
+      case 'compile':
+        return await commandCompile(parsed.flags, store, now, io);
+      case 'list':
+        return await commandList(parsed.flags, store, io);
+      case 'publish':
+        return await commandPublish(parsed.positionals, store, io);
+      case 'rollback':
+        return await commandRollback(parsed.positionals, store, io);
+      case 'export':
+        return await commandExport(parsed.positionals, parsed.flags, store, io);
+      case 'import':
+        return await commandImport(parsed.positionals, store, io);
+      default:
+        io.err(`未知命令: ${parsed.command}`);
+        io.err(USAGE);
+        return 1;
+    }
+  } catch (error) {
+    if (error instanceof UsageError) {
+      io.err(error.message);
+      return 1;
+    }
+    if (error instanceof LingyiError) {
+      io.err(
+        `${error.code}${error.detail === undefined ? '' : `/${error.detail}`}: ${error.message}`,
+      );
+      return 1;
+    }
+    io.err(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
+/** 可执行入口；`node dist/src/cli/index.js …`。 */
+if (process.argv[1] !== undefined && /cli[\\/]index\.(?:js|ts)$/.test(process.argv[1])) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
