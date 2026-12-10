@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:c9554dd6-6ae4-52d7-84a3-483efe1fa330",
+  "serialNumber": "urn:uuid:a0804d60-b7f5-5196-a3ef-8f4add04dd85",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-10T12:41:36.816Z",
+    "timestamp": "2026-12-10T12:56:53.943Z",
     "tools": [
       {
         "vendor": "lingyi",
@@ -27,7 +27,7 @@
       "properties": [
         {
           "name": "lingyi:commit",
-          "value": "fed3fc5cbd4bec1db65b9af201788f38c3893283"
+          "value": "2d94746864cd6b31ddd50f192ed5927b5b916344"
         },
         {
           "name": "lingyi:electron",
