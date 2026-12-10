@@ -1,8 +1,8 @@
-# 灵弈 GUI · 首版实现对照（G1 / Issue #14）
+# 灵弈 GUI · 首版实现对照（G1 / Issue #14；#42 次级入口）
 
-- 依据：`docs/ui/DESIGN.md` v0.1、`docs/TRD.md` v1.10 §7、`docs/PRD.md` v2.9 §11.1、§14。
+- 依据：`docs/ui/DESIGN.md` v0.2、`docs/TRD.md` v1.10 §7、`docs/PRD.md` v2.9 §11.1、§14。
 - 范围：三栏壳、三张卡片、IPC 白名单与 preload、令牌落地。示例数据仅用于评审，不接真实设备与模型。
-- 状态：首版实现说明；与设计稿的差异见 §5。
+- 状态：v0.2 实现说明；次级入口（资产/版本/日志/设置）与左栏 Workflow 列表见 §7。与设计稿的差异见 §5。
 
 ## 1. 文件落点
 
@@ -16,6 +16,9 @@
 | 三张卡片 | `components/RunCard.tsx`、`CandidateCard.tsx`、`ConfirmCard.tsx` |
 | 对话流、输入区、右栏、弹窗 | `components/Conversation.tsx`、`Composer.tsx`、`RightRail.tsx`、`Dialogs.tsx` |
 | 状态归并（纯函数） | `state/gui-reducer.ts` + 既有 `state/stores.ts`、`state/apply-run-event.ts` |
+| 左栏与联合搜索 | `components/LeftRail.tsx`、`state/rail-filter.ts` |
+| 次级入口 Sheet | `components/Sheet.tsx`、`AssetSheet.tsx`、`SettingsSheet.tsx`、`LogsSheet.tsx` |
+| 日志只读读取（围栏 / 上限） | `src/core/logs/log-reader.ts` |
 | 令牌 | `styles/tokens.css`（值）、`styles/app.css`（组件皮肤） |
 | 文案 | `i18n/zh-CN.ts` |
 
@@ -23,29 +26,30 @@
 
 | 设计令牌 | CSS 变量 | 值 | 用途 |
 |---|---|---|---|
-| `bg` | `--bg` | `#F6F7F9` | 应用底色 |
-| `panel` | `--panel` | `#FBFCFD` | 左右栏 |
+| `bg` | `--bg` | `#F1F4F2` | 应用底色 |
+| `panel` | `--panel` | `#FBFCFA` | 右栏 |
 | `surface` | `--surface` | `#FFFFFF` | 卡片、弹窗、输入区 |
-| `subtle` | `--subtle` | `#F1F4F7` | 搜索框、分段控件底 |
-| `border` | `--border` | `#E3E7ED` | 常规描边 |
-| `borderStrong` | `--border-strong` | `#D2D9E2` | 次级按钮、输入框 |
-| `text1` | `--text-1` | `#121820` | 标题、正文 |
-| `text2` | `--text-2` | `#5A6675` | 次要信息 |
-| `text3` | `--text-3` | `#6B7785` | 元信息（≥9.5px） |
+| `subtle` | `--subtle` | `#F2F5F3` | 搜索框、分段控件底 |
+| `border` | `--border` | `#E2E8E4` | 常规描边 |
+| `borderStrong` | `--border-strong` | `#D4DCD7` | 次级按钮、输入框 |
+| `text1` | `--text-1` | `#0E1613` | 标题、正文 |
+| `text2` | `--text-2` | `#56635D` | 次要信息 |
+| `text3` | `--text-3` | `#65736C` | 元信息（≥9.5px） |
 | `accent` | `--accent` | `#0E7C6B` | 运行中、主按钮 |
-| `accentSoft` / `accentBorder` | `--accent-soft` / `--accent-border` | `#E8F4F1` / `#B9DDD6` | 运行/成功徽标、激活会话 |
-| `amber` / `amberSoft` / `amberBorder` | `--amber` / `--amber-soft` / `--amber-border` | `#955700` / `#FCF3E3` / `#EFD5AC` | 警告、待确认 |
+| `accentSoft` / `accentBorder` | `--accent-soft` / `--accent-border` | `#E8F4EF` / `#BFE0D6` | 运行/成功徽标、激活会话 |
+| `amber` / `amberSoft` / `amberBorder` | `--amber` / `--amber-soft` / `--amber-border` | `#955700` / `#FBF2E1` / `#EFD5AC` | 警告、待确认 |
 | `red` / `redSoft` / `redBorder` | `--red` / `--red-soft` / `--red-border` | `#B42318` / `#FDF0EE` / `#F0C7C2` | 危险、阻断 |
 | `blue` / `blueSoft` | `--blue` / `--blue-soft` | `#1D5FA8` / `#EDF3FB` | 信息、隐私 |
-| `ink` | `--ink` | `#1B2430` | 用户气泡 |
+| `ink` | `--ink` | `#0C1513` | 用户气泡 |
+| 会话栏 | `--rail-*` | `#132019→#0A1310` / `#16211D` | 左栏深色渐变、搜索与选中底 |
 | 禁用态 | `--disabled-fg` / `--disabled-bg` | `#98A4B2` / `#E9EDF2` | 非活动控件（旁附禁用原因） |
 | 字体栈 | `--font-ui` / `--font-mono` | TRD §7.9 系统栈 | 不打包第三方字体 |
 | 字号阶梯 | `--fs-board` 20 / `--fs-title` 13.5 / `--fs-card-title` 12.5 / `--fs-body` 12 / `--fs-body-sm` 11 / `--fs-meta` 10.5 / `--fs-meta-sm` 10 / `--fs-micro` 9.5 | — | 与 §2.2 一致 |
 | 间距 | `--sp-2` … `--sp-20` | 2/4/6/8/10/12/14/16/20 | — |
-| 圆角 | `--r-badge` 3 / `--r-button` 5 / `--r-input` 7 / `--r-card` 9 / `--r-dialog` 10 | — | 按钮取 4–6 区间的 5 |
-| 阴影 | `--shadow-dialog` / `--shadow-menu` | `0 8 24 #1218201F` / `0 8 20 #1218201F` | 只用于浮层 |
+| 圆角 | `--r-badge` 4 / `--r-button` 6 / `--r-input` 8 / `--r-card` 11 / `--r-dialog` 12 | — | 与 DESIGN §2.3 一致 |
+| 阴影 | `--shadow-card` / `--shadow-dialog` / `--shadow-menu` | `0 8 20 #0E16130D` / `0 18 48 #0E161333` / `0 10 24 #0E161326` | 卡片用极浅阴影，浮层用深阴影 |
 | 三栏 | `--rail-left` 280 / `--rail-left-min` 240 / `--rail-left-max` 360 / `--rail-right` 320 / `--rail-right-collapsed` 48 / `--center-min` 560 | — | 断点 1200 / 900 |
-| 标题栏 / 输入区 | `--titlebar-h` 48 / `--composer-h` 136 | — | 输入区按内容自适应，136 为设计基准 |
+| 标题栏 / 输入区 | `--titlebar-h` 48 / `--composer-h` 128 | — | 输入区按内容自适应 |
 
 动效：`prefers-reduced-motion` 下动画与过渡时长归零（§8）。
 
@@ -84,7 +88,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 ## 4. IPC 与安全
 
-- 通道：`IPC_INVOKE_CHANNELS` 34 条全部注册（另有 2 条事件通道），注册函数由 `main.ts` 传 `ipcMain.handle`；`CHANNEL_METHOD` 的类型保证每个通道都有服务落点。
+- 通道：`IPC_INVOKE_CHANNELS` 36 条全部注册（另有 2 条事件通道），注册函数由 `main.ts` 传 `ipcMain.handle`；`CHANNEL_METHOD` 的类型保证每个通道都有服务落点。
 - 入口：`validateInvokeRequest()`（通道白名单 + `ipcRequestSchema` + 通道 request schema）；出口：`validateInvokeResponse()`（`ipcResultSchema` + response schema）。
 - 失败一律回契约错误信封；异常只记主进程日志，响应里不带堆栈（NFR-06）。
 - preload：`contextIsolation: true`、`sandbox: true`；不暴露 `ipcRenderer`；通道清单用 type-only 的通道名做双向穷尽检查，契约增删通道会编译失败。
@@ -101,12 +105,12 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
-| 5 | 资源/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **未实现**：左、右栏都没有这四个入口，也没有 Sheet | TRD §7.10A 要求入口必须同时具备 IPC 通道、失败/取消事件、重连查询与验收，否则删除入口。现状：`asset:list/get/versions`、`settings:get/set` 通道已实现但无界面；日志没有通道。因此入口先删除，缺口如实登记为未实现，而不是「只保留入口按钮」。状态：待 v0.2 补 Sheet |
+| 5 | 资产/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **已实现（#42）**：左栏底部四个入口；资产/版本双栏 Sheet、设置 Sheet、只读日志 Sheet。资产/版本复用 `asset:list/versions`，设置复用 `settings:get/set`，日志新增 `logs:list/read`（路径围栏 + 1 MiB 上限 + 行数上限） | 四态（加载/失败/空/成功）与重试齐备；日志无清空/写入通道。`docs/LOGS.md` 记录围栏与上限 |
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
 | 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | 未引入：React `useReducer` + 纯 reducer（`state/stores.ts`、`gui-reducer.ts`） | 现有归并逻辑是可单测的纯函数，G4 收口期不换状态容器；偏差在此登记，随 v0.2 与第 1、9 项同批评估 |
 | 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | `tsc -p tsconfig*.json` → `scripts/build/prepare-gui.mjs` → electron-builder | 当前无打包器构建能通过 G4；第 1 项的基础件已用它接上（按 require 图注册 + Tailwind CLI），electron-vite 整体迁移仍未做 |
-| 10 | 左栏「会话与 Workflow 列表、搜索」；PRD §11.1 明确要求 | **部分实现**：左栏只有会话列表与搜索，没有 Workflow 列表；搜索只过滤会话 | `asset:list({kind:'workflow'})` 已实现，缺的是左栏列表与两侧联合搜索。`T.app.workflowLibrary` 字典键存在但未使用。状态：待 v0.2 补，不写成「已移除即合规」 |
+| 10 | 左栏「会话与 Workflow 列表、搜索」；PRD §11.1 明确要求 | **已实现（#42）**：左栏列出已发布且为当前版本的 Workflow（id@version），搜索框同时过滤会话与 Workflow；点击 Workflow 进入复跑并选中该版本 | 只读取 `asset:list` + `asset:versions`，渲染层不补造条目；失败显示错误与重试 |
 
 ## 6. 复现
 
@@ -119,3 +123,23 @@ npm run dev:gui     # 构建后用真实服务启动窗口（示例数据用 npm
 - 渲染进程无打包器：`scripts/build/prepare-gui.mjs` 把 CommonJS 产物与 React/ReactDOM/Scheduler 的 production 构建注册进一个极小模块表，拼成单个 `dist/renderer/app.js`（`<script src>` 加载，不 eval）。
 - preload 落成 `dist/preload/main/preload.cjs`：`sandbox: true` 只接受 CJS。
 - 示例数据经主进程出口 Zod 校验，因此也是「渲染层看到的载荷」的形状证明。
+
+## 7. G4 手动走查：次级入口与左栏（Issue #42）
+
+前置：`npm run dev:gui:demo`（示例数据）或真实服务并至少有一个已发布 Workflow。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 | 点左栏「资产」 | Sheet 从右滑出；列为真实资产（id、类型、当前版本、状态）；点一行，右栏加载该资产版本与状态 |
+| 2 | 点左栏「版本」 | 同一个 Sheet 打开并显示版本栏；选资产后版本列表可见「当前」标记 |
+| 3 | 断开主进程或删掉数据根后重开资产 Sheet | 显示错误码与「重试」，不显示「资产库为空」；恢复后重试出真实列表 |
+| 4 | 点左栏「日志」 | 列出 `settings-audit.jsonl`、Trace 等登记文件；选中后显示末尾行；顶部「只读」，没有清空按钮 |
+| 5 | 在数据根放一个 >1 MiB 的 `skill-selection.jsonl`，读取它 | 返回 `LOG_FILE_TOO_LARGE`；不在界面伪造截断成功 |
+| 6 | 点左栏「设置」 | 显示模型档案名称、默认预算、语言；没有密码/密钥输入；保存后显示写入与审计提示 |
+| 7 | 设置 Sheet 点「取消」后重开 | 未保存的修改不落盘，重开显示旧值 |
+| 8 | 搜索框输入 `boss` | 会话与 Workflow 同时过滤；无匹配时分别显示「没有匹配的会话 / Workflow」 |
+| 9 | 只点键盘：Tab 遍历左栏四个入口与 Workflow 行，Enter 打开 | 四个入口均可到达；Workflow 行可激活 |
+| 10 | Sheet 打开后按 Esc | Sheet 关闭，焦点回到打开它的入口按钮；再按 Tab 从该按钮继续 |
+| 11 | Sheet 打开后连续 Tab / Shift+Tab | 焦点在面板内循环，不跑到背景对话流 |
+
+G4 复跑时把本表 #1–#11 的截图与结果贴到 Issue #42。

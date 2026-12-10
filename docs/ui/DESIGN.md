@@ -134,6 +134,15 @@
 | 可拖分栏 | 左栏宽度 | `Resizable` | 240–360；持久化 UI 偏好 |
 | 搜索 | 会话/Workflow 过滤 | `Input` + `Command`（可选） | 首版只做过滤，不做命令面板 |
 
+### 4.1 次级入口 Sheet（v0.2 / Issue #42）
+
+- 位置：左栏底部固定「资产」「版本」「日志」「设置」四个入口；Sheet 从右侧滑出，不销毁对话流，关闭后焦点回到触发按钮。
+- 宽度：设置 560；资产/版本与日志 920（双栏）。Esc 关闭，Tab/Shift+Tab 在面板内循环；背景不响应点击关闭，避免误丢未保存表单。
+- 资产/版本：同一 Sheet 双栏。左栏列出资产（id、类型、当前版本、状态），右栏列出所选资产的全部版本（版本号、状态、内容哈希、创建/发布时间），当前版本单独标注。
+- 设置：只显示模型档案名称、默认预算与界面语言；不读取、不显示、不接受密钥。保存后给出写入回执与审计说明（`settings-audit.jsonl`，不含密钥）。
+- 日志：只读本地日志/审计文件列表与正文；顶部固定「只读」标识，不提供清空、编辑或删除动作。正文只显示文件末尾 N 行，截断时明确标注。
+- 状态四态：加载中只显示进度文字；失败显示错误码 + 重试，不能画成空列表；空态只在主进程返回空集合时出现；成功后展示真实数据。
+
 ## 5. 三种卡片
 
 ### 5.1 运行状态卡
@@ -315,7 +324,7 @@
 - Pen 文档：`docs/ui/lingyi.pen`（691,811 B），两个页面：
   - `灵弈 GUI`：`灵弈 · 主界面`（1440×900，v0.1）、`边界状态与关键流程`（1440×900）、`运行中交互 · 菜单与纠正`（1440×620）、`灵弈 · 主界面 v2`（1440×900，v0.2，位于 x=2240）。
   - `Pen 测试卡（原始）`：保留原有测试卡，未删除。
-- 导出：`lingyi-main-v2/ZBEEa.png`（2880×1800，v0.2 设计稿）、`gui-g1-14-v0.2@1x.png`（1432×848，v0.2 实现截图）、`lingyi-main@2x.png` / `lingyi-states@2x.png` / `lingyi-interaction@2x.png`（v0.1 三张）、`gui-g1-14@1x.png`（v0.1 实现截图）。
+- 导出：`lingyi-main-v2/ZBEEa.png`（2880×1800，v0.2 设计稿）、`gui-g1-14-v0.2@1x.png`（1432×848，v0.2 实现截图）、`gui-42/{main,assets,logs,settings,search}.png`（1440×900，Issue #42 次级入口实现截图，示例数据）、`lingyi-main@2x.png` / `lingyi-states@2x.png` / `lingyi-interaction@2x.png`（v0.1 三张）、`gui-g1-14@1x.png`（v0.1 实现截图）。
 - 素材：`docs/ui/assets/game-frame.png` / `game-probe.png` / `game-alt.png` 为真实运行截图（`artifacts/` 复制），只作画面占位，不含账号信息。
 - 复现：Pen 2.0.1 打开 `docs/ui/lingyi.pen`；各画板单独 Export PNG scale 2。
 - 注意：`lingyi.pen` 是保存时的快照；后续在 Pen 中继续编辑后需重新 Save 并复制到 `docs/ui/lingyi.pen`。

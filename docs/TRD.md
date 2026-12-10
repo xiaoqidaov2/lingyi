@@ -602,7 +602,7 @@ type RunReport = {
 
 `IpcRequest`、`IpcResult`、`RunEventBatch` 与通道清单以 §7.2 为准。本章固定：
 
-- 命名 `lingyi:<domain>:<verb>`；domain 限于 `session`、`goal`、`run`、`candidate`、`auth`、`capability`、`budget`、`schedule`、`activity`、`asset`、`settings`。
+- 命名 `lingyi:<domain>:<verb>`；domain 限于 `session`、`goal`、`run`、`candidate`、`auth`、`capability`、`budget`、`schedule`、`activity`、`asset`、`settings`、`logs`。
 - 请求与响应双向 Zod 校验；通道白名单在 preload 与主进程两层执行；清单外返回 `IPC_CHANNEL_UNKNOWN`。
 - 事件只允许主进程 → 渲染进程；渲染进程不得通过事件回传命令。
 - 错误只透传契约错误码与中文消息；堆栈、绝对路径、密钥、完整提示词不进入响应（NFR-06、LY-16）。
@@ -615,10 +615,12 @@ type RunReport = {
 | `lingyi:asset:get` | `{ assetId: string; version?: string }` → `AssetView` | 资产详情与版本 |
 | `lingyi:asset:versions` | `{ assetId: string }` → `VersionSummary[]` | 版本与回滚入口 |
 | `lingyi:settings:get` | `{}` → `SettingsView` | 非敏感设置（模型档案名称、预算默认值、语言） |
+| `lingyi:logs:list` | `{ area?: LogArea }` → `LogFileSummary[]` | 只读日志/审计文件列表（Issue #42） |
+| `lingyi:logs:read` | `{ fileId: string; maxLines?: number }` → `LogReadResponse` | 只读文件末尾行；围栏与上限见 `docs/LOGS.md` |
 
 首版必须提供设置与调度写入口：GUI 与 CLI 共用同一应用服务，写操作经 schema 校验、权限确认与审计。密钥不经 IPC 返回明文；GUI/CLI 通过操作系统凭据接口写入或删除，配置只保存凭据引用。
 
-实现状态（2026-12-10）：`lingyi:asset:list/get/versions` 与 `lingyi:settings:get/set` 已实现并注册（`src/contracts/ipc.ts`、`src/main/services/real-service.ts`、`src/core/store/settings-store.ts`）；设置写入为原子写 + `settings-audit.jsonl` 审计，密钥不进入设置文件。GUI 首版仍按 §7.10A 未放资产/版本/设置入口，通道供 CLI 与后续入口使用。调度写入口 `lingyi:schedule:create` / `lingyi:schedule:cancel` 已实现。
+实现状态（2026-12-11）：`lingyi:asset:list/get/versions` 与 `lingyi:settings:get/set` 已实现并注册（`src/contracts/ipc.ts`、`src/main/services/real-service.ts`、`src/core/store/settings-store.ts`）；设置写入为原子写 + `settings-audit.jsonl` 审计，密钥不进入设置文件。GUI 已按 §7.10A 放入资产/版本、设置与日志 Sheet（Issue #42）；日志新增只读 `lingyi:logs:list/read`（`src/core/logs/log-reader.ts`，围栏与上限见 `docs/LOGS.md`）。调度写入口 `lingyi:schedule:create` / `lingyi:schedule:cancel` 已实现。
 
 ### 3.13 报告契约
 
@@ -703,6 +705,9 @@ type AcceptanceReport = {
 | STORE_ | `STORE_VERSION_NOT_FOUND` | §9.2 | 请求的版本不存在 |
 | SCHED_ | `SCHED_LOCK_CONFLICT` | §9.7 | 调度与运行锁冲突 |
 | SCHED_ | `SCHED_MISSED_POLICY_REJECTED` | §9.7 | 错过任务策略拒绝执行 |
+| LOG_ | `LOG_PATH_DENIED` | `docs/LOGS.md` | 日志路径越界或未登记 |
+| LOG_ | `LOG_FILE_NOT_FOUND` | `docs/LOGS.md` | 登记日志文件不存在 |
+| LOG_ | `LOG_FILE_TOO_LARGE` | `docs/LOGS.md` | 日志文件超过 1 MiB |
 | IPC_ | `IPC_CHANNEL_UNKNOWN` | §7.2 | 通道不在白名单 |
 | IPC_ | `IPC_PAYLOAD_INVALID` | §7.2 | 请求载荷校验失败 |
 | IPC_ | `IPC_RESPONSE_INVALID` | §7.2 | 响应载荷校验失败 |

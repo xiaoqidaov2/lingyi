@@ -107,6 +107,12 @@ export type GuiService = {
   setSettings(
     payload: InvokeRequestOf<'lingyi:settings:set'>,
   ): Awaitable<InvokeResponseOf<'lingyi:settings:set'>>;
+  listLogs(
+    payload: InvokeRequestOf<'lingyi:logs:list'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:logs:list'>>;
+  readLog(
+    payload: InvokeRequestOf<'lingyi:logs:read'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:logs:read'>>;
 };
 
 /** 事件推送出口：主进程 → 渲染进程，只走两个白名单事件通道。 */
@@ -151,4 +157,6 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:asset:versions': 'assetVersions',
   'lingyi:settings:get': 'getSettings',
   'lingyi:settings:set': 'setSettings',
+  'lingyi:logs:list': 'listLogs',
+  'lingyi:logs:read': 'readLog',
 };

@@ -712,6 +712,56 @@ export const storedSettingsSchema = z.strictObject({
 });
 export type StoredSettings = z.infer<typeof storedSettingsSchema>;
 
+/* --------------------------------------------------------------------- logs */
+
+/**
+ * 只读日志视图（Issue #42、TRD §7.10A）。
+ *
+ * 通道只暴露数据根下登记过的日志/审计文件；`fileId` 是相对路径，不是任意文件路径。
+ * 读取有文件大小上限（超出拒绝，不截断伪装成功）与行数/字符上限（返回尾部并标记
+ * `truncated`）。没有清空、写入或删除通道。
+ */
+export const logAreaSchema = z.enum([
+  'settings',
+  'skill',
+  'schedule',
+  'trace',
+  'candidate',
+  'publish',
+]);
+export type LogArea = z.infer<typeof logAreaSchema>;
+
+export const logFileSummarySchema = z.strictObject({
+  /** 相对数据根的登记路径，例如 `settings-audit.jsonl`、`traces/<runId>/trace.jsonl`。 */
+  fileId: z.string().min(1).max(512),
+  area: logAreaSchema,
+  bytes: z.number().int().nonnegative(),
+  modifiedAt: z.iso.datetime(),
+});
+export type LogFileSummary = z.infer<typeof logFileSummarySchema>;
+
+export const logListRequestSchema = z.strictObject({ area: logAreaSchema.optional() });
+export type LogListRequest = z.infer<typeof logListRequestSchema>;
+
+export const logReadRequestSchema = z.strictObject({
+  fileId: z.string().min(1).max(512),
+  /** 返回尾部行数；默认 200，上限 1000。 */
+  maxLines: z.number().int().positive().max(1000).optional(),
+});
+export type LogReadRequest = z.infer<typeof logReadRequestSchema>;
+
+export const logReadResponseSchema = z.strictObject({
+  fileId: z.string().min(1).max(512),
+  area: logAreaSchema,
+  /** 已按上限裁成尾部的行；每行最多 2048 字符。 */
+  lines: z.array(z.string().max(2048)).max(1000),
+  /** 文件尾部之外还有内容，或响应字符预算截断了更早的行。 */
+  truncated: z.boolean(),
+  bytes: z.number().int().nonnegative(),
+  modifiedAt: z.iso.datetime(),
+});
+export type LogReadResponse = z.infer<typeof logReadResponseSchema>;
+
 /* ------------------------------------------------------------------- session */
 
 export const sessionViewSchema = z.strictObject({
@@ -837,6 +887,11 @@ export const IPC_INVOKE_CHANNELS = {
   },
   'lingyi:settings:get': { request: emptyRequest, response: settingsViewSchema },
   'lingyi:settings:set': { request: settingsUpdateSchema, response: settingsViewSchema },
+  'lingyi:logs:list': {
+    request: logListRequestSchema,
+    response: z.array(logFileSummarySchema).max(200),
+  },
+  'lingyi:logs:read': { request: logReadRequestSchema, response: logReadResponseSchema },
 } as const;
 
 /** event 通道：只允许主进程 → 渲染进程。 */
@@ -858,7 +913,7 @@ export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannel
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
 const CHANNEL_NAME_PATTERN =
-  /^lingyi:(session|goal|record|run|candidate|auth|capability|budget|schedule|activity|runtime-config|asset|settings):[a-z][A-Za-z]*$/;
+  /^lingyi:(session|goal|record|run|candidate|auth|capability|budget|schedule|activity|runtime-config|asset|settings|logs):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);
