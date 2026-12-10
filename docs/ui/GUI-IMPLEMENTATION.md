@@ -95,13 +95,13 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 | # | 设计稿 | 实现 | 原因 |
 |---|---|---|---|
-| 1 | 组件映射 shadcn/ui（Radix + Tailwind） | 首版用原生语义元素 + 手写 CSS 皮肤，组件命名与设计清单一一对应 | PRD §16 未列 Radix/Tailwind 为允许依赖；引入需先修订依赖表。令牌与结构按设计稿，替换为 Radix 时只换实现不换样式 |
+| 1 | 组件映射 shadcn/ui（Radix + Tailwind） | 首版用原生语义元素 + 手写 CSS 皮肤，组件命名与设计清单一一对应；未安装 shadcn/Radix/Tailwind | 渲染层当前是无打包器的手写模块注册表（`scripts/build/prepare-gui.mjs` 只注册 React/ReactDOM/Scheduler），Radix 的传递依赖无法加载；静态渲染测试也缺 DOM 环境，Portaled 组件（Dialog/DropdownMenu/Tooltip）无法直接纳入。原记录误写为「PRD §16 未列」：PRD §14 技术栈表已把 shadcn/ui（Radix + Tailwind，MIT）列为 G4 组件；是否按 PRD 迁移待确认。令牌与结构按设计稿，替换为 Radix 时只换实现不换样式 |
 | 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
 | 5 | 资源/版本/日志/设置 Sheet | 只保留入口按钮，不打开 Sheet | TRD §7.10A：入口无完整通道时不得进入首版（定时任务已有 `schedule:list/create/cancel`，走右栏「管理」） |
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
-| 7 | 录制控制条 | 未实现（模式切换禁用态已就位） | TRD §7.12 #11 未定稿 |
+| 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
 
 ## 6. 复现
 
