@@ -7,6 +7,7 @@ import { LingyiError } from '../contracts/errors.js';
 import type { RunEventBatch } from '../contracts/ipc.js';
 import { WindowsDevice } from '../device/windows/windows-device.js';
 import { createModelRuntime, loadOpenAICompletions, PI_AI_VERSION } from '../model/runtime.js';
+import { externalUrlHost, isAllowedExternalUrl } from './external-links.js';
 import { serveFrame } from './frame-protocol.js';
 import { createRouter } from './ipc/router.js';
 import { isAllowedRendererNavigation } from './navigation.js';
@@ -18,7 +19,8 @@ import { RealGuiService } from './services/real-service.js';
  * Electron 主进程（TRD §7.1）：安全默认值 + 白名单 IPC + 只加载本地页面。
  *
  * - `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`
- * - `will-navigate` 只放行 renderer 目录内的 `file://` 页面，`setWindowOpenHandler` 一律拒绝新窗口
+ * - `will-navigate` 只放行 renderer 目录内的 `file://` 页面；`setWindowOpenHandler` 不开新窗口，
+ *   仅把白名单（`external-links`）内的 HTTPS 外链交给系统浏览器
  * - 单实例锁：第二次启动聚焦已有窗口
  *
  * 服务选择（Issue #27）：
@@ -94,7 +96,8 @@ function createWindow(options: MainWindowOptions = {}): BrowserWindow {
     if (!isAllowedRendererNavigation(url, allowedRoot)) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) void shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+    else console.warn(`[gui] blocked external link: ${externalUrlHost(url)}`);
     return { action: 'deny' };
   });
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
