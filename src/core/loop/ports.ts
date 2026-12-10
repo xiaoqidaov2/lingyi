@@ -8,7 +8,7 @@ import type {
   WindowState,
 } from '../../contracts/device.js';
 import type { ToolArtifactRef } from '../../contracts/model.js';
-import type { RunCheckpoint, RunEvent, RunRequest } from '../../contracts/run.js';
+import type { RunCheckpoint, RunEvent, RunRequest, WorkspaceContext } from '../../contracts/run.js';
 import type { ModelCallRecord, TraceStep } from '../../contracts/trace.js';
 import type { Assertion, AssertionResult } from '../../contracts/workflow.js';
 
@@ -85,6 +85,15 @@ export type ProbeOutcome = {
 /** Device probe chain, owned by the device layer (TRD §6.4). */
 export interface RuntimeProbe {
   run(args: { request: RunRequest; signal: AbortSignal }): Promise<ProbeOutcome>;
+}
+
+/**
+ * Workspace precheck for `work` runs (TRD §3.9A rule 2): the roots exist and are
+ * writable, `cwd` stays inside one root, and the host layer is wired. It replays
+ * no device probe and captures nothing.
+ */
+export interface WorkspaceProbe {
+  run(args: { workspace: WorkspaceContext; signal: AbortSignal }): Promise<void>;
 }
 
 export type AuthorizationRequest = {

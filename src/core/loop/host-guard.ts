@@ -33,18 +33,26 @@ function insideRoot(candidate: string, root: string): boolean {
 }
 
 /** 路径是否落在任一允许根内（纯词法）。空根列表一律拒绝。 */
-export function isInsideAllowedRoots(target: string, allowedRoots: readonly string[]): boolean {
+export function isInsideAllowedRoots(
+  target: string,
+  allowedRoots: readonly string[],
+  cwd?: string,
+): boolean {
   if (target.trim() === '') return false;
   if (DEVICE_PATH_PREFIX.test(target)) return false;
-  return allowedRoots.some((root) => insideRoot(target, root));
+  return allowedRoots.some((root) => {
+    const candidate = cwd === undefined ? target : flavorFor(root).resolve(cwd, target);
+    return insideRoot(candidate, root);
+  });
 }
 
 /** 路径围栏预检。未声明允许根时 fail-closed：任何文件动作都拒绝。 */
 export function checkPathFence(
   path: string,
   allowedRoots: readonly string[] | undefined,
+  cwd?: string,
 ): HostGuardRejection | undefined {
-  if (isInsideAllowedRoots(path, allowedRoots ?? [])) return undefined;
+  if (isInsideAllowedRoots(path, allowedRoots ?? [], cwd)) return undefined;
   return { check: 'path_fence', code: ERROR.DEVICE_PATH_ESCAPE, detail: 'out_of_root' };
 }
 

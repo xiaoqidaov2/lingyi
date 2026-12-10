@@ -1194,7 +1194,7 @@ function rerunCliPorts(args: {
   clock: Clock;
   events: LoopEventSink;
   mock: MockDevice;
-  fingerprint: RunProgress['envFingerprint'];
+  fingerprint: NonNullable<RunProgress['envFingerprint']>;
 }): CliPorts {
   const outcome: ProbeOutcome = {
     inputMode: 'post_message',

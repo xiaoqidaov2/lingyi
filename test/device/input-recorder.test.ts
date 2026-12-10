@@ -201,7 +201,7 @@ function stopEvent(reason: 'hotkey' | 'stop_file' | 'window_lost'): HookEvent {
   return { t: 'stop', reason, dropped: 0, at: ISO(START_AT) };
 }
 
-function envFor(): Trace['env'] {
+function envFor(): NonNullable<Trace['env']> {
   return {
     schemaVersion: 1,
     gameProfileRef: GAME_REF,
@@ -304,6 +304,7 @@ test('录制：真实事件流 → tap/key/wait → trace.json + trace.jsonl，�
   assert.ok(Math.abs((tap.target.x ?? 0) - 0.3) < 0.01);
   for (const step of trace.steps) {
     assert.ok((step.action.until?.length ?? 0) > 0, `step ${step.seq} has no postcondition`);
+    assert.ok(step.beforeFrame !== undefined);
     assert.ok(step.beforeFrame.relPath.startsWith('blobs/sha256/'));
     assert.ok(step.afterFrame !== undefined);
   }
@@ -316,6 +317,7 @@ test('录制：真实事件流 → tap/key/wait → trace.json + trace.jsonl，�
   // 帧真的落盘且校验和一致。
   const frameDir = path.join(path.dirname(result.tracePath), 'frames');
   for (const step of trace.steps) {
+    assert.ok(step.beforeFrame !== undefined);
     const bytes = await readFile(path.join(frameDir, step.beforeFrame.relPath));
     assert.equal(createHash('sha256').update(bytes).digest('hex'), step.beforeFrame.sha256);
   }
@@ -517,6 +519,7 @@ test('稳定帧端口：用 screenshotStable，超时帧计入 unsettled', async
   const trace = traceSchema.parse(JSON.parse(await readFile(result.tracePath, 'utf8')));
   const firstStep = trace.steps[0];
   assert.ok(firstStep !== undefined);
+  assert.ok(firstStep.beforeFrame !== undefined);
   // 稳定帧带出来的 stable/observedChange/polls 不能漏进 Trace 的帧引用校验。
   assert.equal('stable' in firstStep.beforeFrame, false);
 });

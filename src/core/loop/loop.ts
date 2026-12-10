@@ -1,19 +1,22 @@
 import type { FrameRef, RelPoint, SideEffectLevel, TerminalState } from '../../contracts/common.js';
 import type {
   DevicePort,
+  EnvFingerprint,
   Frame,
   InputDispatchResult,
   InputOptions,
   WindowState,
 } from '../../contracts/device.js';
 import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
-import type { FileReadResult, HostPolicy, HostPort } from '../../contracts/host.js';
+import type { FileReadResult, HostAction, HostPolicy, HostPort } from '../../contracts/host.js';
+import { HOST_ACTION_KINDS } from '../../contracts/host.js';
 import type {
   ActOutput,
   AgentAction,
   AnchorHit,
   ConstraintsLayer,
   GoalLayer,
+  HistoryLayer,
   ModelPort,
   OcrHit,
   SkillLayer,
@@ -37,8 +40,9 @@ import type {
   RunStepCounts,
   StateLedger,
   VerifyResult,
+  WorkspaceContext,
 } from '../../contracts/run.js';
-import type { RecordedAction, RecordedTarget } from '../../contracts/trace.js';
+import type { RecordedAction, RecordedTarget, TraceHostAction } from '../../contracts/trace.js';
 import type { Assertion, AssertionResult, TargetAnchor } from '../../contracts/workflow.js';
 import { type BudgetExhaustedBy, BudgetMeter } from './budget.js';
 import {
@@ -51,7 +55,13 @@ import type { LoopControlChannel, StepCancelRequest } from './control.js';
 import { checkPathFence, checkShellCommand } from './host-guard.js';
 import { ledgerDigest, sha256, stableStringify } from './integrity.js';
 import { NoProgressDetector } from './no-progress.js';
-import type { ArtifactStore, LoopPorts, ProbeOutcome, WindowStateQuery } from './ports.js';
+import type {
+  ArtifactStore,
+  LoopPorts,
+  ProbeOutcome,
+  WindowStateQuery,
+  WorkspaceProbe,
+} from './ports.js';
 import {
   isTerminalState,
   nextState,
@@ -131,10 +141,12 @@ export type LoopDependencies = {
   observer: ObservationPort;
   /** 通用执行端口（TRD §5.13）；未注入时 host 动作在护栏被拒，不会静默成功。 */
   host?: HostPort;
+  /** `work` runs only: the filesystem workspace precheck (TRD §3.9A rule 2). */
+  workspaceProbe?: WorkspaceProbe;
   /** Full tool output store; the model only receives a bounded excerpt. */
   artifacts?: ArtifactStore;
-  /** 通用执行层的允许根；未声明时文件动作 fail-closed。 */
-  hostPolicy?: Pick<HostPolicy, 'allowedRoots'>;
+  /** 通用执行层的允许根与相对路径起点；未声明时文件动作 fail-closed。 */
+  hostPolicy?: Pick<HostPolicy, 'allowedRoots' | 'cwd'>;
   /** Read-only window query; defaults to `device.queryWindowState()`. */
   windowState?: WindowStateQuery;
   /** Runtime side-effect escalation (TRD §4.4); defaults to the action kind floor. */
@@ -172,6 +184,10 @@ export type LoopRunOptions = {
   trajectoryLimit?: number;
   systemPolicy?: string;
   skill?: SkillLayer;
+  /** Earlier rounds of this session (TRD §4.9); window modes leave it empty. */
+  history?: HistoryLayer;
+  /** `work` only: the workspace the composition root built from the allowed roots. */
+  workspace?: WorkspaceContext;
   /** 服务层控制面；未注入时循环仍可独立运行（CLI、测试）。 */
   control?: LoopControlChannel;
   /** 运行中进度（每轮提交、暂停/恢复、结束前）；服务层据此拼 runSnapshot。 */
@@ -354,6 +370,16 @@ const EXPLORATORY_TOOLS: ReadonlySet<ToolName> = new Set([
   'done',
 ]);
 
+/**
+ * `work` tool whitelist (TRD §3.9A rule 4): the fourteen host actions plus
+ * `done`. Game actions need a bound window, so they are unknown tools here.
+ */
+export const WORK_TOOL_NAMES: readonly ToolName[] = [...HOST_ACTION_KINDS, 'done'];
+
+const WORK_TOOL_ALLOWED: Readonly<Record<string, true>> = Object.fromEntries(
+  WORK_TOOL_NAMES.map((kind) => [kind, true]),
+) as Record<string, true>;
+
 const SIDE_EFFECT_RANK: Record<SideEffectLevel, number> = {
   readOnly: 0,
   reversible: 1,
@@ -415,6 +441,65 @@ function defaultSideEffect(action: AgentAction): SideEffectLevel {
     HOST_ACTION_FLOOR[action.kind] ??
     (action.sideEffect === 'readOnly' ? 'reversible' : action.sideEffect);
   return SIDE_EFFECT_RANK[action.sideEffect] > SIDE_EFFECT_RANK[floor] ? action.sideEffect : floor;
+}
+
+/** The stable system-policy prefix of a work run: roots and approval floor. */
+export function workSystemPolicy(workspace: WorkspaceContext | undefined): string {
+  if (workspace === undefined) return 'Work mode: no workspace context.';
+  return [
+    `Workspace root: ${workspace.root}`,
+    `Working directory: ${workspace.cwd}`,
+    'Relative file paths and shell commands start at the working directory.',
+    `Allowed roots: ${workspace.allowedRoots.join(', ')}`,
+    'Approval rules: readFile, listDir, searchFiles and clipboardRead are read-only and need no approval.',
+    'writeFile, applyPatch, deletePath, movePath and shell always need a per-action approval.',
+    'launchApp, osClick and osKey also need approval. Paths outside the allowed roots are refused;',
+    'destructive shell patterns are refused.',
+    'You may create and edit files and run commands inside the workspace.',
+  ].join('\n');
+}
+
+function isHostAction(action: AgentAction): action is HostAction {
+  return (HOST_ACTION_KINDS as readonly string[]).includes(action.kind);
+}
+
+/** One Trace audit record per host action (TRD §5.5). */
+export function traceHostActionOf(
+  action: HostAction,
+  sideEffect: SideEffectLevel,
+  authorizationRef: string | undefined,
+  exitCode: number | undefined,
+): TraceHostAction {
+  const base = {
+    kind: action.kind,
+    sideEffect,
+    ...(authorizationRef === undefined ? {} : { authorizationRef }),
+  };
+  switch (action.kind) {
+    case 'shell':
+      return {
+        ...base,
+        command: action.command,
+        ...(exitCode === undefined ? {} : { exitCode }),
+      };
+    case 'launchApp':
+      return { ...base, path: action.executable };
+    case 'readFile':
+    case 'writeFile':
+    case 'applyPatch':
+    case 'deletePath':
+    case 'makeDir':
+    case 'searchFiles':
+    case 'listDir':
+      return { ...base, path: action.path };
+    case 'movePath':
+      return { ...base, path: action.from, to: action.to };
+    case 'osClick':
+    case 'osKey':
+    case 'clipboardRead':
+    case 'clipboardWrite':
+      return base;
+  }
 }
 
 function budgetDetail(exhaustedBy: BudgetExhaustedBy): string {
@@ -613,7 +698,9 @@ export async function runLoop(
   /** Set only until the first new trace step carries the segment boundary. */
   let pendingResumeMarker = resumedFrom;
   let envDigest = '';
-  let envFingerprint: RunProgress['envFingerprint'] | undefined;
+  const isWork = request.mode === 'work';
+  let envFingerprint: EnvFingerprint | undefined;
+  let workspace: WorkspaceContext | undefined;
   let lastGoalPassed = false;
   let lastVerify: VerifyResult | undefined;
   let correction: string | undefined;
@@ -654,21 +741,22 @@ export async function runLoop(
   };
 
   const publishProgress = (): void => {
-    if (envFingerprint === undefined) return;
+    if (envFingerprint === undefined && workspace === undefined) return;
     const progress: RunProgress = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       runId,
       sessionId: request.sessionId,
       mode: request.mode,
       ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
-      gameProfileRef: request.gameProfileRef,
+      ...(request.gameProfileRef === undefined ? {} : { gameProfileRef: request.gameProfileRef }),
       startedAt,
       state,
       stepId,
       modelCalls,
       steps: { ...stepCounts },
       budget: meter.snapshot(),
-      envFingerprint,
+      ...(envFingerprint === undefined ? {} : { envFingerprint }),
+      ...(workspace === undefined ? {} : { workspace }),
       pendingSideEffects: [...ledger.pendingSideEffects],
     };
     control?.publish(progress);
@@ -834,6 +922,9 @@ export async function runLoop(
   // 摘要同时作为 TrajectoryStep.brief 的一行。读取按 path+mtime+size 命中缓存。
   let lastHostSummary: string | undefined;
   let lastToolResult: ToolResult | undefined;
+  let lastHostExitCode: number | undefined;
+  /** Authorization that let the current step run, for the Trace audit record. */
+  let authorizationRef: string | undefined;
   const readCache = new Map<string, { result: FileReadResult; tool: ToolResult }>();
 
   type HostOutcome = {
@@ -922,6 +1013,7 @@ export async function runLoop(
             signal,
           );
           readCache.clear();
+          lastHostExitCode = result.exitCode ?? undefined;
           const formatted = formatShellResult(result);
           await publishToolResult(action, {
             ok: true,
@@ -1209,7 +1301,7 @@ export async function runLoop(
   const dispatchAction = async (
     action: AgentAction,
     point: RelPoint | undefined,
-    probe: ProbeOutcome,
+    probe: ProbeOutcome | undefined,
   ): Promise<DispatchOutcome> => {
     if (HOST_ACTION_FLOOR[action.kind] !== undefined) {
       const started = clock.now();
@@ -1218,6 +1310,12 @@ export async function runLoop(
       return outcome.ok
         ? { kind: 'sent', dispatchMs }
         : { kind: 'tool_failed', code: outcome.code, dispatchMs };
+    }
+    if (probe === undefined) {
+      // `done` ends a work run without any input; every other non-host action
+      // is rejected by the work whitelist before dispatch.
+      if (action.kind === 'done') return { kind: 'sent', dispatchMs: 0 };
+      throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, 'window probe outcome is missing');
     }
     let attempts = 0;
     for (;;) {
@@ -1254,11 +1352,22 @@ export async function runLoop(
   const evaluateGuard = async (
     action: AgentAction,
     anchors: readonly AnchorHit[],
-    probe: ProbeOutcome,
+    probe: ProbeOutcome | undefined,
   ): Promise<GuardOutcome> => {
     const effectiveSideEffect = deps.resolveSideEffect?.(action) ?? defaultSideEffect(action);
     const isHostAction = HOST_ACTION_FLOOR[action.kind] !== undefined;
     if (!(TOOL_NAMES as readonly string[]).includes(action.kind)) {
+      return {
+        kind: 'reject',
+        check: 'tool_whitelist',
+        code: ERROR.MODEL_TOOL_NOT_ALLOWED,
+        detail: 'unknown_tool',
+        effectiveSideEffect,
+      };
+    }
+    // TRD §3.9A rule 4: work opens the host layer plus `done`; game actions are
+    // unknown tools here, never silently downgraded.
+    if (isWork && WORK_TOOL_ALLOWED[action.kind] !== true) {
       return {
         kind: 'reject',
         check: 'tool_whitelist',
@@ -1279,16 +1388,34 @@ export async function runLoop(
       };
     }
     // 通用执行层预检（TRD §5.13）：只读词法检查，不执行命令、不碰文件系统。
-    if (action.kind === 'shell') {
-      const refusal = checkShellCommand(action.command);
-      if (refusal !== undefined) {
-        return {
-          kind: 'reject',
-          check: refusal.check,
-          code: refusal.code,
-          detail: refusal.detail,
-          effectiveSideEffect,
-        };
+    if (action.kind === 'shell' || action.kind === 'launchApp') {
+      if (action.cwd !== undefined) {
+        const refusal = checkPathFence(
+          action.cwd,
+          deps.hostPolicy?.allowedRoots,
+          deps.hostPolicy?.cwd,
+        );
+        if (refusal !== undefined) {
+          return {
+            kind: 'reject',
+            check: refusal.check,
+            code: refusal.code,
+            detail: refusal.detail,
+            effectiveSideEffect,
+          };
+        }
+      }
+      if (action.kind === 'shell') {
+        const refusal = checkShellCommand(action.command);
+        if (refusal !== undefined) {
+          return {
+            kind: 'reject',
+            check: refusal.check,
+            code: refusal.code,
+            detail: refusal.detail,
+            effectiveSideEffect,
+          };
+        }
       }
     } else if (
       action.kind === 'readFile' ||
@@ -1299,7 +1426,11 @@ export async function runLoop(
       action.kind === 'searchFiles' ||
       action.kind === 'listDir'
     ) {
-      const refusal = checkPathFence(action.path, deps.hostPolicy?.allowedRoots);
+      const refusal = checkPathFence(
+        action.path,
+        deps.hostPolicy?.allowedRoots,
+        deps.hostPolicy?.cwd,
+      );
       if (refusal !== undefined) {
         return {
           kind: 'reject',
@@ -1311,8 +1442,8 @@ export async function runLoop(
       }
     } else if (action.kind === 'movePath') {
       const refusal =
-        checkPathFence(action.from, deps.hostPolicy?.allowedRoots) ??
-        checkPathFence(action.to, deps.hostPolicy?.allowedRoots);
+        checkPathFence(action.from, deps.hostPolicy?.allowedRoots, deps.hostPolicy?.cwd) ??
+        checkPathFence(action.to, deps.hostPolicy?.allowedRoots, deps.hostPolicy?.cwd);
       if (refusal !== undefined) {
         return {
           kind: 'reject',
@@ -1325,7 +1456,7 @@ export async function runLoop(
     }
 
     let point: RelPoint | undefined;
-    if (action.kind === 'tap') {
+    if (!isWork && action.kind === 'tap') {
       const resolved = resolveTapPoint(action.target, anchors);
       if (resolved.kind === 'missing') {
         return {
@@ -1361,7 +1492,17 @@ export async function runLoop(
 
     // 通用执行动作作用于整台电脑，不依赖已绑定窗口：即使游戏还没打开，
     // `launchApp` 也必须能通过护栏，否则「自己启动游戏」永远做不到。
-    if (!isHostAction) {
+    // TRD §3.9A rule 5: work skips the window-state check entirely.
+    if (!isHostAction && !isWork) {
+      if (probe === undefined) {
+        return {
+          kind: 'reject',
+          check: 'window_state',
+          code: ERROR.ENVIRONMENT_UNSUPPORTED,
+          detail: 'workspace_unavailable',
+          effectiveSideEffect,
+        };
+      }
       const windowQuery: WindowStateQuery =
         deps.windowState ?? ((): Promise<WindowState> => device.queryWindowState());
       const window = await raceAbort(windowQuery(), signal);
@@ -1410,37 +1551,85 @@ export async function runLoop(
 
   // ---------------------------------------------------------------- probing
 
-  let probe: ProbeOutcome;
-  try {
-    probe = await raceAbort(ports.probe.run({ request, signal }), signal);
-  } catch (error) {
-    if (isAbort(error, signal)) return abortNow();
+  let probe: ProbeOutcome | undefined;
+  if (isWork) {
+    // TRD §3.9A rule 2: only a workspace precheck, no launch, bind or probe.
+    try {
+      const context = options.workspace;
+      if (context === undefined) {
+        throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, 'work run has no workspace context', {
+          detail: 'workspace_unavailable',
+        });
+      }
+      if (deps.host === undefined) {
+        throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, 'host port is not wired', {
+          detail: 'workspace_unavailable',
+        });
+      }
+      if (deps.workspaceProbe === undefined) {
+        throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, 'workspace probe is not wired', {
+          detail: 'workspace_unavailable',
+        });
+      }
+      await raceAbort(deps.workspaceProbe.run({ workspace: context, signal }), signal);
+      workspace = context;
+      envDigest = sha256(stableStringify(workspace));
+    } catch (error) {
+      if (isAbort(error, signal)) return abortNow();
+      move('start');
+      move('probe_failed', undefined, messageOf(error));
+      return finish('Failed', messageOf(error), codeOf(error) ?? ERROR.ENVIRONMENT_UNSUPPORTED);
+    }
     move('start');
-    move('probe_failed', undefined, messageOf(error));
-    return finish('Failed', messageOf(error), codeOf(error) ?? ERROR.ENVIRONMENT_UNSUPPORTED);
-  }
+    emit({
+      ...base(),
+      type: 'run.started',
+      mode: request.mode,
+      ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
+      ...(request.modelProfileId === undefined ? {} : { modelProfileId: request.modelProfileId }),
+      budgetPolicy: request.budget,
+      workspace,
+      ...(resumedFrom === undefined ? {} : { resumedFrom }),
+    });
+    emit({
+      ...base(),
+      type: 'workspace.ready',
+      root: workspace.root,
+      cwd: workspace.cwd,
+      allowedRoots: [...workspace.allowedRoots],
+    });
+  } else {
+    try {
+      probe = await raceAbort(ports.probe.run({ request, signal }), signal);
+    } catch (error) {
+      if (isAbort(error, signal)) return abortNow();
+      move('start');
+      move('probe_failed', undefined, messageOf(error));
+      return finish('Failed', messageOf(error), codeOf(error) ?? ERROR.ENVIRONMENT_UNSUPPORTED);
+    }
 
-  move('start');
-  envDigest = sha256(stableStringify(probe.envFingerprint));
-  envFingerprint = probe.envFingerprint;
-  emit({
-    ...base(),
-    type: 'run.started',
-    mode: request.mode,
-    ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
-    ...(request.modelProfileId === undefined ? {} : { modelProfileId: request.modelProfileId }),
-    budgetPolicy: request.budget,
-    envFingerprint: probe.envFingerprint,
-    ...(resumedFrom === undefined ? {} : { resumedFrom }),
-  });
-  emit({
-    ...base(),
-    type: 'probe.completed',
-    inputMode: probe.inputMode,
-    captureMode: probe.captureMode,
-    cacheHit: probe.cacheHit,
-    evidenceRefs: probe.evidenceRefs,
-  });
+    move('start');
+    envDigest = sha256(stableStringify(probe.envFingerprint));
+    envFingerprint = probe.envFingerprint;
+    emit({
+      ...base(),
+      type: 'run.started',
+      mode: request.mode,
+      ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
+      ...(request.modelProfileId === undefined ? {} : { modelProfileId: request.modelProfileId }),
+      budgetPolicy: request.budget,
+      envFingerprint: probe.envFingerprint,
+      ...(resumedFrom === undefined ? {} : { resumedFrom }),
+    });
+    emit({
+      ...base(),
+      type: 'probe.completed',
+      inputMode: probe.inputMode,
+      captureMode: probe.captureMode,
+      cacheHit: probe.cacheHit,
+      evidenceRefs: probe.evidenceRefs,
+    });
+  }
   try {
     // A resumed run must not rewrite the recovery point with `traceSeq: 0`;
     // the next committed step writes the first checkpoint of the new segment.
@@ -1464,6 +1653,8 @@ export async function runLoop(
     waiting = false;
     currentSideEffect = 'readOnly';
     appliedCorrection = undefined;
+    lastHostExitCode = undefined;
+    authorizationRef = undefined;
     const roundStartedAt = timestamp();
     const roundStartMs = clock.now();
 
@@ -1471,15 +1662,22 @@ export async function runLoop(
     if (pausedBetweenSteps === 'cancelled') return abortNow();
 
     // 1. Observing
-    let frame: Frame;
-    let frameRef: FrameRef;
+    let frame: Frame | undefined;
+    let frameRef: FrameRef | undefined;
     let read: ObservationRead;
     let goalEvaluation: { passed: boolean; results: AssertionResult[] };
     try {
-      frame = await raceAbort(device.screenshot({ signal }), signal);
-      frameRef = await raceAbort(ports.frames.put(frame), signal);
-      read = await raceAbort(observer.read({ request, frame, ledger, signal }), signal);
-      goalEvaluation = await evaluate(request.goalAssertions, frame);
+      if (isWork) {
+        // TRD §3.9A rule 3: no screenshot, no lock, no frame; empty observations.
+        read = { anchors: [], ocr: [], ledger, ledgerDiff: [] };
+        goalEvaluation = { passed: false, results: [] };
+      } else {
+        if (probe === undefined) throw new Error('window probe outcome is missing');
+        frame = await raceAbort(device.screenshot({ signal }), signal);
+        frameRef = await raceAbort(ports.frames.put(frame), signal);
+        read = await raceAbort(observer.read({ request, frame, ledger, signal }), signal);
+        goalEvaluation = await evaluate(request.goalAssertions ?? [], frame);
+      }
     } catch (error) {
       if (isAbort(error, signal)) return abortNow();
       move('observation_completed', undefined, `observation failed: ${messageOf(error)}`);
@@ -1488,18 +1686,20 @@ export async function runLoop(
     }
     ledger = { ...read.ledger, pendingSideEffects: [...ledger.pendingSideEffects] };
     lastGoalPassed = goalEvaluation.passed;
-    history.push({
-      stepId,
-      frame: frameRef,
-      anchors: read.anchors,
-      ocr: read.ocr,
-      assertions: goalEvaluation.results,
-      ledgerDiff: read.ledgerDiff,
-    });
+    if (frameRef !== undefined) {
+      history.push({
+        stepId,
+        frame: frameRef,
+        anchors: read.anchors,
+        ocr: read.ocr,
+        assertions: goalEvaluation.results,
+        ledgerDiff: read.ledgerDiff,
+      });
+    }
     emit({
       ...base(),
       type: 'observe.completed',
-      frameRef,
+      ...(frameRef === undefined ? {} : { frameRef }),
       assertions: goalEvaluation.results,
       ledgerDiff: read.ledgerDiff,
     });
@@ -1532,7 +1732,7 @@ export async function runLoop(
       };
       decisionSource = 'human';
       move('decision_ready', undefined, `budget exhausted before deciding`);
-    } else if (request.mode !== 'explore') {
+    } else if (request.mode !== 'explore' && !isWork) {
       const replay = deps.replay;
       if (replay === undefined) {
         move('decision_parse_failed', undefined, 'replay source missing');
@@ -1572,18 +1772,22 @@ export async function runLoop(
       });
       move('decision_ready');
     } else {
+      const decisionTools: readonly ToolName[] = isWork ? WORK_TOOL_NAMES : TOOL_NAMES;
       const constraints: ConstraintsLayer = {
         systemPolicy:
-          options.systemPolicy ?? 'Execute only structured actions that pass every guard check.',
+          options.systemPolicy ??
+          (isWork
+            ? workSystemPolicy(workspace)
+            : 'Execute only structured actions that pass every guard check.'),
         dangerousElements: [],
-        tools: [...TOOL_NAMES],
+        tools: [...decisionTools],
         budget: request.budget,
         budgetRemaining: meter.remaining(),
       };
       const goal: GoalLayer = {
         goalText: request.goal.text,
         taskGoalType: request.goal.taskGoalType ?? request.mode,
-        goalAssertions: request.goalAssertions,
+        goalAssertions: request.goalAssertions ?? [],
         authorizations: request.authorizationRefs,
       };
       let assembled: ContextResult;
@@ -1598,13 +1802,14 @@ export async function runLoop(
           skill: options.skill ?? { sections: [] },
           ledger,
           latest: {
-            frame: frameRef,
+            frame: frameRef ?? null,
             anchors: read.anchors,
             ocr: read.ocr,
             assertions: goalEvaluation.results,
-            capturedAt: frame.capturedAt,
+            capturedAt: frame?.capturedAt ?? timestamp(),
           },
           history,
+          ...(options.history === undefined ? {} : { sessionHistory: options.history }),
           trajectory: {
             steps: trajectorySteps.slice(-trajectoryLimit),
             summaries: [],
@@ -1636,8 +1841,9 @@ export async function runLoop(
         output = await raceWithTimeout(
           model.act(
             {
+              mode: request.mode,
               package: assembled.package,
-              tools: [...TOOL_NAMES],
+              tools: [...decisionTools],
               budgetRemaining: meter.remaining(),
               ...(lastVerify === undefined ? {} : { lastResult: lastVerify }),
             },
@@ -1788,6 +1994,7 @@ export async function runLoop(
           : { workflowVersion: request.workflowRef.version }),
       });
       if (granted) {
+        authorizationRef = authId;
         move('authorization_granted');
         // The window can change while the card is open; re-check before input.
         // Host actions do not target the bound window, so nothing to re-check.
@@ -1865,7 +2072,8 @@ export async function runLoop(
           emit({
             ...base(),
             type: 'action.dispatched',
-            inputMode: probe.inputMode,
+            // work has no device input mode; only window runs report one.
+            ...(probe === undefined ? {} : { inputMode: probe.inputMode }),
             sideEffect: effectiveSideEffect,
             dispatchMs: dispatch.dispatchMs,
           });
@@ -1927,50 +2135,57 @@ export async function runLoop(
         status = 'interrupted';
       }
       try {
-        if (action.kind === 'tap' || action.kind === 'key' || action.kind === 'wait') {
-          waiting = true;
-          if (settleMs > 0) await raceAbort(device.wait(settleMs, stepSignal()), stepSignal());
-          // 动作后立即截图会拍到重绘中的旧帧（红箭头问题的根源）。
-          // 等画面先变化、再连续两帧相同才当作后置帧；超时则用最后一帧并留痕。
-          if (stableFrameTimeoutMs > 0) {
-            const settled = await raceAbort(
-              device.screenshotStable({
-                timeoutMs: stableFrameTimeoutMs,
-                signal: stepSignal(),
-                ...(options.stableFramePollIntervalMs !== undefined
-                  ? { pollIntervalMs: options.stableFramePollIntervalMs }
-                  : {}),
-              }),
-              stepSignal(),
-            );
-            // 帧存储只接受纯 Frame（严格校验），稳定判定单独走 verify.frameStability。
-            const { stable, observedChange, polls, elapsedMs, ...plainFrame } = settled;
-            verifyFrame = plainFrame;
-            frameStability = { stable, observedChange, polls, elapsedMs };
-          } else {
-            verifyFrame = await raceAbort(
-              device.screenshot({ signal: stepSignal() }),
-              stepSignal(),
-            );
-          }
-          afterFrameRef = await raceAbort(ports.frames.put(verifyFrame), signal);
+        if (isWork) {
+          // TRD §3.9A rule 7: no frame and no goal assertion. A successful tool
+          // step is a passed step; a failed one is fed back to the model next round.
+          verify = { passed: status !== 'failed', assertions: [], attempt: verifyAttempt };
         } else {
-          verifyFrame = frame;
+          if (action.kind === 'tap' || action.kind === 'key' || action.kind === 'wait') {
+            waiting = true;
+            if (settleMs > 0) await raceAbort(device.wait(settleMs, stepSignal()), stepSignal());
+            // 动作后立即截图会拍到重绘中的旧帧（红箭头问题的根源）。
+            // 等画面先变化、再连续两帧相同才当作后置帧；超时则用最后一帧并留痕。
+            if (stableFrameTimeoutMs > 0) {
+              const settled = await raceAbort(
+                device.screenshotStable({
+                  timeoutMs: stableFrameTimeoutMs,
+                  signal: stepSignal(),
+                  ...(options.stableFramePollIntervalMs !== undefined
+                    ? { pollIntervalMs: options.stableFramePollIntervalMs }
+                    : {}),
+                }),
+                stepSignal(),
+              );
+              // 帧存储只接受纯 Frame（严格校验），稳定判定单独走 verify.frameStability。
+              const { stable, observedChange, polls, elapsedMs, ...plainFrame } = settled;
+              verifyFrame = plainFrame;
+              frameStability = { stable, observedChange, polls, elapsedMs };
+            } else {
+              verifyFrame = await raceAbort(
+                device.screenshot({ signal: stepSignal() }),
+                stepSignal(),
+              );
+            }
+            afterFrameRef = await raceAbort(ports.frames.put(verifyFrame), signal);
+          } else {
+            verifyFrame = frame;
+          }
+          if (verifyFrame === undefined) throw new Error('verification frame is missing');
+          const assertionsToCheck =
+            action.kind === 'done'
+              ? (request.goalAssertions ?? [])
+              : // 通用执行层的 expectedPost 可选；缺省视为无断言要验。
+                (action.expectedPost ?? []);
+          waiting = true;
+          const evaluation = await evaluate(assertionsToCheck, verifyFrame, stepSignal());
+          verify = {
+            passed: evaluation.passed,
+            assertions: evaluation.results,
+            attempt: verifyAttempt,
+            ...(frameStability === undefined ? {} : { frameStability }),
+          };
+          if (!evaluation.passed) status = 'failed';
         }
-        const assertionsToCheck =
-          action.kind === 'done'
-            ? request.goalAssertions
-            : // 通用执行层的 expectedPost 可选；缺省视为无断言要验。
-              (action.expectedPost ?? []);
-        waiting = true;
-        const evaluation = await evaluate(assertionsToCheck, verifyFrame, stepSignal());
-        verify = {
-          passed: evaluation.passed,
-          assertions: evaluation.results,
-          attempt: verifyAttempt,
-          ...(frameStability === undefined ? {} : { frameStability }),
-        };
-        if (!evaluation.passed) status = 'failed';
       } catch (error) {
         if (isAbort(error, signal)) return abortNow();
         if (stepAborted()) {
@@ -2047,6 +2262,10 @@ export async function runLoop(
     else if (status === 'interrupted') stepCounts.interrupted += 1;
     else stepCounts.failed += 1;
     let traceSeq = ports.trace.seq + 1;
+    const hostAudit =
+      acted && isHostAction(action)
+        ? traceHostActionOf(action, effectiveSideEffect, authorizationRef, lastHostExitCode)
+        : undefined;
     try {
       traceSeq = await raceAbort(
         ports.trace.appendStep({
@@ -2054,13 +2273,15 @@ export async function runLoop(
           ...(pendingResumeMarker === undefined ? {} : { resumedFrom: pendingResumeMarker }),
           startedAt: roundStartedAt,
           durationMs: Math.max(0, clock.now() - roundStartMs),
-          beforeFrame: frameRef,
+          ...(frameRef === undefined ? {} : { beforeFrame: frameRef }),
           ...(afterFrameRef === undefined ? {} : { afterFrame: afterFrameRef }),
           action: toRecordedAction(action, rejectedByGuard),
           assertionResults: verify.assertions,
           ...(traceLedgerDiff(read.ledgerDiff) === undefined
             ? {}
             : { ledgerDiff: traceLedgerDiff(read.ledgerDiff) }),
+          ...(hostAudit === undefined ? {} : { hostAction: hostAudit }),
+          ...(lastToolResult === undefined ? {} : { toolResult: lastToolResult }),
           status,
           ...(appliedCorrection === undefined ? {} : { correction: appliedCorrection.text }),
         }),
@@ -2114,10 +2335,15 @@ export async function runLoop(
 
     let goalPassed = false;
     if (acted && action.kind === 'done') {
+      if (isWork) {
+        // TRD §3.9A rule 7: `done` ends the run but proves nothing on screen.
+        move('goal_asserted');
+        return finish('Done', 'unverified_work_completion');
+      }
       goalPassed = verify.passed;
-    } else if (verifyFrame !== undefined) {
+    } else if (!isWork && verifyFrame !== undefined) {
       try {
-        goalPassed = (await evaluate(request.goalAssertions, verifyFrame)).passed;
+        goalPassed = (await evaluate(request.goalAssertions ?? [], verifyFrame)).passed;
       } catch (error) {
         if (isAbort(error, signal)) return abortNow();
         move('unrecoverable', undefined, messageOf(error));
@@ -2146,7 +2372,8 @@ export async function runLoop(
     }
 
     // interrupted 步骤不计入无进展步数，也不重置计数（TRD §4.3）。
-    if (!interrupted) {
+    // TRD §3.9A rule 7: no-progress detection is off in work (no game ledger).
+    if (!isWork && !interrupted) {
       const verdict = detector.observe(
         {
           stepId,

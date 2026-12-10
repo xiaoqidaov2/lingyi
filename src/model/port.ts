@@ -1,4 +1,10 @@
-import type { AssistantMessage, Context, ImageContent, TextContent } from '@earendil-works/pi-ai';
+import type {
+  AssistantMessage,
+  Context,
+  ImageContent,
+  Message,
+  TextContent,
+} from '@earendil-works/pi-ai';
 import { hasApi } from '@earendil-works/pi-ai';
 import type { FrameRef } from '../contracts/common.js';
 import { ERROR, LingyiError } from '../contracts/errors.js';
@@ -13,7 +19,12 @@ import type {
   SummaryOutput,
   Usage,
 } from '../contracts/model.js';
-import { buildSummaryText, buildSystemPrompt, buildUserText } from './prompt.js';
+import {
+  buildHistoryMessages,
+  buildSummaryText,
+  buildSystemPrompt,
+  buildUserText,
+} from './prompt.js';
 import type { ModelChoice, ModelRuntime } from './runtime.js';
 
 /**
@@ -109,6 +120,31 @@ function asActionObject(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/**
+ * A history turn rendered as an assistant message. It is not a real prior model
+ * reply: the fields are placeholders so the endpoint sees the standard shape,
+ * and the text says it was organized from that round's Trace.
+ */
+function historyAssistantMessage(text: string, timestamp: number): AssistantMessage {
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: 'openai-completions',
+    provider: 'history',
+    model: 'history',
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'stop',
+    timestamp,
+  };
+}
+
 export class PiModelPort implements ModelPort {
   readonly profile: ModelProfile;
   private readonly runtime: ModelRuntime;
@@ -170,9 +206,26 @@ export class PiModelPort implements ModelPort {
       }
     }
 
+    const now = Date.now();
+    const historyMessages: Message[] = [];
+    buildHistoryMessages(input.package.history).forEach((message, index) => {
+      historyMessages.push(
+        message.role === 'user'
+          ? { role: 'user', content: message.text, timestamp: now + index }
+          : historyAssistantMessage(message.text, now + index),
+      );
+    });
+    const messages: Message[] = [
+      ...historyMessages,
+      { role: 'user', content: userContent, timestamp: now + historyMessages.length },
+    ];
+    const currentUserIndex = messages.length - 1;
     const context: Context = {
-      systemPrompt: buildSystemPrompt(input.tools),
-      messages: [{ role: 'user', content: userContent, timestamp: Date.now() }],
+      systemPrompt: buildSystemPrompt(input.tools, {
+        mode: input.mode,
+        systemPolicy: input.package.constraints.systemPolicy,
+      }),
+      messages,
     };
 
     const attempts = 1 + opts.parseRetries;
@@ -201,9 +254,9 @@ export class PiModelPort implements ModelPort {
           { detail: 'structured_output_unsupported' },
         );
       }
-      // 重试时明确要求只输出 JSON（不改历史，避免把错误示例喂回去）。
+      // 重试时明确要求只输出 JSON（只改当前 user，历史消息保持原样）。
       const retryText = `${text}\n\nYour previous reply was not valid JSON. Reply with the JSON object only.`;
-      context.messages[0] = {
+      context.messages[currentUserIndex] = {
         role: 'user',
         content:
           typeof userContent === 'string'

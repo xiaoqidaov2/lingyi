@@ -1617,11 +1617,13 @@ export class RealGuiService implements GuiService {
 
     const steps = this.stepCounts(payload.runId, extras.terminated.steps);
     const report = {
-      schemaVersion: 1 as const,
+      schemaVersion: 2 as const,
       runId: payload.runId,
       sessionId: session.sessionId,
       mode: session.mode,
-      gameProfileRef: extras.gameProfileRef,
+      ...(started.event.workspace === undefined
+        ? { gameProfileRef: extras.gameProfileRef }
+        : { workspace: started.event.workspace }),
       startedAt: extras.startedAt,
       endedAt: extras.terminated.endedAt,
       terminal: extras.terminated.terminal,
@@ -1631,7 +1633,9 @@ export class RealGuiService implements GuiService {
       modelCalls: extras.terminated.modelCalls,
       steps,
       budget: extras.terminated.budget,
-      envFingerprint: started.event.envFingerprint,
+      ...(started.event.envFingerprint === undefined
+        ? {}
+        : { envFingerprint: started.event.envFingerprint }),
       traceRef: { traceId: payload.runId, path: extras.terminated.tracePath },
       pendingSideEffects: [...extras.terminated.pendingSideEffects],
       ...(extras.terminated.errorCode === undefined

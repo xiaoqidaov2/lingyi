@@ -385,10 +385,12 @@ function line(label: string, value: string): void {
   console.log(`  ${label.padEnd(22)} ${value}`);
 }
 
-function describeEvent(event: RunEvent): string {
+export function describeEvent(event: RunEvent): string {
   switch (event.type) {
     case 'run.started':
       return `mode=${event.mode}`;
+    case 'workspace.ready':
+      return `root=${event.root} allowedRoots=${event.allowedRoots.join('|')}`;
     case 'run.state':
       return `${event.from} -> ${event.to}${event.reason === undefined ? '' : ` (${event.reason})`}`;
     case 'probe.completed':
@@ -436,7 +438,7 @@ function describeEvent(event: RunEvent): string {
   }
 }
 
-function eventPrinter(): EventSink & { count: number } {
+export function eventPrinter(): EventSink & { count: number } {
   const sink = {
     count: 0,
     emit(event: RunEvent): void {
@@ -681,7 +683,7 @@ async function dryRun(options: RunOptions): Promise<number> {
     );
     line(
       'request',
-      `valid (mode=${request.mode}, assertions=${request.goalAssertions.length}, modelProfile=${request.modelProfileId ?? '?'})`,
+      `valid (mode=${request.mode}, assertions=${request.goalAssertions?.length ?? 0}, modelProfile=${request.modelProfileId ?? '?'})`,
     );
   }
   line('gameProfile', 'valid (schemaVersion 1)');

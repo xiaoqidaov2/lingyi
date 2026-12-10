@@ -26,6 +26,10 @@
 ## 命令
 
 ```bash
+# 没有游戏窗口也能干活的 work 模式（同一 session 连续多轮）
+node dist/src/cli/index.js work --workspace ./my-project --goal "读 package.json 并修好失败的测试" \
+  --base-url http://127.0.0.1:8080/v1 --model auto --allow-dangerous
+
 npm ci
 npm run lint
 npm run typecheck

@@ -15,25 +15,27 @@ import { isRecord } from './json.js';
  * Append-only Trace writer (TRD §3.6, §5.5). One JSONL file per trace at
  * `<dataRoot>/traces/<traceId>/trace.jsonl`; every line is an envelope:
  *
- *   { "schemaVersion": 1, "type": "step", "seq": 1, "step": { ...TraceStep } }
- *   { "schemaVersion": 1, "type": "modelCall", "seq": 1, "record": { ... } }
+ *   { "schemaVersion": 2, "type": "step", "seq": 1, "step": { ...TraceStep } }
+ *   { "schemaVersion": 2, "type": "modelCall", "seq": 1, "record": { ... } }
+ *
+ * Readers accept v1 lines (Trace v1 is read-only, TRD §3.15); writers emit v2.
  *
  * Steps own the `seq` sequence (contiguous from 1). A model-call line carries
  * the last committed step seq at write time, so a restart can read the tail and
  * continue without skipping or reusing a step number.
  */
 
-const TRACE_FORMAT_VERSION = 1;
+const TRACE_FORMAT_VERSION = 2;
 
 type StepLine = {
-  schemaVersion: typeof TRACE_FORMAT_VERSION;
+  schemaVersion: 1 | 2;
   type: 'step';
   seq: number;
   step: TraceStep;
 };
 
 type ModelCallLine = {
-  schemaVersion: typeof TRACE_FORMAT_VERSION;
+  schemaVersion: 1 | 2;
   type: 'modelCall';
   seq: number;
   record: ModelCallRecord;
@@ -240,12 +242,13 @@ function parseTraceLine(line: string, source: string): TraceLine {
       { cause },
     );
   }
-  if (!isRecord(raw) || raw.schemaVersion !== TRACE_FORMAT_VERSION) {
+  if (!isRecord(raw) || (raw.schemaVersion !== 1 && raw.schemaVersion !== TRACE_FORMAT_VERSION)) {
     throw new LingyiError(
       ERROR.CONTRACT_VALIDATION_FAILED,
       `trace line in ${source} has an unsupported format version`,
     );
   }
+  const lineVersion: 1 | 2 = raw.schemaVersion === 1 ? 1 : 2;
 
   if (raw.type === 'step') {
     const parsed = traceStepSchema.safeParse(raw.step);
@@ -264,7 +267,7 @@ function parseTraceLine(line: string, source: string): TraceLine {
       );
     }
     return {
-      schemaVersion: TRACE_FORMAT_VERSION,
+      schemaVersion: lineVersion,
       type: 'step',
       seq: parsed.data.seq,
       step: parsed.data,
@@ -288,7 +291,7 @@ function parseTraceLine(line: string, source: string): TraceLine {
       );
     }
     return {
-      schemaVersion: TRACE_FORMAT_VERSION,
+      schemaVersion: lineVersion,
       type: 'modelCall',
       seq: raw.seq,
       record: parsed.data,

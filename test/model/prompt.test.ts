@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { DecisionInput, DecisionPackage } from '../../src/contracts/model.js';
-import { buildSystemPrompt, buildUserText } from '../../src/model/prompt.js';
+import { workSystemPolicy } from '../../src/core/loop/loop.js';
+import { buildHistoryMessages, buildSystemPrompt, buildUserText } from '../../src/model/prompt.js';
 
 function decisionInput(): DecisionInput {
   const pkg: DecisionPackage = {
@@ -43,8 +44,10 @@ function decisionInput(): DecisionInput {
         },
       },
     },
+    history: { turns: [], tokens: 0, compressed: false, droppedTurns: 0 },
   };
   return {
+    mode: 'explore',
     package: pkg,
     tools: ['applyPatch', 'readFile'],
     budgetRemaining: pkg.constraints.budgetRemaining,
@@ -64,4 +67,56 @@ test('the decision message carries the latest tool result and its artifact', () 
   assert.match(text, /last tool result #step-002 shell/);
   assert.match(text, /AssertionError: expected 1 to equal 2/);
   assert.match(text, /artifact tool-results\/run-1\/step-002\/shell\.json/);
+});
+
+test('the work system prompt names the workspace and the host tool schema', () => {
+  const prompt = buildSystemPrompt(['readFile', 'applyPatch', 'shell', 'done'], {
+    mode: 'work',
+    systemPolicy: workSystemPolicy({
+      root: 'C:/work',
+      cwd: 'C:/work',
+      allowedRoots: ['C:/work'],
+    }),
+  });
+  assert.match(prompt, /C:\/work/);
+  assert.match(prompt, /"kind":"readFile"/);
+  assert.match(prompt, /"kind":"applyPatch"/);
+  assert.match(prompt, /"kind":"shell"/);
+  assert.doesNotMatch(prompt, /"kind":"tap"/);
+  assert.doesNotMatch(prompt, /"kind":"key"/);
+  assert.doesNotMatch(prompt, /You never write code/);
+  assert.match(prompt, /Approval rules/);
+});
+
+test('history messages alternate user and assistant and keep the summary in the first user turn', () => {
+  const messages = buildHistoryMessages({
+    turns: [
+      {
+        goalText: 'read package.json',
+        conclusion: { terminal: 'Done', summary: 'read it' },
+        closingReason: 'manifest is read',
+        evidence: ['{"name":"fixture"}'],
+        at: new Date(0).toISOString(),
+      },
+      {
+        goalText: 'change the script',
+        conclusion: { terminal: 'Done', summary: 'changed it' },
+        evidence: ['patched package.json'],
+        at: new Date(1).toISOString(),
+      },
+    ],
+    summary: 'earlier work',
+    tokens: 10,
+    compressed: true,
+    droppedTurns: 1,
+  });
+  assert.equal(messages.length, 4);
+  assert.equal(messages[0]?.role, 'user');
+  assert.match(messages[0]?.text ?? '', /Session summary so far:\nearlier work/);
+  assert.match(messages[0]?.text ?? '', /Round goal:\nread package\.json/);
+  assert.equal(messages[1]?.role, 'assistant');
+  assert.match(messages[1]?.text ?? '', /manifest is read/);
+  assert.match(messages[1]?.text ?? '', /fixture/);
+  assert.equal(messages[2]?.role, 'user');
+  assert.equal(messages[3]?.role, 'assistant');
 });

@@ -24,12 +24,12 @@ export type ReportExtras = {
 
 export function reportFromProgress(progress: RunProgress, extras: ReportExtras): RunReport {
   const report: RunReport = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     runId: progress.runId,
     sessionId: progress.sessionId,
     mode: progress.mode,
     ...(progress.workflowRef === undefined ? {} : { workflowRef: progress.workflowRef }),
-    gameProfileRef: progress.gameProfileRef,
+    ...(progress.gameProfileRef === undefined ? {} : { gameProfileRef: progress.gameProfileRef }),
     startedAt: progress.startedAt,
     ...(extras.endedAt === undefined ? {} : { endedAt: extras.endedAt }),
     ...(extras.terminal === undefined ? {} : { terminal: extras.terminal }),
@@ -38,7 +38,8 @@ export function reportFromProgress(progress: RunProgress, extras: ReportExtras):
     modelCalls: progress.modelCalls,
     steps: progress.steps,
     budget: progress.budget,
-    envFingerprint: progress.envFingerprint,
+    ...(progress.envFingerprint === undefined ? {} : { envFingerprint: progress.envFingerprint }),
+    ...(progress.workspace === undefined ? {} : { workspace: progress.workspace }),
     traceRef: extras.traceRef,
     pendingSideEffects: progress.pendingSideEffects,
     ...(extras.errorCode === undefined ? {} : { errorCode: extras.errorCode }),

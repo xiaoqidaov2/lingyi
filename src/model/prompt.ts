@@ -1,4 +1,5 @@
-import type { DecisionInput, SummaryInput } from '../contracts/model.js';
+import type { RunMode } from '../contracts/common.js';
+import type { DecisionInput, HistoryLayer, SummaryInput } from '../contracts/model.js';
 
 /**
  * 决策包 → 模型消息（TRD §5.5、§5.7）。
@@ -12,26 +13,53 @@ import type { DecisionInput, SummaryInput } from '../contracts/model.js';
  *   3. 只发最新一帧；历史帧不进消息（§5.5 帧去重）。
  */
 
+export type SystemPromptContext = {
+  /** `work` selects the workspace role and hides game-only action shapes. */
+  mode?: RunMode;
+  /** Project rules; in work this carries root/cwd/allowedRoots and approvals. */
+  systemPolicy?: string;
+};
+
 /** 系统提示：角色、可用工具、输出格式。 */
-export function buildSystemPrompt(tools: readonly string[]): string {
+export function buildSystemPrompt(
+  tools: readonly string[],
+  context: SystemPromptContext = {},
+): string {
+  const isWork = context.mode === 'work';
+  const role = isWork
+    ? [
+        'You work inside a local workspace on this computer through a fixed set of structured actions.',
+        'You read files, edit them with exact patches, and run commands to complete the goal.',
+      ]
+    : ['You drive a game window and the local computer through a fixed set of structured actions.'];
+  const policy =
+    context.systemPolicy === undefined
+      ? []
+      : ['Project rules:', ...context.systemPolicy.split('\n').map((line) => `  ${line}`), ''];
+  const gameShapes = isWork
+    ? ['  {"kind":"done","expectedPost":[],"sideEffect":"readOnly","reason":"why"}']
+    : [
+        'Game action shapes (every one needs expectedPost, sideEffect and reason):',
+        '  {"kind":"tap","target":{"strategy":"normalized","x":0.5,"y":0.5},"expectedPost":[],"sideEffect":"reversible","reason":"why"}',
+        '  {"kind":"key","keys":["Escape"],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+        '  {"kind":"wait","until":[{...assertion...}],"timeoutMs":3000,"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+        '  {"kind":"queryState","query":{"fields":["health"]},"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+        '  {"kind":"screenshot","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+        '  {"kind":"fetchEvidence","refs":[],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+        '  {"kind":"done","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+        '',
+      ];
   return [
-    'You drive a game window and the local computer through a fixed set of structured actions.',
+    ...role,
     'You never explain in prose.',
     '',
+    ...policy,
     'Reply with ONE JSON object and nothing else. No markdown, no prose.',
     '',
     'Available action kinds:',
     ...tools.map((tool) => `  - ${tool}`),
     '',
-    'Game action shapes (every one needs expectedPost, sideEffect and reason):',
-    '  {"kind":"tap","target":{"strategy":"normalized","x":0.5,"y":0.5},"expectedPost":[],"sideEffect":"reversible","reason":"why"}',
-    '  {"kind":"key","keys":["Escape"],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
-    '  {"kind":"wait","until":[{...assertion...}],"timeoutMs":3000,"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
-    '  {"kind":"queryState","query":{"fields":["health"]},"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
-    '  {"kind":"screenshot","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
-    '  {"kind":"fetchEvidence","refs":[],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
-    '  {"kind":"done","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
-    '',
+    ...gameShapes,
     'Host action shapes (expectedPost is optional; sideEffect and reason are required):',
     '  {"kind":"readFile","path":"…","offset":120,"limit":80,"sideEffect":"readOnly","reason":"why"}',
     '  {"kind":"searchFiles","path":"…","glob":"**/*.ts","pattern":"TODO","maxResults":50,"sideEffect":"readOnly","reason":"why"}',
@@ -42,6 +70,11 @@ export function buildSystemPrompt(tools: readonly string[]): string {
     '  {"kind":"makeDir","path":"…","sideEffect":"reversible","reason":"why"}',
     '  {"kind":"shell","command":"npm test","cwd":"…","sideEffect":"dangerous","reason":"why"}',
     '  {"kind":"listDir","path":"…","sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"launchApp","executable":"…","args":[],"sideEffect":"reversible","reason":"why"}',
+    '  {"kind":"osClick","x":100,"y":200,"button":"left","sideEffect":"reversible","reason":"why"}',
+    '  {"kind":"osKey","keys":["Enter"],"sideEffect":"reversible","reason":"why"}',
+    '  {"kind":"clipboardRead","sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"clipboardWrite","text":"…","sideEffect":"reversible","reason":"why"}',
     '',
     'Editing rules:',
     '  - Change an existing file with applyPatch. Copy oldText exactly from the current file;',
@@ -50,12 +83,16 @@ export function buildSystemPrompt(tools: readonly string[]): string {
     '  - Tool output is truncated to keep the END (test failures and stack traces).',
     '    The full result is saved in an artifact named in the result; read it back by path if needed.',
     '',
-    'Assertion shapes used by expectedPost / until:',
-    '  {"kind":"pixel","mode":"ratio","color":"#rrggbb","region":{"x":0,"y":0,"width":1,"height":1},"ratio":0.05}',
-    '  {"kind":"pixel","mode":"point","color":"#rrggbb","region":{...},"point":{"x":0.5,"y":0.5}}',
-    '  {"kind":"all","of":[...]} / {"kind":"any","of":[...]} / {"kind":"not","of":{...}}',
-    '',
-    'Coordinates are 0..1 relative to the screenshot. Never emit absolute pixels.',
+    ...(isWork
+      ? []
+      : [
+          'Assertion shapes used by expectedPost / until:',
+          '  {"kind":"pixel","mode":"ratio","color":"#rrggbb","region":{"x":0,"y":0,"width":1,"height":1},"ratio":0.05}',
+          '  {"kind":"pixel","mode":"point","color":"#rrggbb","region":{...},"point":{"x":0.5,"y":0.5}}',
+          '  {"kind":"all","of":[...]} / {"kind":"any","of":[...]} / {"kind":"not","of":{...}}',
+          '',
+          'Coordinates are 0..1 relative to the screenshot. Never emit absolute pixels.',
+        ]),
     'Pick the action that makes progress toward the goal. If the goal is already met, use done.',
   ].join('\n');
 }
@@ -177,6 +214,41 @@ export function buildUserText(input: DecisionInput): string {
   ]
     .filter((line) => line.length > 0)
     .join('\n');
+}
+
+/** One rendered history message: role plus text, mapped to the endpoint shape by the port. */
+export type HistoryMessage = { role: 'user' | 'assistant'; text: string };
+
+/**
+ * Render the session history layer as strict user/assistant alternation
+ * (TRD §4.8). The earlier-round summary is merged into the first user message;
+ * each assistant message is explicitly marked as organized from that round's
+ * Trace, never as the model's own words.
+ */
+export function buildHistoryMessages(history: HistoryLayer | undefined): HistoryMessage[] {
+  if (history === undefined || history.turns.length === 0) return [];
+  const messages: HistoryMessage[] = [];
+  history.turns.forEach((turn, index) => {
+    const prefix =
+      index === 0 && history.summary !== undefined
+        ? `Session summary so far:\n${history.summary}\n\n`
+        : '';
+    messages.push({ role: 'user', text: `${prefix}Round goal:\n${turn.goalText}` });
+    const conclusion =
+      turn.conclusion === undefined
+        ? '(this round recorded no conclusion)'
+        : `${turn.conclusion.terminal}: ${turn.conclusion.summary}`;
+    const lines = [
+      "Round result (organized from that round's Trace; background only):",
+      `  conclusion: ${conclusion}`,
+      ...(turn.closingReason === undefined ? [] : [`  closing reason: ${turn.closingReason}`]),
+      ...(turn.evidence.length === 0
+        ? ['  evidence: (none recorded)']
+        : ['  evidence:', ...turn.evidence.map((line) => `    - ${line}`)]),
+    ];
+    messages.push({ role: 'assistant', text: lines.join('\n') });
+  });
+  return messages;
 }
 
 /** 压缩请求的文本（§4.9：只写阶段叙述，不改写约束/目标/账本）。 */
