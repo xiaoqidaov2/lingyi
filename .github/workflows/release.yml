@@ -1,0 +1,33 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: node scripts/dev/fetch-ocr-models.mjs
+      - run: npm run verify
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lingyi-setup-${{ github.ref_name }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist-gui/*.exe
+            compliance/BUILD-INFO.json
+            compliance/SBOM.json
+            compliance/LGPL-COMPLIANCE.json
+            compliance/replacement-verification.json

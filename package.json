@@ -16,7 +16,7 @@
     "check:boundaries": "node scripts/check/import-boundaries.mjs",
     "check:directml": "node scripts/check/directml.mjs",
     "check:ocr": "node scripts/check/ocr-models.mjs",
-    "verify": "npm run lint && npm run typecheck && npm run check:boundaries && npm run check:directml && npm run check:faults && npm test",
+    "verify": "npm run lint && npm run typecheck && npm run check:boundaries && npm run check:faults && npm test && npm run check:directml",
     "dev:gui": "npm run build && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer-cjs.json && node scripts/build/prepare-gui.mjs && node node_modules/electron/cli.js dist/src/main/main.js",
     "dev:gui:demo": "npm run build && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer-cjs.json && node scripts/build/prepare-gui.mjs && node node_modules/electron/cli.js dist/src/main/main.js --demo",
     "start:gui": "npm run build && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer-cjs.json && node scripts/build/prepare-gui.mjs && node node_modules/electron/cli.js dist/src/main/main.js",
@@ -39,6 +39,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@electron/asar": "3.4.1",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
