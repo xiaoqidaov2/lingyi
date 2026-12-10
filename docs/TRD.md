@@ -3966,3 +3966,17 @@ TRD 冻结 §2–§3
 | 3 | 是否在 G2 前引入 CI 夜间真实窗口任务 | 回归速度与机器占用 | 首版不引入；真实窗口只在 G0/G4 人工执行 | 测试发布工程师 |
 | 4 | TRD 冻结后 PRD 变更的受理流程 | 范围与契约稳定 | 变更必须同时给出受影响 LY/NFR 与验收调整，否则不受理 | 产品 |
 
+---
+
+## 附录 A：实现状态对照（2026-12-10）
+
+本附录只记录实现状态，不改变 §8 的设计要求；正文与版本号仍为 v1.10。
+
+| 设计位置 | 设计要求 | 当前实现 |
+|---|---|---|
+| §8.8 `compliance/native-components.json` | 原生组件清单（版本、来源、许可证、哈希、获取方式） | 没有该文件；实际由 `compliance/maa-files.json`（20 个文件清单）与 `compliance/SBOM.json`（CycloneDX，32 components）落地 |
+| §8.5 `contracts/reports.ts` | `AcceptanceReport` / `PilotReport` schema | `src/contracts/` 无 `reports.ts`；验收报告由 `scripts/accept/compile.mjs`、`repair.mjs`、`pilot.mjs` 各自生成 |
+| §8.5 `artifacts/accept/<gate>/report.json` | 报告由 CI 与发布门读取 | 未入库：`artifacts/` 在 `.gitignore`，是本地/CI 产物（`g2/report.json`、`g3/report.json`、`g4/pilot-report.json`） |
+| §8.7 `npm run release:check` / `npm run compliance:check` | 单一发布检查命令 | 两个脚本不存在；发布由 `npm run package`（`check:ocr` → `build:gui` → `npm run check:replace` → `compliance` → NSIS → 产物检查）与 `npm run compliance` 组合 |
+| §8.7 `npm run build`（electron-vite） | Electron 构建走 electron-vite | 实际为 `tsc -p tsconfig.json` → `scripts/build/prepare-gui.mjs` → electron-builder |
+

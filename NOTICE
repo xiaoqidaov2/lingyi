@@ -1,0 +1,12 @@
+灵弈（LingYi）
+Copyright 2026 LingYi contributors
+
+本产品包含第三方开源组件。组件清单、版本与许可证全文见：
+
+- compliance/THIRD_PARTY_NOTICES.md
+- compliance/LICENSES.md
+- compliance/LGPL-COMPLIANCE.md
+- compliance/SBOM.json
+
+MaaFramework 及其绑定以 LGPL-3.0 分发；源码获取与替换方式见
+compliance/LGPL-COMPLIANCE.md。
