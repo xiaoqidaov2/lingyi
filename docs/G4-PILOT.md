@@ -13,9 +13,9 @@ npm ci
 npm run package
 ```
 
-`package` 依次执行：TypeScript 构建 → preload/renderer → GUI 暂存 → electron-builder
-`--dir` → DirectML/asar 检查 → `replace-check` → 合规产物生成 → electron-builder NSIS
-→ 再次 DirectML/asar 检查。
+`package` 依次执行：OCR 模型检查（`check:ocr`）→ TypeScript 构建 → preload/renderer →
+GUI 暂存 → electron-builder `--dir` → DirectML/asar 检查 → `replace-check` →
+合规产物生成 → electron-builder NSIS → 再次 DirectML/asar 检查。
 
 | 项 | 结果 |
 |---|---|
@@ -127,6 +127,9 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
   超时只记 `phase=timeout` 并继续探测，不当成功。
 - ~~GUI 固定 `recognizer: 'none'`~~（已修，`1a16323`）：`gui-runtime.json` 缺省 `maa`，
   OCR 模型缺失时以 `DEVICE_RECOGNITION_MODEL_MISSING` 显式失败；端口在 finally 释放。
+- ~~干净克隆缺少 `resources/maa/ocr` 模型~~（已由 `check:ocr` 拦住）：`npm run package`
+  构建前校验 `det.onnx`/`rec.onnx`/`keys.txt` 存在且非空，缺失即非零退出并打印
+  `node scripts/dev/fetch-ocr-models.mjs`；不再静默产出 OCR 不可用的安装包。
 - `resources/templates/` 仍为空；模板资产入口正在并入，合并后更新本节。
 - 本轮只在 Windows 11 本机做安装走查，未做 Windows 10 干净机与虚拟机验证。
 - LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。

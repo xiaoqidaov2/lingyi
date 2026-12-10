@@ -219,6 +219,7 @@ const nativeComponents = nativeFiles.map((file) => ({
   ],
 }));
 
+const REQUIRED_OCR_FILES = ['det.onnx', 'rec.onnx', 'keys.txt'];
 const runtimeAssets = [];
 if (existsSync(OCR_DIR)) {
   for (const file of walk(OCR_DIR)) {
@@ -229,6 +230,16 @@ if (existsSync(OCR_DIR)) {
     });
   }
   runtimeAssets.sort((left, right) => left.path.localeCompare(right.path));
+}
+const runtimeByName = new Map(runtimeAssets.map((asset) => [path.basename(asset.path), asset]));
+const missingOcr = REQUIRED_OCR_FILES.filter((name) => {
+  const asset = runtimeByName.get(name);
+  return asset === undefined || asset.bytes === 0;
+});
+if (missingOcr.length > 0) {
+  fail(
+    `OCR models missing or empty: ${missingOcr.join(', ')}; run node scripts/dev/fetch-ocr-models.mjs`,
+  );
 }
 
 const ocrComponents = runtimeAssets.map((asset) => ({
