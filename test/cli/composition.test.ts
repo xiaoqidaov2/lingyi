@@ -43,9 +43,11 @@ import type {
 } from '../../src/contracts/recognition.js';
 import type { RunEvent } from '../../src/contracts/run.js';
 import { runCheckpointSchema } from '../../src/contracts/run.js';
+import { skillManifestSchema } from '../../src/contracts/skill.js';
 import type { Assertion } from '../../src/contracts/workflow.js';
 import type { Clock, EventSink, ProbeOutcome } from '../../src/core/loop/ports.js';
 import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
+import { AssetStore } from '../../src/core/store/asset-store.js';
 import { DEFAULT_RERUN_BUDGET } from '../../src/core/workflow/runner.js';
 import { MockDevice } from '../../src/device/mock/mock-device.js';
 import { PiModelPort } from '../../src/model/port.js';
@@ -518,6 +520,156 @@ test('a run starts with the game closed and finishes the seven-step loop', async
     assert.ok(
       blobs.some((entry) => entry.endsWith('.png')),
       'frames are stored by hash',
+    );
+  } finally {
+    await stub.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('a run injects only the published skill that matches the goal', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-composition-skill-'));
+  const stub = await startStub();
+  const mock = new MockDevice({ clock: clock.now, acceptedModes: ['post_message'] });
+  const device = new GatedDevice(mock);
+  device.release();
+  const host = new LaunchingHost(() => undefined);
+  const events: RunEvent[] = [];
+  const sink: EventSink = {
+    emit: (event) => {
+      events.push(event);
+    },
+  };
+  const cache = new MemoryProbeCacheStore();
+  const runtime = createModelRuntime({
+    baseUrl: stub.baseUrl,
+    apiKey: 'stub-key',
+    endpointId: 'stub-endpoint',
+    imageInput: true,
+  });
+  const choices = await runtime.list();
+  const model = new PiModelPort({
+    runtime,
+    choice: runtime.select('auto', choices),
+    frameBytes: async () => undefined,
+    nextCallId: () => 'call-1',
+  });
+
+  const store = new AssetStore(dataRoot, { clock });
+  const skillA = skillManifestSchema.parse({
+    schemaVersion: 1,
+    id: 'skill-a',
+    name: 'Settings Opener',
+    description: 'Opens the settings screen.',
+    applicableGames: [GAME_REF.id],
+    taskGoalTypes: ['custom'],
+    tags: ['settings'],
+    keywords: ['open', 'settings', 'screen'],
+    version: '1.0.0',
+    author: 'fixture',
+    permissions: 'readOnlyText',
+  });
+  const skillB = skillManifestSchema.parse({
+    schemaVersion: 1,
+    id: 'skill-b',
+    name: 'Generic Checklist',
+    description: 'A generic walkthrough.',
+    applicableGames: [],
+    taskGoalTypes: [],
+    tags: [],
+    keywords: [],
+    version: '1.0.0',
+    author: 'fixture',
+    permissions: 'readOnlyText',
+  });
+  for (const [skill, body] of [
+    [skillA, '## Open settings\n\nA-BODY-MARKER: click the gear in the top bar.'],
+    [skillB, '## Never\n\nB-BODY-MARKER: this body must not reach the prompt.'],
+  ] as const) {
+    await store.save({
+      id: skill.id,
+      version: skill.version,
+      kind: 'skill',
+      files: [
+        { path: 'manifest.json', data: JSON.stringify(skill) },
+        { path: 'SKILL.md', data: body },
+      ],
+      publishBlockers: [],
+    });
+    await store.publish(skill.id, skill.version);
+  }
+
+  const config: RunConfig = {
+    dataRoot,
+    allowRoots: [dataRoot],
+    gameProfileRef: GAME_REF,
+    goal: { text: 'open the settings screen', taskGoalType: 'custom' },
+    goalAssertions: [SETTINGS_OPEN],
+    budget: { maxSteps: 5, maxDurationMs: 60_000, maxTokens: 100_000 },
+    progressFields: ['screen.settings_open'],
+    modelProfileId: model.profile.id,
+    modelTimeoutMs: 5000,
+    runId: 'run-skill-e2e',
+  };
+
+  try {
+    const outcome = await runComposition({
+      config,
+      ports: {
+        device,
+        host,
+        model,
+        recognizer: new ScreenRecognizer(mock),
+        authorization: new PolicyAuthorizationGate({ unattended: true }),
+        probeCache: cache,
+        clock,
+        events: sink,
+        createProbe: async (binding) =>
+          new DeviceRuntimeProbe({
+            device,
+            binding,
+            gameProfileRef: GAME_REF,
+            probeTargets: [PROBE_TARGET],
+            cache,
+            clock,
+            environment: {
+              hostIntegrity: 'medium',
+              gameIntegrity: 'medium',
+              displayHandleResolution: 'matched',
+              contentProtected: false,
+            },
+          }),
+      },
+      launch: {
+        executable: EXECUTABLE,
+        pollIntervalMs: 1,
+        timeoutMs: 1000,
+        readinessTimeoutMs: 1,
+      },
+      signal: new AbortController().signal,
+      sleep: async () => undefined,
+    });
+
+    assert.equal(outcome.result.terminal, 'Done');
+    assert.equal(outcome.skill.selectedSkillId, 'skill-a');
+    assert.ok(outcome.skill.sectionIds.length > 0, 'the selected body must yield sections');
+
+    const prompts = JSON.stringify(stub.chatRequests);
+    assert.match(prompts, /A-BODY-MARKER/);
+    assert.doesNotMatch(prompts, /B-BODY-MARKER/);
+
+    const audit = JSON.parse(
+      (await readFile(join(dataRoot, 'skill-selection.jsonl'), 'utf8')).trim(),
+    ) as {
+      decision: { selectedSkillId: string | null };
+      bodiesLoaded: string[];
+      selectedSections: { sectionId: string }[];
+    };
+    assert.equal(audit.decision.selectedSkillId, 'skill-a');
+    assert.deepEqual(audit.bodiesLoaded, ['skill-a']);
+    assert.deepEqual(
+      audit.selectedSections.map((section) => section.sectionId),
+      outcome.skill.sectionIds,
     );
   } finally {
     await stub.close();

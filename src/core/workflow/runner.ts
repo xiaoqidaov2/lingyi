@@ -36,6 +36,12 @@ import { type AnchorResolver, type WorkflowReplayReport, WorkflowReplaySource } 
  * established.
  */
 
+/**
+ * `taskGoalType` used for every rerun request. Skill selection reads the same
+ * goal the loop will see, so the constant lives next to the request builder.
+ */
+export const RERUN_TASK_GOAL_TYPE = 'workflow_rerun';
+
 /** Rerun parameters (TRD §5.3); `workflowRef` pins the exact published version. */
 export type WorkflowRerunInput = {
   workflow: Workflow;
@@ -183,7 +189,7 @@ export function buildRerunRequest(input: WorkflowRerunInput): RunRequest {
     schemaVersion: 1,
     sessionId: input.sessionId,
     mode: 'rerun',
-    goal: { text: input.workflow.name, taskGoalType: 'workflow_rerun' },
+    goal: { text: input.workflow.name, taskGoalType: RERUN_TASK_GOAL_TYPE },
     workflowRef: input.workflowRef,
     gameProfileRef: input.gameProfileRef,
     windowBindingId: input.windowBindingId,

@@ -3982,5 +3982,6 @@ TRD 冻结 §2–§3
 | §8.7 `npm run release:check` / `npm run compliance:check` | 单一发布检查命令 | 两个脚本不存在；发布由 `npm run package`（`check:ocr` → `build:gui` → `npm run check:replace` → `compliance` → NSIS → 产物检查）与 `npm run compliance` 组合 |
 | §8.7 `npm run build`（electron-vite） | Electron 构建走 electron-vite | 实际为 `tsc -p tsconfig.json` → `scripts/build/prepare-gui.mjs` → electron-builder；迁移与 shadcn 同批，登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5 |
 | §7.12 #5 右栏定时任务只读 | 首版 GUI 不提供调度写操作 | 已超出该默认值：右栏「管理」提供创建/取消（`schedule:create/cancel`），含 `dangerous` 的 Workflow 拒绝创建 |
+| §5.9 / LY-09 运行期 Skill 加载 | 组合根按相关性选择已发布 Skill，只加载选中正文，审计可复算 | 已实现 `src/core/skill/runtime.ts`：explore 与 rerun 两条组合根注入 `LoopRunOptions.skill`；`<dataRoot>/skill-selection.jsonl` 每次运行追加一行 |
 | PRD §14 G4 组件/状态（shadcn、zustand） | shadcn/ui（Radix + Tailwind）、zustand | 均未引入；界面为手写 React + `useReducer`，偏差与迁移窗口登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5 |
 

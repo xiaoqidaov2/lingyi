@@ -866,6 +866,71 @@ export class AssetStore {
     };
   }
 
+  /**
+   * 读取并校验版本内的单个文件。用于只消费一个文件的调用方（运行期加载
+   * `SKILL.md`）：`get()` 会把整个版本读进内存，而 Skill 选择只能读取被选中
+   * 那一份正文。
+   */
+  async readVersionFile(
+    id: string,
+    version: string | undefined,
+    relPath: string,
+  ): Promise<Uint8Array> {
+    const assetId = assertAssetId(id);
+    let targetVersion: string;
+    if (version === undefined) {
+      const pointer = await this.readPointer(assetId);
+      if (pointer === null) {
+        throw new LingyiError(
+          ERROR.STORE_VERSION_NOT_FOUND,
+          `asset has no current version: ${assetId}`,
+        );
+      }
+      targetVersion = pointer.currentVersion;
+    } else {
+      targetVersion = assertVersion(version);
+    }
+
+    const versionDir = this.versionDir(assetId, targetVersion);
+    const meta = await this.readMeta(versionDir);
+    if (meta === null) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `asset version not found: ${assetId}@${targetVersion}`,
+      );
+    }
+    const entry = meta.files.find((file) => file.path === relPath);
+    if (entry === undefined) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `asset file not found: ${assetId}@${targetVersion}/${relPath}`,
+      );
+    }
+
+    const file = path.join(versionDir, entry.sha256.slice(0, 2), ...entry.path.split('/'));
+    let data: Uint8Array;
+    try {
+      data = await readFile(file);
+    } catch (cause) {
+      if (isErrnoCode(cause, 'ENOENT')) {
+        throw new LingyiError(
+          ERROR.STORE_CHECKSUM_MISMATCH,
+          `asset file missing: ${assetId}@${targetVersion}/${relPath}`,
+          { cause },
+        );
+      }
+      throw cause;
+    }
+    const actual = sha256(data);
+    if (actual !== entry.sha256 || data.byteLength !== entry.bytes) {
+      throw new LingyiError(
+        ERROR.STORE_CHECKSUM_MISMATCH,
+        `asset file corrupted: ${assetId}@${targetVersion}/${relPath} (${actual} != ${entry.sha256})`,
+      );
+    }
+    return new Uint8Array(data);
+  }
+
   /* ------------------------------------------------------------- publish audit */
 
   private publishAuditFile(assetId: string, version: string): string {

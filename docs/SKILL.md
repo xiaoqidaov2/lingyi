@@ -59,6 +59,18 @@ record → compile → verify → publish → reuse → evolve
 | `version` 语义化，破坏性变更升 major | 复用方要能锁版本     |
 | 游戏包名 + 分辨率写进 `game`         | 前置条件可判定       |
 
+## 运行期加载（PRD §9.3、TRD §5.9）
+
+运行开始前，组合根从本地资产库枚举**当前版本已发布**的 Skill，只读 `manifest.json`，
+用确定性相关性排序（游戏 0.35 / 任务类型 0.30 / 词项 0.35，阈值 0.30）选出一份，
+再只读取这一份的 `SKILL.md`，按二级标题切成 section 注入决策包。未选中的正文不读取，
+也不进入模型 prompt。长度上限仍由决策包装配按 skill 层预算裁剪。
+
+每次选择向 `<dataRoot>/skill-selection.jsonl` 追加一行审计：查询上下文、全部候选的
+硬过滤结果与三项分量分、平局路径、`auditId`、选中 section 的 id/标题/内容哈希，以及
+本次真正加载过正文的 Skill ID。`auditId` 是 `sha256(规范化 JSON of 决策载荷)`，同一
+输入重复选择得到同一串排序与同一 `auditId`。
+
 ## 验证规则
 
 - 回放 **≥3 次**，`pass_rate` 必须 1.0 才可 publish。

@@ -52,11 +52,12 @@ import type {
   RuntimeProbe,
 } from '../core/loop/ports.js';
 import { MemoryProbeCacheStore, type ProbeCacheStore } from '../core/probe/cache.js';
+import { type SkillRunSelection, selectSkillForRun } from '../core/skill/runtime.js';
 import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
-import { runWorkflowReplay } from '../core/workflow/runner.js';
+import { RERUN_TASK_GOAL_TYPE, runWorkflowReplay } from '../core/workflow/runner.js';
 import { readTraceSteps, TraceReplaySource } from '../core/workflow/trace-replay.js';
 import { WindowsHost } from '../device/windows/host-actions.js';
 import { createMaaRecognitionRuntime } from '../device/windows/maa-recognition-runtime.js';
@@ -139,6 +140,14 @@ export type CompositionResult = {
   readonly tracePath: string;
   readonly frameRoot: string;
   readonly checkpointRoot: string;
+  /** 本次运行的 Skill 选择；正文只含选中项，审计已写入 `skill-selection.jsonl`。 */
+  readonly skill: SkillRunSummary;
+};
+
+export type SkillRunSummary = {
+  readonly selectedSkillId: string | null;
+  readonly sectionIds: readonly string[];
+  readonly auditPath: string;
 };
 
 let runSequence = 0;
@@ -182,6 +191,39 @@ export function buildRunRequest(config: RunConfig, windowBindingId: string): Run
       ? {}
       : { foregroundConsent: config.foregroundConsent }),
   });
+}
+
+/**
+ * 运行前的 Skill 选择：只读资产库里已发布的当前版本，按查询排序，正文只加载
+ * 被选中那一份。审计由 `selectSkillForRun` 追加到 `<dataRoot>/skill-selection.jsonl`。
+ */
+async function selectRunSkill(args: {
+  readonly dataRoot: string;
+  readonly clock: Clock;
+  readonly runId: string;
+  readonly mode: string;
+  readonly gameProfileRef: GameProfileRef;
+  readonly goal: { readonly text: string; readonly taskGoalType: string };
+}): Promise<SkillRunSelection> {
+  return selectSkillForRun({
+    dataRoot: args.dataRoot,
+    clock: args.clock,
+    runId: args.runId,
+    mode: args.mode,
+    query: {
+      gameProfileRef: args.gameProfileRef,
+      taskGoalType: args.goal.taskGoalType,
+      userGoalText: args.goal.text,
+    },
+  });
+}
+
+function skillSummaryOf(selection: SkillRunSelection): SkillRunSummary {
+  return {
+    selectedSkillId: selection.decision.selectedSkillId,
+    sectionIds: selection.sections.map((section) => section.sectionId),
+    auditPath: selection.auditPath,
+  };
 }
 
 /**
@@ -308,6 +350,19 @@ export async function runComposition(args: {
   const runtime = await openRunRuntime(args);
   const request = buildRunRequest(config, runtime.bootstrap.binding.bindingId);
 
+  // 决策上下文的 Skill 层由真实生产者提供：查询来自本次请求，正文只加载选中项。
+  const skillSelection = await selectRunSkill({
+    dataRoot: config.dataRoot,
+    clock: ports.clock,
+    runId: runtime.runId,
+    mode,
+    gameProfileRef: request.gameProfileRef,
+    goal: {
+      text: request.goal.text,
+      taskGoalType: request.goal.taskGoalType ?? mode,
+    },
+  });
+
   const traceIn = config.traceIn;
   let replay: TraceReplaySource | undefined;
   if (mode !== 'explore' && traceIn !== undefined) {
@@ -346,6 +401,7 @@ export async function runComposition(args: {
       : { noProgressWindowSteps: config.noProgressWindowSteps }),
     ...(config.progressFields === undefined ? {} : { progressFields: config.progressFields }),
     ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
+    skill: skillSelection.layer,
   };
 
   const result = await runLoop(dependencies, request, options);
@@ -366,6 +422,7 @@ export async function runComposition(args: {
     tracePath: runtime.trace.filePath,
     frameRoot: runtime.frameRoot,
     checkpointRoot: runtime.checkpointRoot,
+    skill: skillSummaryOf(skillSelection),
   };
 }
 
@@ -396,6 +453,15 @@ export async function runWorkflowReplayComposition(args: {
   }
 
   const runtime = await openRunRuntime(args);
+  // 复跑请求由 runner 用 Workflow 重建（`workflow_rerun`）；选择查询与它保持一致。
+  const skillSelection = await selectRunSkill({
+    dataRoot: config.dataRoot,
+    clock: ports.clock,
+    runId: runtime.runId,
+    mode: 'rerun',
+    gameProfileRef: config.gameProfileRef,
+    goal: { text: args.workflow.name, taskGoalType: RERUN_TASK_GOAL_TYPE },
+  });
   const replay = await runWorkflowReplay(
     {
       ports: loopPortsOf(runtime, ports),
@@ -422,6 +488,7 @@ export async function runWorkflowReplayComposition(args: {
       ...(config.assertionTimeoutMs === undefined
         ? {}
         : { assertionTimeoutMs: config.assertionTimeoutMs }),
+      skill: skillSelection.layer,
     },
   );
 
@@ -436,6 +503,7 @@ export async function runWorkflowReplayComposition(args: {
     tracePath: runtime.trace.filePath,
     frameRoot: runtime.frameRoot,
     checkpointRoot: runtime.checkpointRoot,
+    skill: skillSummaryOf(skillSelection),
   };
 }
 
