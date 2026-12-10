@@ -331,6 +331,23 @@ test('osClick rejects a negative screen point before running any script', async 
   assert.equal(ran, 0);
 });
 
+test('osClick and osKey run the script once foreground consent is granted', async () => {
+  const scripts: string[] = [];
+  const consenting = makeHost(
+    {},
+    {
+      foregroundConsent: async () => true,
+      runPowerShell: async (script) => {
+        scripts.push(script);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    },
+  );
+  await consenting.osClick({ x: 10, y: 20 });
+  await consenting.osKey({ keys: ['enter'] });
+  assert.equal(scripts.length, 2, 'one script per granted input action');
+});
+
 test('clipboardWrite rejects text above the contract limit', async () => {
   await expectCode(
     host.clipboardWrite({ text: 'x'.repeat(64 * 1024 + 1) }),

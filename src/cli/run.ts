@@ -545,6 +545,7 @@ async function dryRun(options: RunOptions): Promise<number> {
       gameProfileRef: gameProfileRefOf(profile),
       recognizer: options.recognizer,
       ...(options.mode === 'explore' ? {} : { skipModel: true }),
+      foreground: options.foreground,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -708,6 +709,7 @@ async function realRun(options: RunOptions): Promise<number> {
     gameProfileRef: gameProfileRefOf(profile),
     recognizer: options.recognizer,
     ...(options.mode === 'explore' ? {} : { skipModel: true }),
+    foreground: options.foreground,
     ...(options.unattended
       ? {}
       : {

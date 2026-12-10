@@ -7,7 +7,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { PolicyAuthorizationGate } from '../../src/app/authorization.js';
 import { DeviceRuntimeProbe } from '../../src/app/probe.js';
-import { buildRunRequest, type RunConfig, runComposition } from '../../src/cli/composition.js';
+import {
+  buildRunRequest,
+  createCliPorts,
+  type RunConfig,
+  runComposition,
+  runWorkflowReplayComposition,
+} from '../../src/cli/composition.js';
 import type {
   DeviceCapabilities,
   DevicePort,
@@ -25,6 +31,7 @@ import type {
   WindowState,
   WindowSummary,
 } from '../../src/contracts/device.js';
+import { envFingerprintSchema } from '../../src/contracts/device.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../../src/contracts/game.js';
 import type { HostPort, LaunchResult } from '../../src/contracts/host.js';
@@ -37,11 +44,13 @@ import type {
 import type { RunEvent } from '../../src/contracts/run.js';
 import { runCheckpointSchema } from '../../src/contracts/run.js';
 import type { Assertion } from '../../src/contracts/workflow.js';
-import type { Clock, EventSink } from '../../src/core/loop/ports.js';
+import type { Clock, EventSink, ProbeOutcome } from '../../src/core/loop/ports.js';
 import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
+import { DEFAULT_RERUN_BUDGET } from '../../src/core/workflow/runner.js';
 import { MockDevice } from '../../src/device/mock/mock-device.js';
 import { PiModelPort } from '../../src/model/port.js';
 import { createModelRuntime } from '../../src/model/runtime.js';
+import { clickStep, labelAssertion, makeWorkflow, WORKFLOW_REF } from '../workflow/support.js';
 
 /**
  * 组合根端到端（Issue #25，`docs/HARNESS.md` §5 第 3 项）。
@@ -753,6 +762,204 @@ test('a run whose probe finds no accepted input mode ends before run.started', a
     );
   } finally {
     await stub.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+/* --------------------------------------------------------------------- rerun */
+
+/** 模板断言：`goal` 只在两次真实点击后命中；其他标签固定命中。 */
+class GoalAfterClicksRecognizer {
+  private readonly clicks: () => number;
+
+  constructor(clicks: () => number) {
+    this.clicks = clicks;
+  }
+
+  async recognize(request: RecognitionRequest): Promise<RecognitionResult> {
+    if (request.kind === 'template') {
+      const hit = request.templateId !== 'goal' || this.clicks() >= 2;
+      return { kind: 'template', hit, score: hit ? 1 : 0 };
+    }
+    if (request.kind === 'ocr') return { kind: 'ocr', hit: false, candidates: [] };
+    if (request.kind === 'feature') return { kind: 'feature', hit: false, count: 0 };
+    return { kind: 'color', hit: false, score: 0 };
+  }
+}
+
+function clickCount(device: MockDevice): number {
+  return device.callsLog.filter((call) => call.method === 'click').length;
+}
+
+async function fakeProbeOutcome(): Promise<ProbeOutcome> {
+  const raw = await readFile('test/fixtures/golden/v1/env.json', 'utf8');
+  return {
+    inputMode: 'post_message',
+    captureMode: 'frame_pool',
+    cacheHit: false,
+    evidenceRefs: [],
+    envFingerprint: envFingerprintSchema.parse(JSON.parse(raw)),
+    clientArea: { width: 400, height: 300 },
+  };
+}
+
+test('rerun 组合根：已发布 Workflow 跑到 Done，零模型调用，trace 与 checkpoint 标 rerun', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-composition-rerun-'));
+  const mock = new MockDevice({ clock: clock.now, acceptedModes: ['post_message'] });
+  const events: RunEvent[] = [];
+  const workflow = makeWorkflow({
+    steps: [clickStep('open-panel'), clickStep('press-start')],
+    goalAssertions: [labelAssertion('goal')],
+  });
+
+  try {
+    const outcome = await runWorkflowReplayComposition({
+      config: {
+        dataRoot,
+        allowRoots: [dataRoot],
+        gameProfileRef: GAME_REF,
+        goal: { text: 'rerun fixture', taskGoalType: 'workflow_rerun' },
+        goalAssertions: [...workflow.goalAssertions],
+        budget: DEFAULT_RERUN_BUDGET,
+        mode: 'rerun',
+        runId: 'run-rerun',
+      },
+      workflow,
+      workflowRef: WORKFLOW_REF,
+      ports: {
+        device: mock,
+        host: new LaunchingHost(() => undefined),
+        model: { profile: { id: 'unused-rerun-model' } } as unknown as ModelPort,
+        recognizer: new GoalAfterClicksRecognizer(() => clickCount(mock)),
+        authorization: new PolicyAuthorizationGate({ unattended: true }),
+        probeCache: new MemoryProbeCacheStore(),
+        clock,
+        events: { emit: (event) => events.push(event) },
+        createProbe: async () => ({ run: () => fakeProbeOutcome() }),
+      },
+      launch: { executable: EXECUTABLE, pollIntervalMs: 1, timeoutMs: 1000 },
+      signal: new AbortController().signal,
+      sleep: async () => undefined,
+    });
+
+    assert.equal(outcome.result.terminal, 'Done');
+    assert.equal(outcome.result.modelCalls, 0);
+    assert.equal(outcome.result.steps, 2);
+    assert.equal(outcome.request.mode, 'rerun');
+    assert.deepEqual(outcome.request.workflowRef, WORKFLOW_REF);
+
+    const decisions = events.filter((event) => event.type === 'decision.ready');
+    assert.equal(decisions.length, 2);
+    assert.ok(
+      decisions.every((event) => event.type === 'decision.ready' && event.source === 'workflow'),
+      'every decision must come from the workflow, never the model',
+    );
+
+    const lines = (await readFile(outcome.tracePath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { type: string; step?: { action?: { kind?: string } } });
+    assert.equal(lines.filter((line) => line.type === 'modelCall').length, 0);
+    const traceSteps = lines.filter((line) => line.type === 'step');
+    assert.equal(traceSteps.length, 2);
+    assert.ok(traceSteps.every((line) => line.step?.action?.kind === 'tap'));
+
+    const checkpointDir = join(dataRoot, 'checkpoints', 'run-rerun');
+    const checkpointFiles = await readdir(checkpointDir);
+    assert.ok(checkpointFiles.length > 0, 'a rerun writes checkpoints too');
+    const checkpoint = JSON.parse(
+      await readFile(join(checkpointDir, checkpointFiles[0] as string), 'utf8'),
+    ) as { mode: string; workflowRef?: unknown };
+    assert.equal(checkpoint.mode, 'rerun');
+    assert.deepEqual(checkpoint.workflowRef, WORKFLOW_REF);
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('rerun 组合根：config.mode 不是 rerun 时显式拒绝', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-composition-rerun-mode-'));
+  try {
+    await assert.rejects(
+      runWorkflowReplayComposition({
+        config: {
+          dataRoot,
+          allowRoots: [dataRoot],
+          gameProfileRef: GAME_REF,
+          goal: { text: 'wrong mode', taskGoalType: 'custom' },
+          goalAssertions: [],
+          budget: DEFAULT_RERUN_BUDGET,
+          mode: 'explore',
+        },
+        workflow: makeWorkflow({ steps: [clickStep('only')] }),
+        workflowRef: WORKFLOW_REF,
+        ports: {
+          device: new MockDevice({ clock: clock.now }),
+          host: new LaunchingHost(() => undefined),
+          model: {} as unknown as ModelPort,
+          recognizer: new GoalAfterClicksRecognizer(() => 0),
+          authorization: new PolicyAuthorizationGate({ unattended: true }),
+          probeCache: new MemoryProbeCacheStore(),
+          clock,
+          events: { emit: () => undefined },
+          createProbe: async () => ({ run: () => fakeProbeOutcome() }),
+        },
+        launch: { executable: EXECUTABLE },
+        signal: new AbortController().signal,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
+        return true;
+      },
+    );
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+/* ----------------------------------------------------------------- foreground */
+
+test('createCliPorts：只有 foreground=true 才给执行层前台授权', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'lingyi-composition-foreground-'));
+  const base = {
+    dataRoot,
+    allowRoots: [dataRoot],
+    executable: EXECUTABLE,
+    model: {},
+    events: { emit: () => undefined },
+    clock,
+    unattended: true,
+    hostIntegrity: 'medium' as const,
+    probeTargets: [],
+    gameProfileRef: GAME_REF,
+    recognizer: 'none' as const,
+    skipModel: true,
+  };
+  try {
+    const denied = await createCliPorts({ ...base, foreground: false });
+    try {
+      await assert.rejects(denied.ports.host.osClick({ x: -1, y: 4 }), (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.DEVICE_FOREGROUND_NOT_ALLOWED);
+        return true;
+      });
+    } finally {
+      await denied.close();
+    }
+
+    const allowed = await createCliPorts({ ...base, foreground: true });
+    try {
+      // 授权门放行后才会走到坐标校验；负坐标在启动任何脚本之前就被拒绝。
+      await assert.rejects(allowed.ports.host.osClick({ x: -1, y: 4 }), (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.DEVICE_COORDINATE_OUT_OF_BOUNDS);
+        return true;
+      });
+    } finally {
+      await allowed.close();
+    }
+  } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }
 });

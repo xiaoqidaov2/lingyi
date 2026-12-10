@@ -12,6 +12,7 @@ import {
   type RecognizerChoice,
   readGameProfile,
   runComposition,
+  runWorkflowReplayComposition,
 } from '../../cli/composition.js';
 import { candidateSchema, type WorkflowCandidate } from '../../contracts/candidate.js';
 import type { CandidateRecord } from '../../contracts/candidate-record.js';
@@ -77,6 +78,7 @@ import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-
 import { SettingsStore } from '../../core/store/settings-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
+import { buildRerunRequest, DEFAULT_RERUN_BUDGET } from '../../core/workflow/runner.js';
 import { Win32Query } from '../../device/windows/win32-query.js';
 import { WindowsDevice } from '../../device/windows/windows-device.js';
 import type { EventSink, GuiService } from './gui-service.js';
@@ -89,11 +91,11 @@ import { ScheduleStore } from './schedule-store.js';
  * 三条规则：
  * 1. 演示数据只属于 `DemoGuiService`。这里任何拿不到的事实都抛契约错误码，绝不
  *    回退到 `demo-fixtures.ts`。
- * 2. 运行只走 `runComposition`（CLI 同一条组合根）：引导 → 绑定 → 探测 → 七步循环。
- *    事件经 `RunEventBroker` 编号、合批并重放。
+ * 2. 运行只走组合根：explore 用 `runComposition`，rerun 用
+ *    `runWorkflowReplayComposition`（与 CLI 同一条装配）。事件经 `RunEventBroker`
+ *    编号、合批并重放。
  * 3. 运行控制（纠正/暂停/恢复/立即中断）与候选审查（get/edit/reject/publish）走
- *    真实控制通道与审查库；只有录制/复跑模式仍未装配，遇到时显式报「未接线」，
- *    不伪造成功。
+ *    真实控制通道与审查库；录制/回放模式仍未装配，遇到时显式报「未接线」，不伪造成功。
  *
  * 运行配置来自 `<dataRoot>/gui-runtime.json`，schema 见 `docs/GUI-RUNTIME.md`。
  */
@@ -591,6 +593,11 @@ export type GuiRunExecutorArgs = {
   readonly control: LoopControlChannel;
   /** 注册「停止时该做什么」，例如取消设备输入。 */
   readonly onStop: (action: () => void) => void;
+  /** 复跑：已发布的 Workflow 与它的精确引用；存在时执行体换成 Workflow replay。 */
+  readonly rerun?: {
+    readonly workflow: Workflow;
+    readonly workflowRef: WorkflowRef;
+  };
 };
 
 export type GuiRunExecutorResult = {
@@ -653,16 +660,19 @@ export type GuiRunExecutorDeps = {
   readonly createPorts?: typeof createCliPorts;
   /** 测试注入运行循环；缺省 `runComposition`。 */
   readonly run?: typeof runComposition;
+  /** 测试注入复跑执行体；缺省 `runWorkflowReplayComposition`。 */
+  readonly runRerun?: typeof runWorkflowReplayComposition;
 };
 
 /**
- * 真实执行器：与 CLI `run` 共用 `createCliPorts` + `runComposition`。
- * 识别选择来自 `gui-runtime.json`（缺省 `maa`）；端口在 finally 关闭，
- * 识别运行时的 Tasker/Resource 不会泄漏。
+ * 真实执行器：与 CLI `run` 共用 `createCliPorts` + `runComposition`（复跑用
+ * `runWorkflowReplayComposition`）。识别选择来自 `gui-runtime.json`（缺省 `maa`）；
+ * 前台授权按同一份配置注入执行层；端口在 finally 关闭，Tasker/Resource 不会泄漏。
  */
 export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecutor {
   const createPorts = deps.createPorts ?? createCliPorts;
   const run = deps.run ?? runComposition;
+  const runRerun = deps.runRerun ?? runWorkflowReplayComposition;
   return async (args) => {
     const ports = await createPorts({
       dataRoot: args.config.dataRoot,
@@ -685,6 +695,7 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
       probeTargets: args.config.probeTargets,
       gameProfileRef: args.config.gameProfileRef,
       recognizer: args.config.recognizer,
+      foreground: args.config.foreground,
     });
 
     try {
@@ -712,18 +723,33 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
             }
           : {}),
       };
+      const launch = {
+        executable: args.config.executable,
+        ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
+      };
+      const sharedPorts = {
+        ...ports.ports,
+        device: observeDeviceRejections(ports.ports.device),
+        authorization: args.authorization,
+      };
+
+      if (args.rerun !== undefined) {
+        const rerun = await runRerun({
+          config: { ...config, mode: 'rerun' },
+          workflow: args.rerun.workflow,
+          workflowRef: args.rerun.workflowRef,
+          ports: sharedPorts,
+          launch,
+          signal: args.signal,
+          control: args.control,
+        });
+        return { result: rerun.result, tracePath: rerun.tracePath };
+      }
 
       const outcome = await run({
         config,
-        ports: {
-          ...ports.ports,
-          device: observeDeviceRejections(ports.ports.device),
-          authorization: args.authorization,
-        },
-        launch: {
-          executable: args.config.executable,
-          ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
-        },
+        ports: sharedPorts,
+        launch,
         signal: args.signal,
         control: args.control,
       });
@@ -745,7 +771,10 @@ type ActiveRun = {
   readonly startedAt: string;
   readonly config: GuiRuntimeConfig;
   readonly goalText: string;
+  readonly goalAssertions: readonly Assertion[];
   readonly budget: BudgetPolicy;
+  /** 复跑时存在：请求的 goal/断言来自 Workflow，执行体走 replay。 */
+  readonly rerun?: { readonly workflow: Workflow; readonly workflowRef: WorkflowRef };
   readonly gate: GuiAuthorizationGate;
   readonly controller: RunController;
   readonly stopActions: (() => void)[];
@@ -832,7 +861,7 @@ export class RealGuiService implements GuiService {
       clock: this.clock,
       run: (args) =>
         this.startReserved(() =>
-          this.beginExploreRun({
+          this.beginRun({
             text: args.request.goal.text,
             mode: 'explore',
             budget: args.request.budget,
@@ -877,9 +906,10 @@ export class RealGuiService implements GuiService {
 
   async submitGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
     const started = await this.startReserved(() =>
-      this.beginExploreRun({
+      this.beginRun({
         text: payload.text,
         mode: payload.mode,
+        ...(payload.workflowRef === undefined ? {} : { workflowRef: payload.workflowRef }),
         ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
         ...(payload.budget === undefined ? {} : { budget: payload.budget }),
       }),
@@ -888,23 +918,42 @@ export class RealGuiService implements GuiService {
   }
 
   /**
+   * 已发布 Workflow 的解析入口：缺失、非当前版本、哈希不符都在受理前显式失败。
+   * 复跑的 goal、断言与默认预算全部来自这一份 Workflow。
+   */
+  private async requireRerunWorkflow(
+    ref: WorkflowRef | undefined,
+  ): Promise<{ workflow: Workflow; workflowRef: WorkflowRef }> {
+    if (ref === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '复跑缺少 workflowRef');
+    }
+    return { workflow: await this.resolveWorkflow(ref), workflowRef: ref };
+  }
+
+  /**
    * 目标运行与定时触发的共同入口：会话、运行卡、事件代理、授权门、运行锁与
    * `finishRun` 都在这里装配。调用方必须先通过 `startReserved` 取得启动名额。
+   *
+   * `mode='rerun'` 只换执行体（Workflow replay）与请求来源（Workflow 自身的
+   * goal/断言/预算），运行装配与 explore 完全共用。
    */
-  private async beginExploreRun(input: {
+  private async beginRun(input: {
     readonly text: string;
     readonly mode: GoalSubmitRequest['mode'];
+    readonly workflowRef?: WorkflowRef;
     readonly sessionId?: string;
     readonly budget?: BudgetPolicy;
     readonly runId?: string;
   }): Promise<{ acceptance: GoalAcceptance; done: Promise<LoopResult> }> {
-    if (input.mode !== 'explore') {
+    if (input.mode !== 'explore' && input.mode !== 'rerun') {
       throw new LingyiError(
         ERROR.CONTRACT_PARAM_INVALID,
-        '未接线：录制与复跑模式尚未接入组合根（当前 runLoop 只装配 explore）',
+        '未接线：录制与回放模式尚未接入组合根（当前支持 explore 与 rerun）',
         { detail: 'unwired' },
       );
     }
+    const rerun =
+      input.mode === 'rerun' ? await this.requireRerunWorkflow(input.workflowRef) : undefined;
 
     const sessions = await this.loadSessions();
     const config = await this.configOrThrow();
@@ -917,7 +966,11 @@ export class RealGuiService implements GuiService {
     const runId = input.runId ?? `run-${this.clock.now().toString(36)}-${sequence}`;
     const messageId = `msg-${this.clock.now().toString(36)}-${sequence}`;
     const startedAt = this.nowIso();
-    const budget = input.budget ?? config.budget;
+    // 复跑花的是步数而不是 token：没有请求预算时用 rerun 默认，不套 explore 的模型预算。
+    const budget = input.budget ?? (rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET);
+    const goalText = rerun === undefined ? input.text : rerun.workflow.name;
+    const goalAssertions =
+      rerun === undefined ? config.goalAssertions : rerun.workflow.goalAssertions;
     const item: ConversationItem = {
       kind: 'user_goal',
       itemId: messageId,
@@ -935,7 +988,7 @@ export class RealGuiService implements GuiService {
     let gate: GuiAuthorizationGate;
     gate = new GuiAuthorizationGate({
       runId,
-      workflowVersion: undefined,
+      workflowVersion: rerun?.workflowRef.version,
       emit: (event) => this.emitRunEvent(gate, event),
       state: () => this.broker.lastState(runId),
       now: () => this.nowIso(),
@@ -946,28 +999,41 @@ export class RealGuiService implements GuiService {
     });
 
     // 控制器只拿这份请求做类型与范围检查；真正的请求由组合根在绑定完成后重建，
-    // 并带上真实 windowBindingId（TRD §7.1：绑定只来自组合根）。
-    const request = runRequestSchema.parse({
-      schemaVersion: 1,
-      sessionId: session.sessionId,
-      mode: input.mode,
-      goal: { text: input.text, taskGoalType: config.taskGoalType },
-      gameProfileRef: config.gameProfileRef,
-      windowBindingId: 'gui-pending-binding',
-      params: {},
-      goalAssertions: [...config.goalAssertions],
-      authorizationRefs: [],
-      budget,
-      modelProfileId: 'gui-runtime',
-    });
+    // 并带上真实 windowBindingId（TRD §7.1：绑定只来自组合根）。复跑的请求由
+    // Workflow 自己构建，goal 断言不取自 explore 的运行配置。
+    const request =
+      rerun === undefined
+        ? runRequestSchema.parse({
+            schemaVersion: 1,
+            sessionId: session.sessionId,
+            mode: input.mode,
+            goal: { text: input.text, taskGoalType: config.taskGoalType },
+            gameProfileRef: config.gameProfileRef,
+            windowBindingId: 'gui-pending-binding',
+            params: {},
+            goalAssertions: [...config.goalAssertions],
+            authorizationRefs: [],
+            budget,
+            modelProfileId: 'gui-runtime',
+          })
+        : buildRerunRequest({
+            workflow: rerun.workflow,
+            workflowRef: rerun.workflowRef,
+            sessionId: session.sessionId,
+            windowBindingId: 'gui-pending-binding',
+            gameProfileRef: config.gameProfileRef,
+            budget,
+          });
 
     const active: ActiveRun = {
       runId,
       sessionId: session.sessionId,
       startedAt,
       config,
-      goalText: input.text,
+      goalText,
+      goalAssertions,
       budget,
+      ...(rerun === undefined ? {} : { rerun }),
       gate,
       controller,
       stopActions: [],
@@ -1055,10 +1121,11 @@ export class RealGuiService implements GuiService {
       runId: args.runId,
       sessionId: active.sessionId,
       goalText: active.goalText,
-      taskGoalType: active.config.taskGoalType,
-      goalAssertions: active.config.goalAssertions,
+      taskGoalType: active.rerun === undefined ? active.config.taskGoalType : 'workflow_rerun',
+      goalAssertions: active.goalAssertions,
       budget: active.budget,
       config: active.config,
+      ...(active.rerun === undefined ? {} : { rerun: active.rerun }),
       events: {
         emit: (event: RunEvent) => {
           this.emitRunEvent(active.gate, event);
@@ -1969,7 +2036,7 @@ export class RealGuiService implements GuiService {
   }
 
   /**
-   * 调度核心要求一个 `RunRequest` 才能取锁；首版触发仍由 `beginExploreRun`
+   * 调度核心要求一个 `RunRequest` 才能取锁；首版触发仍由 `beginRun`
    * 用真实 `gui-runtime.json` 重建请求，这里的字段只用于类型与历史留档。
    */
   private scheduleRequest(record: StoredSchedule): RunRequest {
