@@ -3,7 +3,11 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { PolicyAuthorizationGate } from '../app/authorization.js';
-import { type BootstrapOptions, ensureBoundWindow } from '../app/bootstrap.js';
+import {
+  type BootstrapOptions,
+  type BootstrapResult,
+  ensureBoundWindow,
+} from '../app/bootstrap.js';
 import { AssertionLedgerWriter, withLedgerWrites } from '../app/ledger-update.js';
 import { AppObserver } from '../app/observer.js';
 import {
@@ -35,11 +39,12 @@ import type {
 } from '../contracts/recognition.js';
 import type { BudgetPolicy, RunProgress, RunRequest } from '../contracts/run.js';
 import { runRequestSchema } from '../contracts/run.js';
-import type { Assertion } from '../contracts/workflow.js';
+import type { Assertion, Workflow, WorkflowRef } from '../contracts/workflow.js';
 import type { LoopControlChannel } from '../core/loop/control.js';
 import type { LoopRunOptions } from '../core/loop/loop.js';
 import { type LoopDependencies, type LoopResult, runLoop } from '../core/loop/loop.js';
 import type {
+  AssertionEvaluator,
   AuthorizationGate,
   AuthorizationRequest,
   Clock,
@@ -51,6 +56,7 @@ import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
+import { runWorkflowReplay } from '../core/workflow/runner.js';
 import { readTraceSteps, TraceReplaySource } from '../core/workflow/trace-replay.js';
 import { WindowsHost } from '../device/windows/host-actions.js';
 import { createMaaRecognitionRuntime } from '../device/windows/maa-recognition-runtime.js';
@@ -179,35 +185,31 @@ export function buildRunRequest(config: RunConfig, windowBindingId: string): Run
 }
 
 /**
- * 跑一次完整运行：引导 → 绑定 → 探测 → 观察/决策/执行/验证/记录 → 结束。
- *
- * 端口全部注入；本函数只负责装配与时序，不替任何一方做决定。
+ * 运行期装配（探索与复跑共用）：绑定 → trace/frame/checkpoint → 观察/断言 → 探测。
+ * 只有执行体不同；这样 rerun 不会长出一套自己的存储或绑定路径。
  */
-export async function runComposition(args: {
+type RunRuntime = {
+  readonly runId: string;
+  readonly bootstrap: BootstrapResult;
+  readonly frames: FileFrameStore;
+  readonly trace: FileTraceSink;
+  readonly checkpoints: FileCheckpointStore;
+  readonly observer: AppObserver;
+  readonly assertions: AssertionEvaluator;
+  readonly probe: RuntimeProbe;
+  readonly tracePath: string;
+  readonly frameRoot: string;
+  readonly checkpointRoot: string;
+};
+
+async function openRunRuntime(args: {
   readonly config: RunConfig;
   readonly ports: CompositionPorts;
   readonly launch: BootstrapOptions;
   readonly signal: AbortSignal;
-  /** 服务层控制面（pause/resume/cancelStep/correct/snapshot）。 */
-  readonly control?: LoopControlChannel;
   readonly sleep?: (ms: number) => Promise<void>;
-}): Promise<CompositionResult> {
+}): Promise<RunRuntime> {
   const { config, ports } = args;
-  const mode = config.mode ?? 'explore';
-
-  if (mode === 'rerun') {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      'a workflow rerun needs a Workflow replay source; use runWorkflowReplay',
-    );
-  }
-  if (mode !== 'explore' && config.traceIn === undefined) {
-    throw new LingyiError(
-      ERROR.TRACE_INSUFFICIENT,
-      `${mode} mode needs traceIn: the action journal to record or replay`,
-    );
-  }
-
   // 运行标识先定下来：就绪事件在探测之前发出，也要带同一个 runId。
   const runId = config.runId ?? nextRunId(ports.clock);
   const bootstrap = await ensureBoundWindow({
@@ -243,7 +245,68 @@ export async function runComposition(args: {
     ledger,
   });
   const probe = await ports.createProbe(bootstrap.binding);
-  const request = buildRunRequest(config, bootstrap.binding.bindingId);
+
+  return {
+    runId,
+    bootstrap,
+    frames,
+    trace,
+    checkpoints,
+    observer,
+    assertions,
+    probe,
+    tracePath,
+    frameRoot,
+    checkpointRoot,
+  };
+}
+
+/** 把运行期对象收拢成循环端口（探索与复跑同一份）。 */
+function loopPortsOf(runtime: RunRuntime, ports: CompositionPorts) {
+  return {
+    clock: ports.clock,
+    events: ports.events,
+    frames: runtime.frames,
+    trace: runtime.trace,
+    checkpoints: runtime.checkpoints,
+    assertions: runtime.assertions,
+    probe: runtime.probe,
+    authorization: ports.authorization,
+  };
+}
+
+/**
+ * 跑一次完整运行：引导 → 绑定 → 探测 → 观察/决策/执行/验证/记录 → 结束。
+ *
+ * 端口全部注入；本函数只负责装配与时序，不替任何一方做决定。
+ */
+export async function runComposition(args: {
+  readonly config: RunConfig;
+  readonly ports: CompositionPorts;
+  readonly launch: BootstrapOptions;
+  readonly signal: AbortSignal;
+  /** 服务层控制面（pause/resume/cancelStep/correct/snapshot）。 */
+  readonly control?: LoopControlChannel;
+  readonly sleep?: (ms: number) => Promise<void>;
+}): Promise<CompositionResult> {
+  const { config, ports } = args;
+  const mode = config.mode ?? 'explore';
+
+  if (mode === 'rerun') {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      'a workflow rerun needs a Workflow replay source; use runWorkflowReplayComposition',
+    );
+  }
+  if (mode !== 'explore' && config.traceIn === undefined) {
+    throw new LingyiError(
+      ERROR.TRACE_INSUFFICIENT,
+      `${mode} mode needs traceIn: the action journal to record or replay`,
+    );
+  }
+
+  const runtime = await openRunRuntime(args);
+  const request = buildRunRequest(config, runtime.bootstrap.binding.bindingId);
 
   const traceIn = config.traceIn;
   let replay: TraceReplaySource | undefined;
@@ -255,19 +318,10 @@ export async function runComposition(args: {
   }
 
   const dependencies: LoopDependencies = {
-    ports: {
-      clock: ports.clock,
-      events: ports.events,
-      frames,
-      trace,
-      checkpoints,
-      assertions,
-      probe,
-      authorization: ports.authorization,
-    },
+    ports: loopPortsOf(runtime, ports),
     model: ports.model,
     device: ports.device,
-    observer,
+    observer: runtime.observer,
     host: ports.host,
     hostPolicy: { allowedRoots: [...config.allowRoots] },
     ...(replay === undefined ? {} : { replay }),
@@ -275,7 +329,7 @@ export async function runComposition(args: {
 
   const options: LoopRunOptions = {
     signal: args.signal,
-    runId,
+    runId: runtime.runId,
     ...(args.control === undefined ? {} : { control: args.control }),
     ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
     ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
@@ -303,15 +357,85 @@ export async function runComposition(args: {
   }
   return {
     result,
-    binding: bootstrap.binding,
+    binding: runtime.bootstrap.binding,
     request,
-    launched: bootstrap.launched,
-    waitedMs: bootstrap.waitedMs,
-    readiness: bootstrap.readiness,
-    rebound: bootstrap.rebound,
-    tracePath: trace.filePath,
-    frameRoot,
-    checkpointRoot,
+    launched: runtime.bootstrap.launched,
+    waitedMs: runtime.bootstrap.waitedMs,
+    readiness: runtime.bootstrap.readiness,
+    rebound: runtime.bootstrap.rebound,
+    tracePath: runtime.trace.filePath,
+    frameRoot: runtime.frameRoot,
+    checkpointRoot: runtime.checkpointRoot,
+  };
+}
+
+/**
+ * 复跑一次已发布 Workflow：与 `runComposition` 共用绑定、存储、观察/断言与探测，
+ * 执行体换成 `runWorkflowReplay`（`mode='rerun'`、零模型调用）。
+ *
+ * `workflowRef` 指的版本与 `workflow` 必须一致；调用方负责从资产库取「已发布且为
+ * 当前版本」的那份（GUI 服务用 `resolveWorkflow`）。请求由 runner 依据 Workflow
+ * 重建，goal 断言与预算都不取自 explore 的运行配置。
+ */
+export async function runWorkflowReplayComposition(args: {
+  readonly config: RunConfig;
+  readonly workflow: Workflow;
+  readonly workflowRef: WorkflowRef;
+  readonly ports: CompositionPorts;
+  readonly launch: BootstrapOptions;
+  readonly signal: AbortSignal;
+  readonly control?: LoopControlChannel;
+  readonly sleep?: (ms: number) => Promise<void>;
+}): Promise<CompositionResult> {
+  const { config, ports } = args;
+  if ((config.mode ?? 'explore') !== 'rerun') {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      'runWorkflowReplayComposition needs mode=rerun',
+    );
+  }
+
+  const runtime = await openRunRuntime(args);
+  const replay = await runWorkflowReplay(
+    {
+      ports: loopPortsOf(runtime, ports),
+      device: ports.device,
+      observer: runtime.observer,
+    },
+    {
+      workflow: args.workflow,
+      workflowRef: args.workflowRef,
+      sessionId: config.sessionId ?? 'cli-session',
+      windowBindingId: runtime.bootstrap.binding.bindingId,
+      gameProfileRef: config.gameProfileRef,
+      ...(config.params === undefined ? {} : { params: config.params }),
+      budget: config.budget,
+      ...(config.authorizationRefs === undefined
+        ? {}
+        : { authorizationRefs: [...config.authorizationRefs] }),
+    },
+    {
+      signal: args.signal,
+      runId: runtime.runId,
+      ...(args.control === undefined ? {} : { control: args.control }),
+      ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
+      ...(config.assertionTimeoutMs === undefined
+        ? {}
+        : { assertionTimeoutMs: config.assertionTimeoutMs }),
+    },
+  );
+
+  return {
+    result: replay.run,
+    binding: runtime.bootstrap.binding,
+    request: replay.request,
+    launched: runtime.bootstrap.launched,
+    waitedMs: runtime.bootstrap.waitedMs,
+    readiness: runtime.bootstrap.readiness,
+    rebound: runtime.bootstrap.rebound,
+    tracePath: runtime.trace.filePath,
+    frameRoot: runtime.frameRoot,
+    checkpointRoot: runtime.checkpointRoot,
   };
 }
 
@@ -554,6 +678,11 @@ export type CliPortsOptions = {
   readonly skipModel?: boolean;
   /** 值守时的确认回调；缺省表示没有人可问。 */
   readonly confirm?: (request: AuthorizationRequest) => Promise<boolean>;
+  /**
+   * 允许前台输入（`osClick` / `osKey`）。只有用户显式开启时才注入执行层授权；
+   * 缺省/false 时执行层一律拒绝（`DEVICE_FOREGROUND_NOT_ALLOWED`）。
+   */
+  readonly foreground?: boolean;
 };
 
 export type CliModelSummary = {
@@ -628,7 +757,10 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
     allowedRoots: [...options.allowRoots],
     allowedExecutables: [options.executable],
   };
-  const host = new WindowsHost({ policy });
+  const host = new WindowsHost({
+    policy,
+    ...(options.foreground === true ? { foregroundConsent: () => true } : {}),
+  });
   let runtime: ModelRuntime | undefined;
   let available: readonly ModelChoice[] = [];
   let choice: ModelChoice | undefined;
