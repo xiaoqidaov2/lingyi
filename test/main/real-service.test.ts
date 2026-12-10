@@ -1631,7 +1631,8 @@ test('录制：goal:submit mode=record 不再报未接线，返回受理、无 r
 /* ------------------------------------------- 录制钩子脚本（安装包 extraResources） */
 
 test('钩子脚本：安装包 resources 里有 hook.ps1 时优先用它', () => {
-  const resourcesPath = path.join('C:\\', 'Program Files', '灵弈', 'resources');
+  // 用绝对路径但不必存在：候选是否命中由注入的 exists 决定。
+  const resourcesPath = path.resolve('installed', 'resources');
   const packaged = path.join(resourcesPath, 'input-hook', 'hook.ps1');
   const asked: string[] = [];
   const chosen = resolveDefaultHookScript(resourcesPath, import.meta.url, (candidate) => {
@@ -1644,7 +1645,8 @@ test('钩子脚本：安装包 resources 里有 hook.ps1 时优先用它', () =>
 
 test('钩子脚本：安装包 resources 里没有脚本时回退仓库相对路径', () => {
   // 编译产物在 <repo>/dist/src/main/services，往上四层才是仓库根。
-  const appRoot = path.join('C:\\', 'repo');
+  // 路径按本机平台取绝对路径，测试在 Linux CI 上也走同一套 URL 解析。
+  const appRoot = path.resolve('app-root');
   const moduleUrl = pathToFileURL(
     path.join(appRoot, 'dist', 'src', 'main', 'services', 'real-service.js'),
   ).href;
@@ -1657,7 +1659,7 @@ test('钩子脚本：安装包 resources 里没有脚本时回退仓库相对路
 });
 
 test('钩子脚本：没有 resourcesPath（CLI/开发树）时回退仓库相对路径', () => {
-  const appRoot = path.join('C:\\', 'repo');
+  const appRoot = path.resolve('app-root');
   const moduleUrl = pathToFileURL(
     path.join(appRoot, 'dist', 'src', 'main', 'services', 'real-service.js'),
   ).href;
