@@ -253,7 +253,8 @@ function harness(
     launcher,
     clock: new ManualClock(START_AT),
     sleep: async () => undefined,
-    ...(overrides.platform === undefined ? {} : { platform: overrides.platform }),
+    // 录制逻辑与平台无关，默认 win32 让同一套用例在任一 CI 上跑；平台门红检显式传 linux。
+    platform: overrides.platform ?? 'win32',
   });
   return { recorder, launchArgs: () => captured };
 }
