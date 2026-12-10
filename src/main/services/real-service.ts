@@ -3,10 +3,13 @@ import path from 'node:path';
 import { buildProbeCacheKey } from '../../app/probe.js';
 import { snapshotFromProgress } from '../../app/run-progress.js';
 import {
+  assertRecognitionReady,
   type CliModelOptions,
   type RunConfig as CompositionRunConfig,
   createCliPorts,
   gameProfileRefOf,
+  type RecognitionSummary,
+  type RecognizerChoice,
   readGameProfile,
   runComposition,
 } from '../../cli/composition.js';
@@ -102,6 +105,8 @@ export type GuiRuntimeConfig = {
   readonly gameProfilePath: string;
   readonly allowRoots: readonly string[];
   readonly hostIntegrity: IntegrityLevel;
+  /** 识别引擎；缺省 `maa`。`none` 只用于显式关闭识别（像素断言仍可用）。 */
+  readonly recognizer: RecognizerChoice;
   readonly taskGoalType: string;
   readonly goalAssertions: readonly Assertion[];
   readonly model: CliModelOptions;
@@ -212,6 +217,19 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
     );
   }
 
+  const recognizerRaw = raw.recognizer;
+  let recognizer: RecognizerChoice;
+  if (recognizerRaw === undefined) {
+    recognizer = 'maa';
+  } else if (recognizerRaw === 'maa' || recognizerRaw === 'none') {
+    recognizer = recognizerRaw;
+  } else {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      `gui-runtime.json: recognizer must be one of maa|none (got ${JSON.stringify(recognizerRaw)})`,
+    );
+  }
+
   const assertionsRaw = raw.goalAssertions;
   if (!Array.isArray(assertionsRaw) || assertionsRaw.length === 0) {
     throw new LingyiError(
@@ -290,6 +308,7 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
     gameProfilePath,
     allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
     hostIntegrity,
+    recognizer,
     taskGoalType: optionalString(raw, 'taskGoalType') ?? 'custom',
     goalAssertions,
     model,
@@ -539,74 +558,116 @@ function observeDeviceRejections(device: DevicePort): DevicePort {
   });
 }
 
-/** 真实执行器：与 CLI `run` 共用 `createCliPorts` + `runComposition`。 */
-export const defaultGuiRunExecutor: GuiRunExecutor = async (args) => {
-  const ports = await createCliPorts({
-    dataRoot: args.config.dataRoot,
-    allowRoots: args.config.allowRoots,
-    executable: args.config.executable,
-    model: {
-      ...(args.config.model.baseUrl === undefined ? {} : { baseUrl: args.config.model.baseUrl }),
-      ...(args.config.model.apiKeyFile === undefined
-        ? {}
-        : { apiKeyFile: args.config.model.apiKeyFile }),
-      ...(args.config.model.endpointId === undefined
-        ? {}
-        : { endpointId: args.config.model.endpointId }),
-      modelId: args.config.model.modelId ?? 'auto',
-    },
-    events: args.events,
-    clock: args.clock,
-    unattended: false,
-    hostIntegrity: args.config.hostIntegrity,
-    probeTargets: args.config.probeTargets,
-    gameProfileRef: args.config.gameProfileRef,
-    recognizer: 'none',
-  });
-
-  args.onStop(() => ports.ports.device.cancel('user_stop'));
-
-  const config: CompositionRunConfig = {
-    dataRoot: args.config.dataRoot,
-    allowRoots: args.config.allowRoots,
-    gameProfileRef: args.config.gameProfileRef,
-    goal: { text: args.goalText, taskGoalType: args.taskGoalType },
-    goalAssertions: args.goalAssertions,
-    budget: args.budget,
-    sessionId: args.sessionId,
-    runId: args.runId,
-    modelProfileId: ports.ports.model.profile.id,
-    ...(args.config.settleMs === undefined ? {} : { settleMs: args.config.settleMs }),
-    ...(args.config.foreground
-      ? {
-          foregroundConsent: {
-            grantedAt: new Date(args.clock.now()).toISOString(),
-            scope: 'gui-run',
-          },
-        }
-      : {}),
-  };
-
+/**
+ * 识别预检：`maa` 下 OCR 模型缺失时让运行失败，绝不静默降级成 `none`。
+ * 错误码与 detail 原样保留（IPC 层据此显示错误卡），message 补上中文目录，
+ * 因为界面直接展示 message。
+ */
+function assertGuiRecognitionReady(summary: RecognitionSummary): void {
   try {
-    const outcome = await runComposition({
-      config,
-      ports: {
-        ...ports.ports,
-        device: observeDeviceRejections(ports.ports.device),
-        authorization: args.authorization,
-      },
-      launch: {
-        executable: args.config.executable,
-        ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
-      },
-      signal: args.signal,
-      control: args.control,
+    assertRecognitionReady(summary);
+  } catch (error) {
+    if (!(error instanceof LingyiError) || error.code !== ERROR.DEVICE_RECOGNITION_MODEL_MISSING) {
+      throw error;
+    }
+    const dir = summary.ocrModelDir ?? '(未知目录)';
+    const hint =
+      summary.ocrUnavailableMessage === undefined ? '' : `；${summary.ocrUnavailableMessage}`;
+    throw new LingyiError(ERROR.DEVICE_RECOGNITION_MODEL_MISSING, `OCR 模型缺失：${dir}${hint}`, {
+      cause: error,
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
     });
-    return { result: outcome.result, tracePath: outcome.tracePath };
-  } finally {
-    await ports.close();
   }
+}
+
+export type GuiRunExecutorDeps = {
+  /** 测试注入端口装配；缺省 `createCliPorts`（真实 Maa 识别、设备与模型）。 */
+  readonly createPorts?: typeof createCliPorts;
+  /** 测试注入运行循环；缺省 `runComposition`。 */
+  readonly run?: typeof runComposition;
 };
+
+/**
+ * 真实执行器：与 CLI `run` 共用 `createCliPorts` + `runComposition`。
+ * 识别选择来自 `gui-runtime.json`（缺省 `maa`）；端口在 finally 关闭，
+ * 识别运行时的 Tasker/Resource 不会泄漏。
+ */
+export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecutor {
+  const createPorts = deps.createPorts ?? createCliPorts;
+  const run = deps.run ?? runComposition;
+  return async (args) => {
+    const ports = await createPorts({
+      dataRoot: args.config.dataRoot,
+      allowRoots: args.config.allowRoots,
+      executable: args.config.executable,
+      model: {
+        ...(args.config.model.baseUrl === undefined ? {} : { baseUrl: args.config.model.baseUrl }),
+        ...(args.config.model.apiKeyFile === undefined
+          ? {}
+          : { apiKeyFile: args.config.model.apiKeyFile }),
+        ...(args.config.model.endpointId === undefined
+          ? {}
+          : { endpointId: args.config.model.endpointId }),
+        modelId: args.config.model.modelId ?? 'auto',
+      },
+      events: args.events,
+      clock: args.clock,
+      unattended: false,
+      hostIntegrity: args.config.hostIntegrity,
+      probeTargets: args.config.probeTargets,
+      gameProfileRef: args.config.gameProfileRef,
+      recognizer: args.config.recognizer,
+    });
+
+    try {
+      args.onStop(() => ports.ports.device.cancel('user_stop'));
+      // 识别不就用运行失败，不存在「跑完但什么都没认出来」的路径。
+      assertGuiRecognitionReady(ports.recognition);
+
+      const config: CompositionRunConfig = {
+        dataRoot: args.config.dataRoot,
+        allowRoots: args.config.allowRoots,
+        gameProfileRef: args.config.gameProfileRef,
+        goal: { text: args.goalText, taskGoalType: args.taskGoalType },
+        goalAssertions: args.goalAssertions,
+        budget: args.budget,
+        sessionId: args.sessionId,
+        runId: args.runId,
+        modelProfileId: ports.ports.model.profile.id,
+        ...(args.config.settleMs === undefined ? {} : { settleMs: args.config.settleMs }),
+        ...(args.config.foreground
+          ? {
+              foregroundConsent: {
+                grantedAt: new Date(args.clock.now()).toISOString(),
+                scope: 'gui-run',
+              },
+            }
+          : {}),
+      };
+
+      const outcome = await run({
+        config,
+        ports: {
+          ...ports.ports,
+          device: observeDeviceRejections(ports.ports.device),
+          authorization: args.authorization,
+        },
+        launch: {
+          executable: args.config.executable,
+          ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
+        },
+        signal: args.signal,
+        control: args.control,
+      });
+      return { result: outcome.result, tracePath: outcome.tracePath };
+    } finally {
+      await ports.close();
+    }
+  };
+}
+
+/** 生产执行器：真实端口 + 真实运行循环。 */
+export const defaultGuiRunExecutor: GuiRunExecutor = createGuiRunExecutor();
 
 /* ------------------------------------------------------------------- service */
 

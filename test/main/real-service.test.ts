@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import type { CliPorts, CompositionResult, RecognitionSummary } from '../../src/cli/composition.js';
 import type {
   DeviceCapabilities,
   WindowFilter,
@@ -23,6 +24,7 @@ import { demoCandidateView } from '../../src/main/services/demo-fixtures.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import {
+  createGuiRunExecutor,
   type GuiRunExecutor,
   type GuiRunExecutorArgs,
   type GuiRunExecutorResult,
@@ -111,7 +113,7 @@ async function tempDataRoot(): Promise<string> {
   return mkdtemp(path.join(tmpdir(), 'lingyi-gui-'));
 }
 
-function runtimeFile(dataRoot: string): Promise<void> {
+function runtimeFile(dataRoot: string, extra: Record<string, unknown> = {}): Promise<void> {
   return writeFile(
     path.join(dataRoot, 'gui-runtime.json'),
     JSON.stringify(
@@ -128,6 +130,7 @@ function runtimeFile(dataRoot: string): Promise<void> {
           },
         ],
         budget: BUDGET,
+        ...extra,
       },
       null,
       2,
@@ -136,9 +139,62 @@ function runtimeFile(dataRoot: string): Promise<void> {
   );
 }
 
-async function loadedConfig(dataRoot: string): Promise<GuiRuntimeConfig> {
-  await runtimeFile(dataRoot);
+async function loadedConfig(
+  dataRoot: string,
+  extra: Record<string, unknown> = {},
+): Promise<GuiRuntimeConfig> {
+  await runtimeFile(dataRoot, extra);
   return loadGuiRuntimeConfig(dataRoot);
+}
+
+const READY_MAA: RecognitionSummary = {
+  choice: 'maa',
+  templatesDir: 'C:/tpl',
+  templateIds: [],
+  ocrModelDir: 'C:/models/ocr',
+  ocrReady: true,
+};
+
+/** 假端口：只满足执行器用到的部分（device 取消、模型档案、识别摘要、close）。 */
+function fakeCliPorts(recognition: RecognitionSummary): {
+  readonly ports: CliPorts;
+  readonly closeCount: () => number;
+} {
+  let closed = 0;
+  const ports = {
+    ports: {
+      device: { cancel: () => undefined, dispose: async () => undefined },
+      model: { profile: { id: 'fake-model' } },
+    },
+    model: {
+      endpointId: '(fake)',
+      modelId: '(fake)',
+      imageInput: false,
+      contextWindowTokens: 1,
+      offered: [],
+    },
+    recognizer: recognition.choice,
+    recognition,
+    close: async () => {
+      closed += 1;
+    },
+  } as unknown as CliPorts;
+  return { ports, closeCount: () => closed };
+}
+
+function doneOutcome(runId: string): CompositionResult {
+  return {
+    result: {
+      runId,
+      terminal: 'Done',
+      modelCalls: 1,
+      steps: 1,
+      budget: { stepsUsed: 1, durationMs: 20, tokensUsed: 7, costUsed: null },
+      ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+      pendingSideEffects: [],
+    },
+    tracePath: `traces/${runId}/trace.jsonl`,
+  } as unknown as CompositionResult;
 }
 
 test('broker: 编号连续、合批推送，并按 fromSeq 重放', () => {
@@ -878,6 +934,153 @@ test('listWindows 用运行配置的档案标注并优先排序，忽略渲染�
       ],
     );
     assert.equal(seenFilters[0]?.gameProfileRef.contentHash, config.gameProfileRef.contentHash);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('执行器：gui-runtime.json 缺省 recognizer=maa，运行结束 close 端口', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    // 红检：旧实现把 recognizer 写死为 none，配置里也没有这个字段。
+    assert.equal(config.recognizer, 'maa');
+    const seen: string[] = [];
+    const fake = fakeCliPorts(READY_MAA);
+    const executor = createGuiRunExecutor({
+      createPorts: async (options) => {
+        seen.push(options.recognizer ?? '(unset)');
+        return fake.ports;
+      },
+      run: async (params) => doneOutcome(params.config.runId ?? 'run-fake'),
+    });
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    await service.submitGoal({ text: '打开设置', mode: 'explore', budget: BUDGET });
+    await service.waitForIdle();
+
+    assert.deepEqual(seen, ['maa']);
+    assert.equal(fake.closeCount(), 1);
+    const sessions = await service.listSessions();
+    assert.equal(sessions[0]?.lastRun?.terminal, 'Done');
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('执行器：显式 recognizer=none 透传到 createCliPorts', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot, { recognizer: 'none' });
+    const seen: string[] = [];
+    const fake = fakeCliPorts({
+      choice: 'none',
+      templatesDir: null,
+      templateIds: [],
+      ocrModelDir: null,
+      ocrReady: false,
+    });
+    const executor = createGuiRunExecutor({
+      createPorts: async (options) => {
+        seen.push(options.recognizer ?? '(unset)');
+        return fake.ports;
+      },
+      run: async (params) => doneOutcome(params.config.runId ?? 'run-fake'),
+    });
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+    });
+
+    await service.submitGoal({ text: '像素断言', mode: 'explore', budget: BUDGET });
+    await service.waitForIdle();
+
+    assert.deepEqual(seen, ['none']);
+    assert.equal(fake.closeCount(), 1);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('gui-runtime.json: 非法 recognizer 报 CONTRACT_PARAM_INVALID 并指明字段', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    await runtimeFile(dataRoot, { recognizer: 'auto' });
+    await assert.rejects(
+      () => loadGuiRuntimeConfig(dataRoot),
+      (error: unknown) =>
+        error instanceof LingyiError &&
+        error.code === ERROR.CONTRACT_PARAM_INVALID &&
+        error.message.includes('recognizer'),
+    );
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('执行器：OCR 模型缺失 → 运行失败（DEVICE_RECOGNITION_MODEL_MISSING），不降级且 close', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const missing: RecognitionSummary = {
+      choice: 'maa',
+      templatesDir: 'C:/tpl',
+      templateIds: [],
+      ocrModelDir: 'C:/models/ocr',
+      ocrReady: false,
+      ocrUnavailableDetail: 'ocr_model_missing',
+      ocrUnavailableMessage:
+        'OCR model files missing in C:/models/ocr: det.onnx, rec.onnx, keys.txt',
+    };
+    let runs = 0;
+    const fake = fakeCliPorts(missing);
+    const captured: Captured = { batches: [], capability: [] };
+    const executor = createGuiRunExecutor({
+      createPorts: async () => fake.ports,
+      run: async () => {
+        runs += 1;
+        return doneOutcome('run-should-not-run');
+      },
+    });
+    const service = new RealGuiService({
+      sink: sinkOf(captured),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    const acceptance = await service.submitGoal({
+      text: '打开设置',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    assert.ok(acceptance.runId);
+    await service.waitForIdle();
+
+    // 没有「识别不可用但运行成功」的路径：循环根本没启动。
+    assert.equal(runs, 0);
+    assert.equal(fake.closeCount(), 1);
+    const sessions = await service.listSessions();
+    assert.equal(sessions[0]?.lastRun?.terminal, 'Failed');
+
+    await service.subscribeRun({ runId: acceptance.runId, fromSeq: 0 });
+    const events = captured.batches.flatMap((batch) => batch.events.map((entry) => entry.event));
+    const ended = events.find((event) => event.type === 'run.ended');
+    assert.ok(ended !== undefined && ended.type === 'run.ended');
+    assert.equal(ended.errorCode, ERROR.DEVICE_RECOGNITION_MODEL_MISSING);
+    assert.match(ended.reason ?? '', /OCR 模型缺失：C:\/models\/ocr/);
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
