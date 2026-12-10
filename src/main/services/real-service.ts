@@ -425,6 +425,8 @@ export type StoredRunExtras = {
   readonly mode: SessionSummary['mode'];
   readonly startedAt: string;
   readonly gameProfileRef: GameProfileRef;
+  /** 本 run 的目标原文；恢复时用它重建请求，避免从会话项猜错（Issue #40）。 */
+  goalText?: string;
   /** 恢复运行时续接的 Trace 序号（Issue #40）。 */
   resumedFrom?: number;
   terminated?: {
@@ -1438,6 +1440,7 @@ export class RealGuiService implements GuiService {
                 mode: input.mode,
                 startedAt,
                 gameProfileRef: config.gameProfileRef,
+                goalText,
               },
             },
             lastRun: { runId, at: startedAt },
@@ -1783,7 +1786,7 @@ export class RealGuiService implements GuiService {
         (item): item is Extract<ConversationItem, { kind: 'user_goal' }> =>
           item.kind === 'user_goal' && item.mode === checkpoint.mode,
       );
-    const text = goal?.text ?? session.title;
+    const text = extras.goalText ?? goal?.text ?? session.title;
     const budget = rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET;
 
     const started = await this.startReserved(() =>
