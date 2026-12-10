@@ -14,3 +14,42 @@ files:
 asarUnpack:
   # 原生绑定与随包 DLL 必须落在 asar 外，Windows 才能 dlopen。
   - dist/node_modules/@maaxyz/maa-node-win32-x64/**/*
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: lingyi-${version}-setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 灵弈
+  uninstallDisplayName: 灵弈
+  deleteAppDataOnUninstall: false
+# TRD §8.7 安装包清单：许可证全文、声明、LGPL 记录、SBOM、BUILD-INFO 放在安装根目录。
+extraFiles:
+  - from: compliance/LICENSES
+    to: LICENSES
+  - from: compliance/LICENSES.md
+    to: LICENSES.md
+  - from: compliance/THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: compliance/LGPL-COMPLIANCE.json
+    to: LGPL-COMPLIANCE.json
+  - from: compliance/LGPL-COMPLIANCE.md
+    to: LGPL-COMPLIANCE.md
+  - from: compliance/replacement-verification.json
+    to: replacement-verification.json
+  - from: compliance/SBOM.json
+    to: sbom.cdx.json
+  - from: compliance/BUILD-INFO.json
+    to: BUILD-INFO.json
+# TRD §8.7：Maa 运行资源与模板位于 resources/ 下，可被用户替换；ONNX 不入 git。
+extraResources:
+  - from: resources/maa
+    to: maa
+  - from: resources/templates
+    to: templates

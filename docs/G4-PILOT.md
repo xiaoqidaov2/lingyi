@@ -1,0 +1,134 @@
+# G4 试点发布验收（Pilot）
+
+基线：`origin/main` = `c00c7b2`。本记录对应分支 `feat/g4-compliance`，所有数字来自
+本机实际执行；未执行的项明确标为未执行，不用推断值填充。
+
+环境：Windows 11 专业工作站版 10.0.26300（x64）；Node v25.8.0；Electron 45.6.1；
+MaaFramework 5.14.2；游戏 Slay the Spire 2 v0.107.1（Godot，Vulkan）。
+
+## 1. 构建与安装包
+
+```bash
+npm ci
+npm run package
+```
+
+`package` 依次执行：TypeScript 构建 → preload/renderer → GUI 暂存 → electron-builder
+`--dir` → DirectML/asar 检查 → `replace-check` → 合规产物生成 → electron-builder NSIS
+→ 再次 DirectML/asar 检查。
+
+| 项 | 结果 |
+|---|---|
+| 分支 / 提交 | `feat/g4-compliance` / `f42c177`（合规产物在下一提交落库） |
+| `npm run verify` | 通过：lint、typecheck、边界、DirectML、故障矩阵、**592/592** 测试 |
+| NSIS 安装包 | `lingyi-0.1.0-setup.exe` · 147,872,715 bytes · sha256 `143e2d6fa70e9e70649a45f54d5d9da6b795a89c795354af94b5a80ddb05df07` |
+| `win-unpacked` 冒烟 | exit 0，Maa 5.14.2 |
+| DirectML.dll | 不存在 |
+| MaaFramework.dll / MaaNode.node | 存在（`app.asar.unpacked`） |
+| 合规文件 | LICENSES/、LICENSES.md、THIRD_PARTY_NOTICES.md、LGPL-COMPLIANCE.json/.md、replacement-verification.json、sbom.cdx.json、BUILD-INFO.json |
+
+## 2. 真机参考任务
+
+`npm run accept:pilot` 使用 `.secrets/base-url` 与 `.secrets/model-key`（不打印），
+`--recognizer maa`，在已安装的 Slay the Spire 2 上跑：
+
+```text
+goal: Open the settings screen. If it is already open, report done.
+assertions: OCR contains "Language" (region 0.2/0.17/0.28/0.12, threshold 0.9)
+            pixel #7b1b15 ratio 0.02 (region 0/0.6/0.12/0.2)
+budget: max-steps 6, max-duration 240000ms, max-tokens 80000
+```
+
+| 检查 | 结果 |
+|---|---|
+| terminal | **Done**（run-mxgt99wc-1） |
+| modelCalls | **1** |
+| steps / 预算 | **1 / 6** |
+| OCR/模板断言 passed | OCR `Language` passed，confidence **0.996411**；pixel `#7b1b15` passed，ratio 0.1577 |
+| trace 记录 | 2 条（1 modelCall + 1 step） |
+| tokens / 预算 | 1,380 / 80,000（input 1,288 + output 92） |
+| 步骤耗时 / 预算 | 8,761 ms / 240,000 ms |
+| 模型成本 | $0.000497（trace modelCall.cost） |
+| 帧落盘 | 1 帧，sha256 `6474ca0678bf2add174bb553df9380ab292ae754fd90633eae2f2e703c951545` |
+
+## 3. 安装/卸载走查（本机）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/accept/install-walkthrough.ps1
+```
+
+| 检查 | 结果 |
+|---|---|
+| 静默安装 `/S` | 退出码 0 |
+| 默认安装目录 | `%LOCALAPPDATA%\Programs\lingyi`（electron-builder 的 `APP_FILENAME`，不是 productName `灵弈`） |
+| 安装目录 `灵弈.exe --smoke` | 退出码 0，`smoke.ok=true`，Maa **5.14.2** |
+| 桌面 / 开始菜单快捷方式 | 均创建：`Desktop\灵弈.lnk`、`Start Menu\Programs\灵弈.lnk` |
+| 卸载注册项 | `HKCU\...\Uninstall\d3f15ac5-3b69-557a-8e92-5c75885cbbe1`（DisplayName 灵弈，0.1.0） |
+| 静默卸载 `/S` | 退出码 0 |
+| 程序文件 / 快捷方式 / 注册项清理 | 安装目录、两个快捷方式、卸载注册项均移除 |
+| 残留 | 检查时 `%APPDATA%\灵弈` 仍存在；卸载器随后异步删除，最终 `Test-Path` 为 False。最终无残留 |
+
+证据：`artifacts/accept/g4/install-walkthrough.json`（15 项检查，0 失败）。
+
+用户数据目录 `%APPDATA%\灵弈` 由卸载器异步清理；脚本检查时可见，最终复查已不存在。
+
+## 4. LGPL 替换验证
+
+```bash
+node scripts/accept/replace-check.mjs
+```
+
+在 `dist-gui/win-unpacked` 上：原样冒烟 → 同版本副本替换 → 垃圾字节覆盖（必须失败）
+→ 还原。证据：`compliance/replacement-verification.json`。
+
+| 步骤 | 结果 |
+|---|---|
+| 原样 smoke | exit 0，Maa 5.14.2 |
+| 同版本替换 smoke | exit 0，Maa 5.14.2 |
+| 垃圾字节 smoke | exit 1，`DEVICE_MAA_LOAD_FAILED` |
+| 还原 smoke | exit 0，Maa 5.14.2 |
+| 原始 / 替换 sha256 | 相同：`339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2` |
+
+## 5. 合规产物
+
+| 文件 | 内容 |
+|---|---|
+| `compliance/LICENSES.md` | 第三方组件、版本、许可证索引 |
+| `compliance/SBOM.json` | CycloneDX 1.5；npm 包 + React + Electron + 原生 DLL + OCR 模型 |
+| `compliance/BUILD-INFO.json` | commit、构建时间、Node/Electron/Maa/pi-ai 版本、逐文件 sha256 |
+| `compliance/LGPL-COMPLIANCE.json` | TRD §8.8 字段：maaVersion、distributedFiles、modified、distributionPath、integrationForm、lgplSection4Path、declarations、sourceProvision、replacementVerification、thirdPartyComponents |
+| `compliance/LGPL-COMPLIANCE.md` | 源码获取、动态链接、替换/重新链接步骤 |
+| `compliance/THIRD_PARTY_NOTICES.md` | 随包声明与 Maa 精确版本源码书面要约（生成物） |
+| `resources/maa/` | OCR 模型、许可文本、来源与替换说明；ONNX 不入 git |
+
+`resources/maa/` 与 TRD §8.7 的偏差：Maa DLL 不在 `resources/maa/`，而在
+`resources/app.asar.unpacked/.../@maaxyz/maa-node-win32-x64/`。原因是绑定只从自己的
+包目录加载，复制第二份会产生“替换的是哪一份”的歧义。`resources/maa/` 承载模型、
+许可与来源说明；两者都在安装包的 `resources/` 下且可替换。该偏差记录在
+`LGPL-COMPLIANCE.md` 第 2 节。
+
+## 6. CI
+
+推分支后只查一次 `gh run list --branch feat/g4-compliance --limit 5`（2026-12-10T00:22Z）：
+
+```text
+in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g4-compliance   push   48439163134
+```
+
+按约定不等待、不轮询，因此本记录不声称 CI 已绿；Windows 与 Ubuntu 两条 matrix
+作业的最终状态以该 run 的 GitHub Actions 页面为准。该 run 覆盖 `d01c35b`（全部代码
+与合规产物）；其后仅文档改动。
+
+## 7. 未关闭风险
+
+- 冷启动探测时序：游戏窗口先于主菜单出现，若立刻探测，点击拿不到状态变化，
+  运行以 `ENVIRONMENT_UNSUPPORTED` 失败。`accept:pilot` 在首次冷启动失败后等 15s
+  重跑一次并成功；产品侧应在探测前等待帧稳定或菜单就绪，这属于运行时改进项，
+  本分支未改核心探测逻辑。
+- GUI 真实执行器仍固定 `recognizer: 'none'`（`src/main/services/real-service.ts`），
+  GUI 发起的运行不会使用 OCR/模板识别；CLI 路径正常。属于 G4 已知缺口，未在本分支
+  顺手改核心接线。
+- `resources/templates/` 仍为空，模板断言在真机上不可用（OCR 断言可用）。
+- 本轮只在 Windows 11 本机做安装走查，未做 Windows 10 干净机与虚拟机验证。
+- LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。
+- 上游未给出 `onnxruntime_maa.dll` / `opencv_world4_maa.dll` 的逐项构建说明。
