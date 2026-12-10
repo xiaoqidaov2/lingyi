@@ -19,9 +19,9 @@ npm run package
 
 | 项 | 结果 |
 |---|---|
-| 分支 | `feat/g4-compliance`（待回填 commit） |
-| `npm run verify` | 待最终提交前执行（见第 7 节） |
-| NSIS 安装包 | `lingyi-0.1.0-setup.exe` · 147,872,618 bytes · sha256 `4fbddefc7f20a7c85d871a8bfbcca4c741f09ae69b571964de936917de1f121e` |
+| 分支 / 提交 | `feat/g4-compliance` / `f42c177`（合规产物在下一提交落库） |
+| `npm run verify` | 通过：lint、typecheck、边界、DirectML、故障矩阵、**592/592** 测试 |
+| NSIS 安装包 | `lingyi-0.1.0-setup.exe` · 147,872,715 bytes · sha256 `143e2d6fa70e9e70649a45f54d5d9da6b795a89c795354af94b5a80ddb05df07` |
 | `win-unpacked` 冒烟 | exit 0，Maa 5.14.2 |
 | DirectML.dll | 不存在 |
 | MaaFramework.dll / MaaNode.node | 存在（`app.asar.unpacked`） |
@@ -41,15 +41,15 @@ budget: max-steps 6, max-duration 240000ms, max-tokens 80000
 
 | 检查 | 结果 |
 |---|---|
-| terminal | **Done**（run-mxgt4fzd-1） |
+| terminal | **Done**（run-mxgt99wc-1） |
 | modelCalls | **1** |
 | steps / 预算 | **1 / 6** |
 | OCR/模板断言 passed | OCR `Language` passed，confidence **0.996411**；pixel `#7b1b15` passed，ratio 0.1577 |
 | trace 记录 | 2 条（1 modelCall + 1 step） |
-| tokens / 预算 | 844 / 80,000（input 778 + output 66） |
-| 步骤耗时 / 预算 | 8,767 ms / 240,000 ms |
-| 模型成本 | $0.000313（trace modelCall.cost） |
-| 帧落盘 | 1 帧，sha256 `7e578354f7e916b5e6c6d49037b5043cd3cd322f9131c1658838946b9125d1f5` |
+| tokens / 预算 | 1,380 / 80,000（input 1,288 + output 92） |
+| 步骤耗时 / 预算 | 8,761 ms / 240,000 ms |
+| 模型成本 | $0.000497（trace modelCall.cost） |
+| 帧落盘 | 1 帧，sha256 `6474ca0678bf2add174bb553df9380ab292ae754fd90633eae2f2e703c951545` |
 
 ## 3. 安装/卸载走查（本机）
 
