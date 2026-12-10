@@ -89,7 +89,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 - 失败一律回契约错误信封；异常只记主进程日志，响应里不带堆栈（NFR-06）。
 - preload：`contextIsolation: true`、`sandbox: true`；不暴露 `ipcRenderer`；通道清单用 type-only 的通道名做双向穷尽检查，契约增删通道会编译失败。
 - 窗口：`nodeIntegration: false`、`webSecurity: true`、拒绝外部导航与新窗口、拒绝权限请求；CSP 写在 `index.html`（`connect-src 'none'`）。
-- 渲染进程只 import React/react-dom 与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
+- 渲染进程只 import React/react-dom、shadcn 基础件与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
 
 ## 5. 与设计稿的差异（实现决定）
 
@@ -97,7 +97,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 | # | 设计稿 / 要求 | 实现 | 原因与状态 |
 |---|---|---|---|
-| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | 用原生语义元素 + 手写 CSS 皮肤，组件命名与设计清单一一对应；未安装 shadcn/Radix/Tailwind | 旧记录误写「PRD §16 未列」（§16 是后置路线），实际 PRD §14 明确列出。真实阻塞：`scripts/build/prepare-gui.mjs` 只登记 React/ReactDOM/Scheduler，Radix 包内的相对 `require` 无法解析。已实测：把注册表改成按文件路径解析后，`@radix-ui/react-dialog` 的 25 个传递模块可在 Node 内全部加载；Portaled 组件的渲染仍需真实 DOM 与 DOM 测试环境。状态：未迁移，排在 v0.2 视觉改版窗口，与第 8、9 项同批；G4 收口期不单独换栈 |
+| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | 基础件已接入 shadcn/ui：Button、Badge、ToggleGroup（模式切换）；Dialog / DropdownMenu / Tooltip 及其余组件仍是手写等价件 | 2026-12-11 起 `prepare-gui.mjs` 按真实 require 图解析第三方 CJS，Radix/CVA/clsx/tailwind-merge 可加载；Tailwind 只产出 utilities，全局重置进 `@layer base`。Portaled 组件需要真实 DOM 测试环境，未迁。旧记录误写「PRD §16 未列」；PRD §14 已列。状态：基础件完成，Portal 组件随 DOM 测试环境迁移 |
 | 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
@@ -105,9 +105,8 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
 | 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | 未引入：React `useReducer` + 纯 reducer（`state/stores.ts`、`gui-reducer.ts`） | 现有归并逻辑是可单测的纯函数，G4 收口期不换状态容器；偏差在此登记，随 v0.2 与第 1、9 项同批评估 |
-| 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | `tsc -p tsconfig*.json` → `scripts/build/prepare-gui.mjs` → electron-builder | 当前无打包器构建能通过 G4，但它也是第 1 项（Radix/Tailwind）的前置；同批迁移，不单独改 |
+| 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | `tsc -p tsconfig*.json` → `scripts/build/prepare-gui.mjs` → electron-builder | 当前无打包器构建能通过 G4；第 1 项的基础件已用它接上（按 require 图注册 + Tailwind CLI），electron-vite 整体迁移仍未做 |
 | 10 | 左栏「会话与 Workflow 列表、搜索」；PRD §11.1 明确要求 | **部分实现**：左栏只有会话列表与搜索，没有 Workflow 列表；搜索只过滤会话 | `asset:list({kind:'workflow'})` 已实现，缺的是左栏列表与两侧联合搜索。`T.app.workflowLibrary` 字典键存在但未使用。状态：待 v0.2 补，不写成「已移除即合规」 |
-
 
 ## 6. 复现
 

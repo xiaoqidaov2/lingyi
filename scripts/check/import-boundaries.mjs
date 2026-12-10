@@ -10,7 +10,8 @@
  *   app       -> core, contracts, its own files
  *   main      -> app, core, device, model, contracts, electron, Node built-ins;
  *                the CLI composition root is reusable (GUI reuses the same wiring)
- *   renderer  -> React, react-dom, type-only contracts (no Node built-ins)
+ *   renderer  -> React, react-dom, shadcn/ui 组件栈（Radix/CVA/clsx/tailwind-merge）、
+ *                type-only contracts（no Node built-ins）
  *   cli       -> app, core, contracts, Node built-ins; device/model only from
  *                the CLI composition root (index.ts or composition*.ts)
  *
@@ -70,9 +71,18 @@ const RULES = {
   },
   renderer: {
     src: ['contracts'],
-    packages: ['react', 'react-dom'],
+    packages: [
+      'react',
+      'react-dom',
+      '@radix-ui/react-slot',
+      '@radix-ui/react-toggle-group',
+      'class-variance-authority',
+      'clsx',
+      'tailwind-merge',
+    ],
     nodeBuiltins: false,
-    allow: 'React, react-dom and type-only contracts; no Node built-ins',
+    allow:
+      'React, react-dom, the shadcn/ui primitives (Radix/CVA/clsx/tailwind-merge) and type-only contracts; no Node built-ins',
   },
   cli: {
     src: ['app', 'core', 'contracts'],

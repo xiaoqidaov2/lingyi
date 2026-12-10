@@ -38,15 +38,15 @@ test('三种模式都可点，且不再标注未接线', () => {
   const html = renderToStaticMarkup(Composer(props()));
 
   const explore = modeButton(html, '探索');
-  assert.doesNotMatch(explore, /disabled/);
+  assert.doesNotMatch(explore, /disabled=""/);
   assert.match(explore, /模型决策，产出 Trace 与 Candidate/);
 
   const record = modeButton(html, '录制');
-  assert.doesNotMatch(record, /disabled/);
+  assert.doesNotMatch(record, /disabled=""/);
   assert.match(record, /你操作，系统记录结构化动作/);
 
   const rerun = modeButton(html, '复跑');
-  assert.doesNotMatch(rerun, /disabled/);
+  assert.doesNotMatch(rerun, /disabled=""/);
   assert.match(rerun, /按已发布 Workflow 执行/);
 
   assert.doesNotMatch(html, /未接线/);
@@ -57,7 +57,7 @@ test('运行中锁定时三种模式全部禁用', () => {
   const html = renderToStaticMarkup(Composer(props({ locked: true, running: true })));
 
   for (const label of ['探索', '录制', '复跑']) {
-    assert.match(modeButton(html, label), /disabled/);
+    assert.match(modeButton(html, label), /disabled=""/);
   }
 });
 
@@ -65,10 +65,10 @@ test('录制中锁定模式与发送，避免同时开第二个目标', () => {
   const html = renderToStaticMarkup(Composer(props({ recording: true, mode: 'record' })));
 
   for (const label of ['探索', '录制', '复跑']) {
-    assert.match(modeButton(html, label), /disabled/);
+    assert.match(modeButton(html, label), /disabled=""/);
   }
   assert.match(html, /录制中/);
-  assert.match(html, /disabled/);
+  assert.match(html, /disabled=""/);
 });
 
 test('复跑未选 Workflow 时禁用提交并给中文说明；选中后可提交空草稿', () => {
@@ -82,7 +82,7 @@ test('复跑未选 Workflow 时禁用提交并给中文说明；选中后可提�
       }),
     ),
   );
-  assert.match(blocked, /disabled/);
+  assert.match(blocked, /disabled=""/);
   assert.match(blocked, /先选择一个已发布的 Workflow/);
 
   const ready = renderToStaticMarkup(
@@ -90,7 +90,7 @@ test('复跑未选 Workflow 时禁用提交并给中文说明；选中后可提�
   );
   const submit = ready.match(/<button[^>]*data-variant="primary"[^>]*>([^<]*)<\/button>/);
   assert.ok(submit, '找不到发送按钮');
-  assert.doesNotMatch(submit[0], /disabled/);
+  assert.doesNotMatch(submit[0], /disabled=""/);
   assert.equal(submit[1], '开始复跑');
 });
 

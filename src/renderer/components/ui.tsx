@@ -1,42 +1,14 @@
 import type { ReactNode } from 'react';
+import { Badge, type BadgeTone } from './ui/badge.js';
+import { Button } from './ui/button.js';
 
-/** 设计规范 §4 的基础皮肤：按钮、徽标、卡片分区。组件只用 tokens.css 的变量。 */
+/**
+ * 设计规范 §4 的基础皮肤。Button/Badge 已是 shadcn/ui 组件
+ * （Radix Slot + CVA + Tailwind）；这里只保留项目内的统一导出与状态点。
+ */
+export type Tone = BadgeTone;
 
-export type Tone = 'neutral' | 'accent' | 'warning' | 'danger' | 'info';
-
-export function Badge(props: { children: ReactNode; tone?: Tone; title?: string | undefined }): ReactNode {
-  return (
-    <span className="badge" data-tone={props.tone ?? 'neutral'} title={props.title}>
-      {props.children}
-    </span>
-  );
-}
-
-export function Button(props: {
-  children: ReactNode;
-  onClick?: () => void;
-  variant?: 'default' | 'primary' | 'danger' | 'stop' | 'quiet';
-  type?: 'button' | 'submit';
-  disabled?: boolean;
-  title?: string | undefined;
-  ariaLabel?: string | undefined;
-  autoFocus?: boolean;
-}): ReactNode {
-  return (
-    <button
-      type={props.type ?? 'button'}
-      className="button"
-      data-variant={props.variant ?? 'default'}
-      onClick={props.onClick}
-      disabled={props.disabled ?? false}
-      title={props.title}
-      aria-label={props.ariaLabel}
-      autoFocus={props.autoFocus ?? false}
-    >
-      {props.children}
-    </button>
-  );
-}
+export { Badge, Button };
 
 /** 状态点：颜色之外必须有文字（设计规范 §8「图标 + 文字 + 颜色」）。 */
 export function StatusDot(props: { tone: Tone }): ReactNode {

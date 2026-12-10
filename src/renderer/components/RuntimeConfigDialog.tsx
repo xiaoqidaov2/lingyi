@@ -309,14 +309,9 @@ export function RuntimeConfigDialog(props: RuntimeConfigDialogProps): ReactNode 
             <Button onClick={props.onReload} disabled={props.busy}>
               {T.runtimeConfig.reload}
             </Button>
-            <button
-              type="submit"
-              className="button"
-              data-variant="primary"
-              disabled={props.busy}
-            >
+            <Button type="submit" variant="primary" disabled={props.busy}>
               {props.busy ? T.runtimeConfig.saving : T.runtimeConfig.save}
-            </button>
+            </Button>
           </div>
         </form>
       </div>
