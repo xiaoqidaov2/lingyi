@@ -720,7 +720,10 @@ export class Win32Query implements WindowQueryBackend {
     this.raw = Buffer.alloc(0);
     this.decodeIssues = 0;
 
-    child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
+    child.stdout.on('data', (chunk: Buffer) => {
+      // 重启后旧宿主的迟到输出必须丢弃，不能污染新宿主的行缓冲或就绪信号。
+      if (this.host === child) this.onData(chunk);
+    });
     child.stderr.on('data', (chunk: Buffer) => {
       // 只读查询的诊断输出不进入控制流，但保留尾部用于启动失败的报告。
       stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-400);
