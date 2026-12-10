@@ -82,10 +82,11 @@ const RULES = {
       'class-variance-authority',
       'clsx',
       'tailwind-merge',
+      'zustand',
     ],
     nodeBuiltins: false,
     allow:
-      'React, react-dom, the shadcn/ui primitives (Radix/CVA/clsx/tailwind-merge) and type-only contracts; no Node built-ins',
+      'React, react-dom, the shadcn/ui primitives (Radix/CVA/clsx/tailwind-merge), zustand and type-only contracts; no Node built-ins',
   },
   cli: {
     src: ['app', 'core', 'contracts'],

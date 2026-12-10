@@ -17,6 +17,7 @@
 | 对话流、输入区、右栏、弹窗 | `components/Conversation.tsx`、`Composer.tsx`、`RightRail.tsx`、`Dialogs.tsx` |
 | shadcn 基础件 | `components/ui/{button,badge,toggle-group,dialog,dropdown-menu,tooltip}.tsx` |
 | Portaled DOM 测试 | `test/renderer/{jsdom-env,dom-setup,dom}.ts`、`test/renderer/*-dom.test.ts` |
+| 状态容器 | `state/gui-store.ts`（zustand）、`state/app-reducer.ts`（纯 reducer） |
 | 状态归并（纯函数） | `state/gui-reducer.ts` + 既有 `state/stores.ts`、`state/apply-run-event.ts` |
 | 左栏与联合搜索 | `components/LeftRail.tsx`、`state/rail-filter.ts` |
 | 次级入口 Sheet | `components/Sheet.tsx`、`AssetSheet.tsx`、`SettingsSheet.tsx`、`LogsSheet.tsx` |
@@ -95,7 +96,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 - 失败一律回契约错误信封；异常只记主进程日志，响应里不带堆栈（NFR-06）。
 - preload：`contextIsolation: true`、`sandbox: true`；不暴露 `ipcRenderer`；通道清单用 type-only 的通道名做双向穷尽检查，契约增删通道会编译失败。
 - 窗口：`nodeIntegration: false`、`webSecurity: true`、拒绝外部导航与新窗口、拒绝权限请求；CSP 写在 `index.html`（`connect-src 'none'`）。
-- 渲染进程只 import React/react-dom、shadcn 基础件与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
+- 渲染进程只 import React/react-dom、shadcn 基础件、zustand 与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
 
 ## 5. 与设计稿的差异（实现决定）
 
@@ -110,7 +111,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | 5 | 资产/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **已实现（#42）**：左栏底部四个入口；资产/版本双栏 Sheet、设置 Sheet、只读日志 Sheet。资产/版本复用 `asset:list/versions`，设置复用 `settings:get/set`，日志新增 `logs:list/read`（路径围栏 + 1 MiB 上限 + 行数上限） | 四态（加载/失败/空/成功）与重试齐备；日志无清空/写入通道。`docs/LOGS.md` 记录围栏与上限 |
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
-| 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | 未引入：React `useReducer` + 纯 reducer（`state/stores.ts`、`gui-reducer.ts`） | 现有归并逻辑是可单测的纯函数，G4 收口期不换状态容器；偏差在此登记，随 v0.2 与第 1、9 项同批评估 |
+| 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | **已迁移（#43 阶段 C）**：`state/gui-store.ts` 的 zustand store 持有 `GuiAppState`，`state/app-reducer.ts` 保留原 `AppAction` 与纯 reducer；`App` 只订阅 `store.app` / `store.dispatch`，不再持有 `useReducer` | 行为与旧容器一致（`test/renderer/gui-store.test.ts` 逐步对照 reducer）；变更动作保持原引用，订阅者不重渲染。跨窗口事实仍只来自 IPC，store 不复制主进程数据成第二事实源 |
 | 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | `tsc -p tsconfig*.json` → `scripts/build/prepare-gui.mjs` → electron-builder | 当前无打包器构建能通过 G4；第 1 项的基础件已用它接上（按 require 图注册 + Tailwind CLI），electron-vite 整体迁移仍未做 |
 | 10 | 左栏「会话与 Workflow 列表、搜索」；PRD §11.1 明确要求 | **已实现（#42）**：左栏列出已发布且为当前版本的 Workflow（id@version），搜索框同时过滤会话与 Workflow；点击 Workflow 进入复跑并选中该版本 | 只读取 `asset:list` + `asset:versions`，渲染层不补造条目；失败显示错误与重试 |
 

@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type ReactNode,
@@ -69,23 +68,11 @@ import {
   windowFilter,
 } from './state/window-picker.js';
 import {
-  applyAuth,
-  applyCandidateEdit,
-  applyCandidateView,
-  applyCapability,
-  applyPublished,
-  applyRejected,
-  applyRunBatch,
-  applySessionView,
-  applySnapshot,
   authorizationCardOf,
   dangerStepsOf,
-  type GuiAppState,
-  initialAppState,
-  setDialog,
-  setDraft,
-  toggleExpanded,
 } from './state/gui-reducer.js';
+import type { AppAction } from './state/app-reducer.js';
+import { useGuiStore } from './state/gui-store.js';
 import { deriveRunCard, runCardStatus, type RunCardView } from './state/stores.js';
 
 /**
@@ -94,80 +81,6 @@ import { deriveRunCard, runCardStatus, type RunCardView } from './state/stores.j
  * 所有事实经 preload 的 `window.lingyi` 进来；组件不直接发请求，动作集中在 `actions`。
  * 静态渲染测试只挂初始状态（`App` 的副作用在浏览器里才跑）。
  */
-
-type AppAction =
-  | { kind: 'session'; view: SessionView }
-  | { kind: 'sessions'; sessions: readonly SessionSummary[] }
-  | { kind: 'runBatch'; batch: Parameters<typeof applyRunBatch>[1] }
-  | { kind: 'capability'; event: CapabilityEvent }
-  | { kind: 'candidate'; view: Parameters<typeof applyCandidateView>[1] }
-  | { kind: 'auth'; runId: string; authId: string; decision: 'approve_once' | 'deny'; at: string }
-  | { kind: 'published'; candidateId: string; version: string; at: string }
-  | { kind: 'rejected'; candidateId: string; reason: string | undefined }
-  | { kind: 'candidateEdit'; from: string; to: string }
-  | { kind: 'snapshot'; runId: string; snapshot: RunSnapshot }
-  | { kind: 'toggle'; id: string }
-  | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
-  | { kind: 'draft'; text: string }
-  | { kind: 'notice'; severity: 'info' | 'warning' | 'error'; text: string };
-
-function reduce(state: GuiAppState, action: AppAction): GuiAppState {
-  switch (action.kind) {
-    case 'session':
-      return applySessionView(state, action.view);
-    case 'sessions':
-      return {
-        ...state,
-        gui: { ...state.gui, session: { ...state.gui.session, sessions: [...action.sessions] } },
-      };
-    case 'runBatch':
-      return applyRunBatch(state, action.batch).state;
-    case 'capability':
-      return applyCapability(state, action.event);
-    case 'candidate':
-      return applyCandidateView(state, action.view);
-    case 'auth':
-      return applyAuth(state, action.runId, action.authId, action.decision, action.at);
-    case 'published':
-      return applyPublished(state, action.candidateId, action.version, action.at);
-    case 'rejected':
-      return applyRejected(state, action.candidateId, action.reason);
-    case 'candidateEdit':
-      return applyCandidateEdit(state, action.from, action.to);
-    case 'snapshot':
-      return applySnapshot(state, action.runId, action.snapshot);
-    case 'toggle':
-      return toggleExpanded(state, action.id);
-    case 'dialog':
-      return setDialog(state, action.dialog);
-    case 'draft':
-      return setDraft(state, action.text);
-    case 'notice': {
-      const at = new Date().toISOString();
-      return {
-        ...state,
-        gui: {
-          ...state.gui,
-          session: {
-            ...state.gui.session,
-            items: [
-              ...state.gui.session.items,
-              {
-                kind: 'system_notice',
-                itemId: `notice-${at}`,
-                severity: action.severity,
-                text: action.text,
-                at,
-              },
-            ],
-          },
-        },
-      };
-    }
-    default:
-      return state;
-  }
-}
 
 function initialSnapshot(): Snapshots {
   return { capability: undefined, budget: undefined, schedules: [], activity: undefined };
@@ -277,7 +190,8 @@ const INITIAL_LOGS_SHEET: LogsSheetState = {
 type SheetKind = 'assets' | 'versions' | 'logs' | 'settings';
 
 export function App(): ReactNode {
-  const [state, dispatch] = useReducer(reduce, undefined, initialAppState);
+  const state = useGuiStore((store) => store.app);
+  const dispatch = useGuiStore((store) => store.dispatch);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
   const [mode, setMode] = useState<RunMode>('explore');
   const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
@@ -756,7 +670,10 @@ export function App(): ReactNode {
     })();
 
     const offRun = bridge.on('lingyi:run:event', (payload) => {
-      dispatch({ kind: 'runBatch', batch: payload as Parameters<typeof applyRunBatch>[1] });
+      dispatch({
+        kind: 'runBatch',
+        batch: payload as Extract<AppAction, { kind: 'runBatch' }>['batch'],
+      });
     });
     const offCapability = bridge.on('lingyi:capability:event', (payload) => {
       const event = payload as CapabilityEvent;
