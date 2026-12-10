@@ -13,9 +13,9 @@ npm ci
 npm run package
 ```
 
-`package` 依次执行：TypeScript 构建 → preload/renderer → GUI 暂存 → electron-builder
-`--dir` → DirectML/asar 检查 → `replace-check` → 合规产物生成 → electron-builder NSIS
-→ 再次 DirectML/asar 检查。
+`package` 依次执行：OCR 模型检查（`check:ocr`）→ TypeScript 构建 → preload/renderer →
+GUI 暂存 → electron-builder `--dir` → DirectML/asar 检查 → `replace-check` →
+合规产物生成 → electron-builder NSIS → 再次 DirectML/asar 检查。
 
 | 项 | 结果 |
 |---|---|
@@ -121,6 +121,9 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 
 ## 7. 未关闭风险
 
+- ~~干净克隆缺少 `resources/maa/ocr` 模型~~（已由 `check:ocr` 拦住）：`npm run package`
+  构建前校验 `det.onnx`/`rec.onnx`/`keys.txt` 存在且非空，缺失即非零退出并打印
+  `node scripts/dev/fetch-ocr-models.mjs`；不再静默产出 OCR 不可用的安装包。
 - 冷启动探测时序：游戏窗口先于主菜单出现，若立刻探测，点击拿不到状态变化，
   运行以 `ENVIRONMENT_UNSUPPORTED` 失败。`accept:pilot` 在首次冷启动失败后等 15s
   重跑一次并成功；产品侧应在探测前等待帧稳定或菜单就绪，这属于运行时改进项，
