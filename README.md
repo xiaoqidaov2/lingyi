@@ -1,8 +1,8 @@
 # 灵弈（LingYi）
 
-面向游戏界面的 Agent Harness：一次成功操作沉淀为带断言的 Workflow，之后由确定性运行时复跑；失败时由模型读诊断提出修复候选，所有模型产出只进入 Candidate，经审查后发布。
+灵弈是一个面向游戏界面的 Agent Harness。它不靠模型每一步临场发挥：一次成功操作会被沉淀为带断言的 Workflow，之后由确定性运行时复跑；失败时模型读取诊断、提出修复候选，经审查后发布。
 
-状态：G4 试点门已通过（2026-12-10）。审阅修复、剩余收口与未实现清单合并后 `npm run verify` **778 + 3** 测试全过（`main` 60c1509）；`npm run package` exit 0（NSIS 148.0 MB、SBOM 32 components），冷启动 `accept:pilot` **21 PASS / 0 FAIL**。已知剩余风险：拖拽不录、部分动作 replay 报 `TRACE_INSUFFICIENT`、Windows 10 干净机未验证、LGPL 记录需法务复核。
+当前状态：Windows 原型已跑通核心链路，正在补齐通用 Work 能力与上下文管理，尚未正式发布。
 
 ## 文档
 
