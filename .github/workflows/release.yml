@@ -19,6 +19,10 @@ jobs:
       - run: npm ci
       - run: node scripts/dev/fetch-ocr-models.mjs
       - run: npm run verify
+      # 验收脚本自己产出并自校验 artifacts/accept/*/report.json；这里再逐份读一遍。
+      - run: npm run accept:compile
+      - run: npm run accept:repair
+      - run: npm run check:reports
       - run: npm run package
       - uses: actions/upload-artifact@v4
         with:
@@ -31,3 +35,14 @@ jobs:
             compliance/SBOM.json
             compliance/LGPL-COMPLIANCE.json
             compliance/replacement-verification.json
+      # G4 只在真机 pilot 后存在，缺报告不阻塞发布。
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lingyi-reports-${{ github.ref_name }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            artifacts/accept/**/report.json
+            artifacts/accept/**/summary.md
+            artifacts/accept/g4/pilot-report.json
+            artifacts/pilot/report.json

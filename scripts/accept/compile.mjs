@@ -14,6 +14,9 @@ import { execFileSync } from 'node:child_process';
  *
  * 期望哈希只读：本脚本绝不写 manifest.json（§8.4 更新流程第 4 步由人完成）。
  *
+ * 报告 `artifacts/accept/g2/report.json` 符合 `src/contracts/reports.ts` 的
+ * `acceptanceReportSchema`（TRD §3.13），写盘前自校验；`verdict` 由用例推出。
+ *
  * 用法：node scripts/accept/compile.mjs [--root <repo-root>]
  * 退出码：0 全部通过，1 有失败用例，2 用法或 IO 错误。
  */
@@ -36,7 +39,9 @@ const DIST = path.join(ROOT, 'dist', 'src');
 const REPORT_DIR = path.join(ROOT, 'artifacts', 'accept', 'g2');
 
 const CREATED_AT = '2026-12-08T08:00:00.000Z';
+const STARTED_AT = new Date().toISOString();
 const PROGRESS_FIELDS = ['quest.stage', 'screen'];
+const EVIDENCE = 'artifacts/accept/g2/summary.md';
 
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
 
@@ -68,6 +73,7 @@ const { compile, COMPILER_VERSION } = await load('core/compiler/compile.js');
 const { traceSchema } = await load('contracts/trace.js');
 const { workflowCandidateSchema } = await load('contracts/candidate.js');
 const { decodePng } = await load('core/verify/png.js');
+const { acceptanceReportSchema, verdictOf } = await load('contracts/reports.js');
 
 /* ------------------------------------------------------------------- fixtures */
 
@@ -77,6 +83,19 @@ const traceText = existsSync(path.join(GOLDEN, 'trace.json'))
 const traceRaw = JSON.parse(traceText);
 const manifest = readJson(path.join(GOLDEN, 'manifest.json'));
 const env = readJson(path.join(GOLDEN, 'env.json'));
+
+/** 用例是 §3.13 报告的唯一定论来源：`verdict` 由它们推出，不能手写。 */
+const cases = [];
+function record(name, ok, detail) {
+  cases.push({
+    id: name,
+    name,
+    status: ok ? 'pass' : 'fail',
+    detail,
+    evidence: EVIDENCE,
+  });
+  console.log(ok ? `PASS ${name}` : `FAIL ${name} — ${detail}`);
+}
 
 /**
  * 夹具完整性是五项判定的前提：清单里的哈希、帧文件、env、编译器版本必须自洽。
@@ -154,7 +173,12 @@ function verifyFixture() {
 const fixtureProblems = verifyFixture();
 if (fixtureProblems.length > 0) {
   for (const problem of fixtureProblems) console.error(`[accept:compile] fixture: ${problem}`);
-  console.log(`FAIL fixtures — ${fixtureProblems.length} problem(s), see above`);
+  record(
+    'fixture-integrity',
+    false,
+    `${fixtureProblems.length} problem(s): ${fixtureProblems.slice(0, 3).join('; ')}`,
+  );
+  writeReport();
   process.exit(1);
 }
 
@@ -163,7 +187,12 @@ if (!parsedTrace.success) {
   for (const issue of parsedTrace.error.issues) {
     console.error(`[accept:compile] traceSchema: ${issue.path.join('.')} — ${issue.message}`);
   }
-  console.log('FAIL trace-schema — trace.json does not satisfy traceSchema');
+  record(
+    'trace-schema',
+    false,
+    `${parsedTrace.error.issues.length} issue(s): trace.json does not satisfy traceSchema`,
+  );
+  writeReport();
   process.exit(1);
 }
 const trace = parsedTrace.data;
@@ -180,13 +209,9 @@ function options(overrides = {}) {
   };
 }
 
-const cases = [];
-function record(name, ok, detail) {
-  cases.push({ name, ok, detail });
-  console.log(ok ? `PASS ${name}` : `FAIL ${name} — ${detail}`);
-}
-
-/** 复刻 trace 的步骤序号（`seq` 必须从 1 连续，删步骤后要重编号才能过 schema）。 */
+/**
+ * 复刻 trace 的步骤序号（`seq` 必须从 1 连续，删步骤后要重编号才能过 schema）。
+ */
 function renumber(steps) {
   return steps.map((step, index) => ({ ...step, seq: index + 1 }));
 }
@@ -224,7 +249,8 @@ const second = compile(trace, options());
     'compile-equivalence',
     problems.length === 0,
     problems.join('; ') ||
-      `${first.ok ? first.report.executableHash : ''} / ${first.ok ? first.candidate.candidateId : ''}`,
+      `${first.ok ? first.report.executableHash : ''} / ${first.ok ? first.candidate.candidateId : ''}` +
+        ` / golden v${manifest.goldenVersion} ${manifest.traceId} / compiler ${manifest.compilerVersion}`,
   );
 }
 
@@ -237,9 +263,8 @@ if (!first.ok) {
 const baselineHash = first.report.executableHash;
 if (workflowCandidateSchema.safeParse(first.candidate).success !== true) {
   // 编译器内部已 parse 一次；这里再验一遍是为了证明验收拿到的确实是合法 Candidate。
-  console.log(
-    'FAIL candidate-schema — compiled candidate does not satisfy workflowCandidateSchema',
-  );
+  record('candidate-schema', false, 'compiled candidate does not satisfy workflowCandidateSchema');
+  writeReport();
   process.exit(1);
 }
 
@@ -310,21 +335,31 @@ if (workflowCandidateSchema.safeParse(first.candidate).success !== true) {
     const result = compile(variant.trace, options());
     if (!result.ok) {
       cases.push({
+        id: `tamper/${variant.label}`,
         name: `tamper/${variant.label}`,
-        ok: true,
+        status: 'pass',
         detail: `rejected ${result.code}/${result.detail}`,
+        evidence: EVIDENCE,
       });
       continue;
     }
     if (result.report.executableHash === baselineHash) {
       problems.push(`${variant.label}: silently produced the baseline hash ${baselineHash}`);
-      cases.push({ name: `tamper/${variant.label}`, ok: false, detail: 'hash unchanged' });
+      cases.push({
+        id: `tamper/${variant.label}`,
+        name: `tamper/${variant.label}`,
+        status: 'fail',
+        detail: 'hash unchanged',
+        evidence: EVIDENCE,
+      });
       continue;
     }
     cases.push({
+      id: `tamper/${variant.label}`,
       name: `tamper/${variant.label}`,
-      ok: true,
+      status: 'pass',
       detail: `hash changed to ${result.report.executableHash}`,
+      evidence: EVIDENCE,
     });
   }
   record(
@@ -381,47 +416,57 @@ if (workflowCandidateSchema.safeParse(first.candidate).success !== true) {
 
 /* ------------------------------------------------------------------ report (§8.5) */
 
+function gitHead() {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
+
 function writeReport() {
-  const commit = (() => {
-    try {
-      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-    } catch {
-      return null;
-    }
-  })();
+  const commit = gitHead();
+  if (commit === null || commit.length === 0) {
+    die('cannot resolve git HEAD; an acceptance report needs §3.13 commit provenance');
+  }
   const lockfile = path.join(ROOT, 'package-lock.json');
+  if (!existsSync(lockfile))
+    die('missing package-lock.json; an acceptance report needs its sha256');
   const report = {
     schemaVersion: 1,
     gate: 'G2',
-    script: 'scripts/accept/compile.mjs',
     commit,
-    lockfileSha256: existsSync(lockfile) ? sha256(readFileSync(lockfile)) : null,
+    lockfileSha256: sha256(readFileSync(lockfile)),
     nodeVersion: process.version,
     os: `${process.platform}-${process.arch}`,
-    golden: {
-      goldenVersion: manifest.goldenVersion,
-      traceId: manifest.traceId,
-      compilerVersion: manifest.compilerVersion,
-      traceSha256: manifest.traceSha256,
-      frameCount: manifest.frameSha256.length,
-      expectedExecutableHash: manifest.expectedExecutableHash,
-    },
+    startedAt: STARTED_AT,
+    endedAt: new Date().toISOString(),
     cases,
-    ok: cases.every((entry) => entry.ok),
+    verdict: verdictOf(cases),
   };
+  const parsed = acceptanceReportSchema.safeParse(report);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      console.error(`[accept:compile] reportSchema: ${issue.path.join('.')} — ${issue.message}`);
+    }
+    die('generated report does not satisfy acceptanceReportSchema');
+  }
   mkdirSync(REPORT_DIR, { recursive: true });
   writeFileSync(path.join(REPORT_DIR, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
   const lines = [
-    `# G2 编译验收 (${report.ok ? 'PASS' : 'FAIL'})`,
+    `# G2 编译验收 (${report.verdict === 'pass' ? 'PASS' : 'FAIL'})`,
     '',
-    `- commit: ${report.commit ?? 'unknown'}`,
+    `- commit: ${report.commit}`,
     `- node: ${report.nodeVersion} on ${report.os}`,
-    `- golden: v${report.golden.goldenVersion} / ${report.golden.traceId} / compiler ${report.golden.compilerVersion}`,
-    `- expectedExecutableHash: ${report.golden.expectedExecutableHash}`,
+    `- golden: v${manifest.goldenVersion} / ${manifest.traceId} / compiler ${manifest.compilerVersion}`,
+    `- traceSha256: ${manifest.traceSha256 ?? 'unknown'} / frames ${manifest.frameSha256?.length ?? 0}`,
+    `- expectedExecutableHash: ${manifest.expectedExecutableHash}`,
     '',
     '| 用例 | 结果 | 说明 |',
     '| --- | --- | --- |',
-    ...cases.map((entry) => `| ${entry.name} | ${entry.ok ? 'PASS' : 'FAIL'} | ${entry.detail} |`),
+    ...cases.map(
+      (entry) => `| ${entry.name} | ${entry.status.toUpperCase()} | ${entry.detail ?? ''} |`,
+    ),
     '',
   ];
   writeFileSync(path.join(REPORT_DIR, 'summary.md'), lines.join('\n'));
@@ -429,7 +474,7 @@ function writeReport() {
 
 writeReport();
 
-const failed = cases.filter((entry) => !entry.ok);
+const failed = cases.filter((entry) => entry.status === 'fail');
 if (failed.length > 0) {
   console.error(
     `[accept:compile] ${failed.length} failing case(s); report: artifacts/accept/g2/report.json`,

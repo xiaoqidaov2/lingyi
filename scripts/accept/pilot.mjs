@@ -2,7 +2,13 @@
 /**
  * G4 试点验收（PRD §11 / TRD §8.9、§8.9A；附录 B `npm run accept:pilot`）。
  *
- * 逐项打印 PASS/FAIL，任一 FAIL 退出 1。三类检查：
+ * 逐项打印 PASS/FAIL/SKIP。报告是 TRD §8.5 的 `PilotReport`
+ * （`src/contracts/reports.ts`），同时写到
+ * `artifacts/accept/g4/report.json`、`artifacts/accept/g4/pilot-report.json`
+ * 与 `artifacts/pilot/report.json`。`verdict` 由用例推出：任一 FAIL 或 SKIP
+ * 都不通过，退出码 1。
+ *
+ * 三类检查：
  *
  *   A. 真机参考任务：在已安装的 Slay the Spire 2 上跑一次 CLI `run`，要求
  *      terminal=Done、modelCalls≥1、步骤在预算内、至少一条 OCR/模板断言 passed、
@@ -17,9 +23,10 @@
  *   node scripts/accept/pilot.mjs [--root <repo>] [--game-exe <path>]
  *                                 [--skip-live] [--keep-game]
  *
- * `--skip-live` 只用于本地打包迭代：真机项记为 SKIP，报告仍会标注未完成。
+ * `--skip-live` 只用于本地打包迭代：真机项记为 SKIP，报告完整写出但
+ * `verdict=fail`（skip 不算通过），退出码 1。
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
@@ -34,7 +41,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { maaVersionString, runSmoke, smokeExe, smokePassed } from './lib/smoke.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -57,31 +64,52 @@ const PRODUCT_EXE = smokeExe(PRODUCT);
 const DIST_GUI = path.join(ROOT, 'dist-gui');
 const COMPLIANCE = path.join(ROOT, 'compliance');
 const REPORT_DIR = path.join(ROOT, 'artifacts', 'accept', 'g4');
+const PILOT_REPORT_DIR = path.join(ROOT, 'artifacts', 'pilot');
+const DIST = path.join(ROOT, 'dist', 'src');
 const DATA_ROOT = path.join(REPORT_DIR, 'live');
+const STARTED_AT = new Date().toISOString();
 const GAME_PROFILE = path.join(ROOT, 'docs', 'g0-evidence', 'game-profile.json');
 const MAX_STEPS = 6;
 const MAX_TOKENS = 80_000;
 const MAX_DURATION_MS = 240_000;
 const LIVE_TIMEOUT_MS = 420_000;
 
+if (!existsSync(path.join(DIST, 'contracts', 'reports.js'))) {
+  console.error('[pilot] dist is missing; run npm run build first');
+  process.exit(2);
+}
+const { pilotReportSchema, verdictOf } = await import(
+  pathToFileURL(path.join(DIST, 'contracts', 'reports.js')).href
+);
+
 const results = [];
-function record(name, status, detail) {
-  results.push({ name, status, detail });
+function record(name, status, detail, evidence) {
+  results.push({ id: name, name, status: status.toLowerCase(), detail, evidence });
   const suffix = detail === undefined ? '' : ` — ${detail}`;
   console.log(`${status.padEnd(4)} ${name}${suffix}`);
 }
-function pass(name, detail) {
-  record(name, 'PASS', detail);
+function pass(name, detail, evidence) {
+  record(name, 'PASS', detail, evidence);
 }
-function fail(name, detail) {
-  record(name, 'FAIL', detail);
+function fail(name, detail, evidence) {
+  record(name, 'FAIL', detail, evidence);
 }
-function skip(name, detail) {
-  record(name, 'SKIP', detail);
+function skip(name, detail, evidence) {
+  record(name, 'SKIP', detail, evidence);
 }
 
 const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const rel = (file) => path.relative(ROOT, file).split(path.sep).join('/');
+/** evidence 必须是实际存在的路径，缺文件就不写，避免报告指向不存在的证据。 */
+const evidenceIfExists = (file) => (existsSync(file) ? rel(file) : undefined);
+
+function gitHead() {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
@@ -206,12 +234,15 @@ async function checkPackage() {
     outFile: path.join(REPORT_DIR, 'smoke-product.json'),
   });
   const maa = maaVersionString(smoke);
-  if (smokePassed(smoke)) pass('package.smoke', `exit 0, Maa ${maa}`);
-  else
+  if (smokePassed(smoke)) {
+    pass('package.smoke', `exit 0, Maa ${maa}`, evidenceIfExists(smoke.outFile));
+  } else {
     fail(
       'package.smoke',
       `exit ${smoke.exitCode}, ${JSON.stringify(smoke.result?.error ?? smoke.stderr.slice(-300))}`,
+      evidenceIfExists(smoke.outFile),
     );
+  }
 
   const installers = existsSync(DIST_GUI)
     ? readdirSync(DIST_GUI).filter((name) => /setup.*\.exe$/i.test(name))
@@ -223,6 +254,7 @@ async function checkPackage() {
     pass(
       'package.installer',
       `${path.basename(installer)} · ${statSync(installer).size} bytes · sha256 ${sha256(installer)}`,
+      rel(installer),
     );
   } else {
     fail('package.installer', 'no NSIS installer found under dist-gui/');
@@ -655,9 +687,17 @@ async function checkLive() {
         (assertion.kind === 'ocr' || assertion.kind === 'template') && assertion.passed === true,
     );
     if (records.length > 0 && modelCallsInTrace >= 1) {
-      pass('live.trace', `${records.length} records, ${modelCallsInTrace} model calls`);
+      pass(
+        'live.trace',
+        `${records.length} records, ${modelCallsInTrace} model calls`,
+        evidenceIfExists(tracePath),
+      );
     } else {
-      fail('live.trace', `records=${records.length} modelCalls=${modelCallsInTrace}`);
+      fail(
+        'live.trace',
+        `records=${records.length} modelCalls=${modelCallsInTrace}`,
+        evidenceIfExists(tracePath),
+      );
     }
     if (recognized.length >= 1) {
       pass(
@@ -681,8 +721,11 @@ async function checkLive() {
   const frames = existsSync(frameRoot)
     ? listFiles(frameRoot).filter((file) => file.endsWith('.png'))
     : [];
-  if (frames.length >= 1) pass('live.frames', `${frames.length} frame(s) under ${rel(frameRoot)}`);
-  else fail('live.frames', `no PNG frames under ${rel(frameRoot)}`);
+  if (frames.length >= 1) {
+    pass('live.frames', `${frames.length} frame(s) under ${rel(frameRoot)}`, rel(frameRoot));
+  } else {
+    fail('live.frames', `no PNG frames under ${rel(frameRoot)}`, evidenceIfExists(frameRoot));
+  }
 
   const summary = {
     gameExe,
@@ -706,7 +749,7 @@ async function checkLive() {
 /* ---------------------------------------------------------------------- main */
 
 mkdirSync(REPORT_DIR, { recursive: true });
-if (!existsSync(path.join(ROOT, 'dist', 'src', 'cli', 'index.js'))) {
+if (!existsSync(path.join(DIST, 'cli', 'index.js'))) {
   console.error('[pilot] dist is missing; run npm run build first');
   process.exit(2);
 }
@@ -715,25 +758,60 @@ const packageResult = await checkPackage();
 if (packageResult !== undefined) checkCompliance(packageResult.smoke);
 await checkLive();
 
-const failed = results.filter((result) => result.status === 'FAIL');
-const skipped = results.filter((result) => result.status === 'SKIP');
+const passed = results.filter((result) => result.status === 'pass');
+const failed = results.filter((result) => result.status === 'fail');
+const skipped = results.filter((result) => result.status === 'skip');
 const buildInfoPath = path.join(COMPLIANCE, 'BUILD-INFO.json');
+const buildCommit = existsSync(buildInfoPath) ? readJson(buildInfoPath).commit : null;
+// 验的是打包产物时用产物的 commit；没有产物（如 --skip-live 的纯脚本验证）用 HEAD。
+const packagedCommit =
+  existsSync(PRODUCT_EXE) && typeof buildCommit === 'string' && buildCommit.length > 0
+    ? buildCommit
+    : null;
+const commit = packagedCommit ?? gitHead();
+if (commit === null || commit.length === 0) {
+  console.error('[pilot] cannot resolve the commit from compliance/BUILD-INFO.json or git HEAD');
+  process.exit(2);
+}
+const lockfile = path.join(ROOT, 'package-lock.json');
+if (!existsSync(lockfile)) {
+  console.error('[pilot] missing package-lock.json; a report needs its sha256');
+  process.exit(2);
+}
 const report = {
   schemaVersion: 1,
-  generatedAt: new Date().toISOString(),
-  commit: existsSync(buildInfoPath) ? readJson(buildInfoPath).commit : null,
+  gate: 'G4',
+  commit,
+  lockfileSha256: sha256(lockfile),
+  nodeVersion: process.version,
+  os: `${process.platform}-${process.arch}`,
+  startedAt: STARTED_AT,
+  endedAt: new Date().toISOString(),
   product: rel(PRODUCT),
   installer: packageResult?.installer === undefined ? null : rel(packageResult.installer),
-  results,
-  verdict: failed.length === 0 ? (skipped.length === 0 ? 'pass' : 'incomplete') : 'fail',
+  artifacts: ['smoke-product.json', 'live-summary.json', 'attempts.jsonl']
+    .map((name) => path.join(REPORT_DIR, name))
+    .filter((file) => existsSync(file))
+    .map(rel),
+  cases: results,
+  verdict: verdictOf(results),
 };
-writeFileSync(
-  path.join(REPORT_DIR, 'pilot-report.json'),
-  `${JSON.stringify(report, null, 2)}\n`,
-  'utf8',
-);
+const parsed = pilotReportSchema.safeParse(report);
+if (!parsed.success) {
+  for (const issue of parsed.error.issues) {
+    console.error(`[pilot] reportSchema: ${issue.path.join('.')} — ${issue.message}`);
+  }
+  console.error('[pilot] generated report does not satisfy pilotReportSchema');
+  process.exit(2);
+}
+const reportText = `${JSON.stringify(report, null, 2)}\n`;
+mkdirSync(PILOT_REPORT_DIR, { recursive: true });
+writeFileSync(path.join(REPORT_DIR, 'report.json'), reportText, 'utf8');
+// 旧路径保留（G4 记录引用过），三份同一内容，避免读取方各自解析不同字段。
+writeFileSync(path.join(REPORT_DIR, 'pilot-report.json'), reportText, 'utf8');
+writeFileSync(path.join(PILOT_REPORT_DIR, 'report.json'), reportText, 'utf8');
 
 console.log(
-  `\n[pilot] ${results.filter((result) => result.status === 'PASS').length} PASS · ${failed.length} FAIL · ${skipped.length} SKIP → ${report.verdict}`,
+  `\n[pilot] ${passed.length} PASS · ${failed.length} FAIL · ${skipped.length} SKIP → ${report.verdict}`,
 );
-process.exitCode = failed.length === 0 ? 0 : 1;
+process.exitCode = report.verdict === 'pass' ? 0 : 1;

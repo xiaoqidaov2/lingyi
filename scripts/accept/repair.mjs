@@ -18,10 +18,14 @@
  * `src/core/skill/repair.ts` 作业侧的排队判定——完整状态机在
  * `src/core/skill/active-candidate.ts`，那是运行时的职责，不在修复作业范围内。
  *
+ * 报告 `artifacts/accept/g3/report.json` 符合 `src/contracts/reports.ts` 的
+ * `acceptanceReportSchema`（TRD §3.13），写盘前自校验；`verdict` 由用例推出。
+ *
  * 用法：node scripts/accept/repair.mjs [--root <repo-root>]
  * 退出码：0 全部通过，1 有失败用例，2 用法或 IO 错误。
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -37,6 +41,10 @@ const ROOT = (() => {
 
 const DIST = path.join(ROOT, 'dist', 'src');
 const REPORT_DIR = path.join(ROOT, 'artifacts', 'accept', 'g3');
+const STARTED_AT = new Date().toISOString();
+const EVIDENCE = 'artifacts/accept/g3/summary.md';
+
+const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
 
 const CREATED_AT = '2026-12-08T08:00:00.000Z';
 const SHA = (letter) => letter.repeat(64);
@@ -57,6 +65,7 @@ const load = (relative) => import(pathToFileURL(path.join(DIST, relative)).href)
 const repair = await load('core/skill/repair.js');
 const { traceSchema } = await load('contracts/trace.js');
 const { skillCandidateSchema } = await load('contracts/candidate.js');
+const { acceptanceReportSchema, verdictOf } = await load('contracts/reports.js');
 
 /* ------------------------------------------------------------------- fixtures */
 
@@ -226,10 +235,17 @@ function deps(overrides = {}) {
 
 /* ---------------------------------------------------------------- check harness */
 
+/** 用例是 §3.13 报告的唯一定论来源：`verdict` 由它们推出，不能手写。 */
 const cases = [];
 function record(name, problems, detail) {
   const ok = problems.length === 0;
-  cases.push({ name, ok, detail: problems.join('; ') || detail });
+  cases.push({
+    id: name,
+    name,
+    status: ok ? 'pass' : 'fail',
+    detail: problems.join('; ') || detail,
+    evidence: EVIDENCE,
+  });
   console.log(ok ? `PASS ${name}` : `FAIL ${name} — ${problems.join('; ')}`);
   return ok;
 }
@@ -614,43 +630,57 @@ function record(name, problems, detail) {
 
 /* ------------------------------------------------------------------ report (§8.5) */
 
+function gitHead() {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
+
 function writeReport() {
-  const commit = (() => {
-    try {
-      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
-    } catch {
-      return null;
-    }
-  })();
+  const commit = gitHead();
+  if (commit === null || commit.length === 0) {
+    die('cannot resolve git HEAD; an acceptance report needs §3.13 commit provenance');
+  }
+  const lockfile = path.join(ROOT, 'package-lock.json');
+  if (!existsSync(lockfile))
+    die('missing package-lock.json; an acceptance report needs its sha256');
   const report = {
     schemaVersion: 1,
     gate: 'G3',
-    script: 'scripts/accept/repair.mjs',
     commit,
+    lockfileSha256: sha256(readFileSync(lockfile)),
     nodeVersion: process.version,
     os: `${process.platform}-${process.arch}`,
-    editBudget: repair.REPAIR_EDIT_BUDGET,
-    similarityThreshold: repair.REJECTED_DIRECTION_THRESHOLD,
-    standIns: [],
+    startedAt: STARTED_AT,
+    endedAt: new Date().toISOString(),
     cases,
-    ok: cases.every((entry) => entry.ok),
+    verdict: verdictOf(cases),
   };
+  const parsed = acceptanceReportSchema.safeParse(report);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      console.error(`[accept:repair] reportSchema: ${issue.path.join('.')} — ${issue.message}`);
+    }
+    die('generated report does not satisfy acceptanceReportSchema');
+  }
   mkdirSync(REPORT_DIR, { recursive: true });
   writeFileSync(path.join(REPORT_DIR, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
   const lines = [
-    `# G3 修复与进化验收 (${report.ok ? 'PASS' : 'FAIL'})`,
+    `# G3 修复与进化验收 (${report.verdict === 'pass' ? 'PASS' : 'FAIL'})`,
     '',
-    `- commit: ${report.commit ?? 'unknown'}`,
+    `- commit: ${report.commit}`,
     `- node: ${report.nodeVersion} on ${report.os}`,
-    `- edit budget: ${report.editBudget}`,
-    `- similarity threshold: > ${report.similarityThreshold} blocks`,
-    report.standIns.length === 0
-      ? '- 无替身：全部走真实实现'
-      : `- 替身项: ${report.standIns.join(', ')}`,
+    `- edit budget: ${repair.REPAIR_EDIT_BUDGET}`,
+    `- similarity threshold: > ${repair.REJECTED_DIRECTION_THRESHOLD} blocks`,
+    '- 无替身：全部走真实实现',
     '',
     '| 用例 | 结果 | 说明 |',
     '| --- | --- | --- |',
-    ...cases.map((entry) => `| ${entry.name} | ${entry.ok ? 'PASS' : 'FAIL'} | ${entry.detail} |`),
+    ...cases.map(
+      (entry) => `| ${entry.name} | ${entry.status.toUpperCase()} | ${entry.detail ?? ''} |`,
+    ),
     '',
   ];
   writeFileSync(path.join(REPORT_DIR, 'summary.md'), lines.join('\n'));
@@ -658,7 +688,7 @@ function writeReport() {
 
 writeReport();
 
-const failed = cases.filter((entry) => !entry.ok);
+const failed = cases.filter((entry) => entry.status === 'fail');
 if (failed.length > 0) {
   console.error(
     `[accept:repair] ${failed.length} failing case(s); report: artifacts/accept/g3/report.json`,
