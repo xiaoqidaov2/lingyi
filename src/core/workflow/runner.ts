@@ -67,6 +67,8 @@ export type WorkflowReplayRunOptions = Omit<LoopRunOptions, 'signal'> & {
   signal: AbortSignal;
   /** Overrides the request budget for the replay planner only. */
   maxActions?: number;
+  /** Rounds already committed by the checkpoint; their actions are not replayed. */
+  skipActions?: number;
 };
 
 export type WorkflowReplayResult = {
@@ -241,6 +243,7 @@ export async function runWorkflowReplay(
       ? {}
       : { assertionTimeoutMs: options.assertionTimeoutMs }),
     ...(options.maxActions === undefined ? {} : { maxSteps: options.maxActions }),
+    ...(options.skipActions === undefined ? {} : { skipActions: options.skipActions }),
     ...(deps.resolver === undefined ? {} : { resolver: deps.resolver }),
   });
 

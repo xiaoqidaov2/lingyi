@@ -91,6 +91,8 @@ export type WorkflowReplayOptions = {
   maxSteps?: number;
   /** Required only for `template`/`ocr` click targets. */
   resolver?: AnchorResolver;
+  /** Rounds already committed by the checkpoint; those actions are not replayed. */
+  skipActions?: number;
 };
 
 type AttemptStage = 'pre' | 'post' | 'backoff';
@@ -138,6 +140,7 @@ export class WorkflowReplaySource implements ReplaySource {
   private readonly resolver: AnchorResolver | undefined;
   private readonly stack: PlanFrame[] = [];
   private current: Attempt | undefined;
+  private skipActions: number;
 
   constructor(options: WorkflowReplayOptions) {
     this.workflow = options.workflow;
@@ -147,6 +150,7 @@ export class WorkflowReplaySource implements ReplaySource {
     this.assertionTimeoutMs = options.assertionTimeoutMs ?? 2_000;
     this.maxSteps = options.maxSteps ?? options.request.budget.maxSteps;
     this.resolver = options.resolver;
+    this.skipActions = Math.max(0, options.skipActions ?? 0);
     this.stack.push({ steps: options.workflow.steps, index: 0, remaining: 1 });
   }
 
@@ -238,6 +242,11 @@ export class WorkflowReplaySource implements ReplaySource {
           );
         }
         default:
+          // 恢复：checkpoint 已提交的轮次直接跨过，不重发输入（TRD §4.6）。
+          if (this.skipActions > 0) {
+            this.skipActions -= 1;
+            continue;
+          }
           this.current = { step, attempts: 0, stage: 'pre' };
           continue;
       }

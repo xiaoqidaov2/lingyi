@@ -1,7 +1,9 @@
+import type { RunMode } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
 import type { BudgetSnapshot, PendingSideEffect, RunCheckpoint } from '../../contracts/run.js';
-import type { Assertion, AssertionResult } from '../../contracts/workflow.js';
+import type { Assertion, AssertionResult, WorkflowRef } from '../../contracts/workflow.js';
+import { ledgerDigest } from '../loop/integrity.js';
 import type { AssertionEvaluator, Clock } from '../loop/ports.js';
 
 /**
@@ -13,6 +15,73 @@ import type { AssertionEvaluator, Clock } from '../loop/ports.js';
 
 const RESUME_SCHEMA_VERSION = 1;
 
+export type CheckpointExpectation = {
+  /** The request the caller wants to resume; must match what the checkpoint recorded. */
+  mode?: RunMode;
+  workflowRef?: WorkflowRef;
+  /** Last committed Trace seq in the file being resumed. */
+  traceSeq?: number;
+};
+
+/**
+ * Structural gate used by every resume entry (CLI and GUI): version, ledger
+ * digest, workflow identity, trace continuity and unconfirmed side effects.
+ * It reads no device and writes nothing, so a service can reject a rebuild
+ * before it occupies the run slot.
+ */
+export function assertCheckpointResumable(
+  checkpoint: RunCheckpoint,
+  expectation: CheckpointExpectation = {},
+): void {
+  if (checkpoint.schemaVersion !== RESUME_SCHEMA_VERSION) {
+    throw new LingyiError(
+      ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+      `checkpoint schemaVersion ${checkpoint.schemaVersion} is not supported (expected ${RESUME_SCHEMA_VERSION})`,
+    );
+  }
+  if (expectation.mode !== undefined && checkpoint.mode !== expectation.mode) {
+    throw new LingyiError(
+      ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+      `checkpoint mode ${checkpoint.mode} does not match the requested ${expectation.mode}`,
+    );
+  }
+  const expectedRef = expectation.workflowRef;
+  const storedRef = checkpoint.workflowRef;
+  const sameRef =
+    expectedRef === undefined ||
+    (storedRef !== undefined &&
+      storedRef.id === expectedRef.id &&
+      storedRef.version === expectedRef.version &&
+      storedRef.contentHash === expectedRef.contentHash);
+  if (!sameRef) {
+    throw new LingyiError(
+      ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+      'checkpoint workflow reference does not match the run being resumed',
+    );
+  }
+  if (ledgerDigest(checkpoint.ledger) !== checkpoint.ledgerHash) {
+    throw new LingyiError(
+      ERROR.STORE_CHECKSUM_MISMATCH,
+      `checkpoint ${checkpoint.runId}@${checkpoint.seq} ledger does not match its digest`,
+    );
+  }
+  if (expectation.traceSeq !== undefined && checkpoint.traceSeq !== expectation.traceSeq) {
+    throw new LingyiError(
+      ERROR.STORE_CHECKSUM_MISMATCH,
+      `checkpoint ${checkpoint.runId}@${checkpoint.seq} records trace seq ${checkpoint.traceSeq}, ` +
+        `but the trace has ${expectation.traceSeq}`,
+    );
+  }
+  const pending = findPendingSideEffect(checkpoint);
+  if (pending !== undefined) {
+    throw new LingyiError(
+      ERROR.RUN_RESUME_BLOCKED,
+      `run ${checkpoint.runId} cannot resume: step ${pending.stepId} has an unconfirmed ${pending.sideEffect} side effect (status ${pending.status})`,
+      { detail: pending.stepId },
+    );
+  }
+}
+
 export type ResumeArgs = {
   checkpoint: RunCheckpoint;
   /** Entry assertions of the workflow/goal; the fresh frame must satisfy them. */
@@ -23,6 +92,7 @@ export type ResumeArgs = {
   assertions: AssertionEvaluator;
   assertionTimeoutMs: number;
   signal: AbortSignal;
+  expectation?: CheckpointExpectation;
 };
 
 export type ResumedRun = {
@@ -46,27 +116,8 @@ export type ResumedRun = {
 export async function resumeRun(args: ResumeArgs): Promise<ResumedRun> {
   const { checkpoint } = args;
 
-  if (checkpoint.schemaVersion !== RESUME_SCHEMA_VERSION) {
-    throw new LingyiError(
-      ERROR.CONTRACT_SCHEMA_VERSION_UNSUPPORTED,
-      `checkpoint schemaVersion ${checkpoint.schemaVersion} is not supported (expected ${RESUME_SCHEMA_VERSION})`,
-    );
-  }
+  assertCheckpointResumable(checkpoint, args.expectation ?? {});
 
-  const pending = findPendingSideEffect(checkpoint);
-  if (pending !== undefined) {
-    throw new LingyiError(
-      ERROR.RUN_RESUME_BLOCKED,
-      `run ${checkpoint.runId} cannot resume: step ${pending.stepId} has an unconfirmed ${pending.sideEffect} side effect (status ${pending.status})`,
-    );
-  }
-
-  if (args.entryAssertions.length === 0) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      'resume needs at least one entry assertion to validate the starting state',
-    );
-  }
   if (!Number.isInteger(args.assertionTimeoutMs) || args.assertionTimeoutMs <= 0) {
     throw new LingyiError(
       ERROR.CONTRACT_PARAM_INVALID,
@@ -76,22 +127,27 @@ export async function resumeRun(args: ResumeArgs): Promise<ResumedRun> {
 
   // TRD §9.3 step 4: re-observe, then validate; the screen may have moved on.
   const frame = await args.capture({ signal: args.signal });
-  const evaluation = await args.assertions.evaluate({
-    assertions: args.entryAssertions,
-    frame,
-    timeoutMs: args.assertionTimeoutMs,
-    signal: args.signal,
-  });
-  if (!evaluation.passed) {
-    const failed = evaluation.results.filter((result) => !result.passed);
+  const entryAssertionResults =
+    args.entryAssertions.length === 0
+      ? []
+      : (
+          await args.assertions.evaluate({
+            assertions: args.entryAssertions,
+            frame,
+            timeoutMs: args.assertionTimeoutMs,
+            signal: args.signal,
+          })
+        ).results;
+  const failed = entryAssertionResults.filter((result) => !result.passed);
+  if (failed.length > 0) {
     const reasons = failed
       .map((result) => result.failure?.reason)
       .filter((reason): reason is string => reason !== undefined)
       .join('; ');
     throw new LingyiError(
       ERROR.WORKFLOW_ASSERTION_FAILED,
-      `entry assertions failed after re-observation (${failed.length}/${evaluation.results.length})${reasons.length > 0 ? `: ${reasons}` : ''}`,
-      { cause: evaluation },
+      `entry assertions failed after re-observation (${failed.length}/${entryAssertionResults.length})${reasons.length > 0 ? `: ${reasons}` : ''}`,
+      { cause: { passed: false, results: entryAssertionResults } },
     );
   }
 
@@ -99,7 +155,7 @@ export async function resumeRun(args: ResumeArgs): Promise<ResumedRun> {
   return {
     checkpoint,
     frame,
-    entryAssertionResults: evaluation.results,
+    entryAssertionResults,
     budget: { ...checkpoint.budget },
     budgetStartedAt: observedAt - checkpoint.budget.durationMs,
     traceSeq: checkpoint.traceSeq,

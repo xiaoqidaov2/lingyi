@@ -20,6 +20,7 @@
 |---|---|
 | `docs/archive/` | 历史文档 |
 | `docs/PROCESS.md` | 工作流：Issue 驱动、阶段门里程碑、派活与收口约定 |
+| `docs/CHECKPOINT-RESUME.md` | checkpoint 恢复：CLI `--resume`、GUI 回执与完整性校验 |
 
 
 ## 命令

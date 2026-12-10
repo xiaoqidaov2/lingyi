@@ -13,6 +13,13 @@ import type { Clock } from './ports.js';
 
 export type BudgetExhaustedBy = 'steps' | 'duration' | 'tokens' | 'cost';
 
+export type BudgetStart = {
+  /** Steps, tokens and cost already spent before a resumed run (§4.6 step 6). */
+  steps?: number;
+  tokens?: number;
+  costUsed?: number | null;
+};
+
 export class BudgetMeter {
   readonly policy: BudgetPolicy;
   readonly startedAt: number;
@@ -26,10 +33,21 @@ export class BudgetMeter {
   private pausedMs = 0;
   private pauseStartedAt: number | undefined;
 
-  constructor(policy: BudgetPolicy, clock: Clock, startedAt: number = clock.now()) {
+  constructor(
+    policy: BudgetPolicy,
+    clock: Clock,
+    startedAt: number = clock.now(),
+    start?: BudgetStart,
+  ) {
     this.policy = policy;
     this.clock = clock;
     this.startedAt = startedAt;
+    if (start?.steps !== undefined) this.steps = start.steps;
+    if (start?.tokens !== undefined) this.tokens = start.tokens;
+    if (start?.costUsed !== undefined && start.costUsed !== null) {
+      this.cost = start.costUsed;
+      this.hasCost = true;
+    }
   }
 
   /** Count one decision round. */

@@ -90,6 +90,8 @@ export const traceStepSchema = z.strictObject({
   seq: z.number().int().positive(),
   /** 复跑时关联 `Workflow.stepId`。 */
   workflowStepId: z.string().min(1).optional(),
+  /** 恢复运行的第一条新分段：它续在哪个已提交序号之后（TRD §4.6）。 */
+  resumedFrom: z.number().int().nonnegative().optional(),
   startedAt: z.iso.datetime(),
   durationMs: z.number().int().nonnegative(),
   beforeFrame: frameRefSchema,

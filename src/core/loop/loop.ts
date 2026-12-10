@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { FrameRef, RelPoint, SideEffectLevel, TerminalState } from '../../contracts/common.js';
 import type {
   DevicePort,
@@ -49,6 +48,7 @@ import {
 } from './context.js';
 import type { LoopControlChannel, StepCancelRequest } from './control.js';
 import { checkPathFence, checkShellCommand } from './host-guard.js';
+import { ledgerDigest, sha256, stableStringify } from './integrity.js';
 import { NoProgressDetector } from './no-progress.js';
 import type { LoopPorts, ProbeOutcome, WindowStateQuery } from './ports.js';
 import {
@@ -129,9 +129,18 @@ export type LoopDependencies = {
   replay?: ReplaySource;
 };
 
+export type LoopResume = {
+  /** Checkpoint the run continues from; ledger, counters and budget come from it. */
+  checkpoint: RunCheckpoint;
+  /** Meter start so `durationMs` continues instead of restarting (TRD §4.6). */
+  budgetStartedAt: number;
+};
+
 export type LoopRunOptions = {
   signal: AbortSignal;
   runId?: string;
+  /** Rebuild an existing run instead of starting a new one (Issue #40). */
+  resume?: LoopResume;
   modelTimeoutMs?: number;
   assertionTimeoutMs?: number;
   /** Pause after an input action before the verification capture. */
@@ -166,6 +175,8 @@ export type LoopResult = {
   budget: BudgetSnapshot;
   ledger: StateLedger;
   pendingSideEffects: PendingSideEffect[];
+  /** Set when this result came from a checkpoint rebuild. */
+  resumedFrom?: number;
 };
 
 type GuardCheck =
@@ -204,20 +215,6 @@ let runSequence = 0;
 
 function nowIso(clock: { now(): number }): string {
   return new Date(clock.now()).toISOString();
-}
-
-function sha256(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort((a, b) => a.localeCompare(b));
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(',')}}`;
 }
 
 function abortError(): Error {
@@ -548,8 +545,21 @@ export async function runLoop(
   const maxDispatchRetries = options.maxDispatchRetries ?? 1;
   const trajectoryLimit = options.trajectoryLimit ?? 8;
   const control = options.control;
+  const resume = options.resume;
+  const resumedFrom = resume?.checkpoint.traceSeq;
 
-  const meter = new BudgetMeter(request.budget, clock);
+  const meter = new BudgetMeter(
+    request.budget,
+    clock,
+    resume?.budgetStartedAt,
+    resume === undefined
+      ? undefined
+      : {
+          steps: resume.checkpoint.budget.stepsUsed,
+          tokens: resume.checkpoint.budget.tokensUsed,
+          costUsed: resume.checkpoint.budget.costUsed,
+        },
+  );
   const detector = new NoProgressDetector({
     ...(options.progressFields === undefined ? {} : { progressFields: options.progressFields }),
     ...(options.noProgressWindowSteps === undefined
@@ -559,10 +569,19 @@ export async function runLoop(
 
   let state: RunState = 'Idle';
   let stepId = '';
-  let stepIndex = 0;
-  let modelCalls = 0;
-  let checkpointSeq = 0;
-  let ledger = emptyLedger();
+  let stepIndex = resume?.checkpoint.budget.stepsUsed ?? 0;
+  let modelCalls = resume?.checkpoint.workflowState.counters.modelCalls ?? 0;
+  let checkpointSeq = (resume?.checkpoint.seq ?? -1) + 1;
+  let ledger: StateLedger =
+    resume === undefined
+      ? emptyLedger()
+      : {
+          schemaVersion: 1,
+          entries: structuredClone(resume.checkpoint.ledger.entries),
+          pendingSideEffects: structuredClone(resume.checkpoint.ledger.pendingSideEffects),
+        };
+  /** Set only until the first new trace step carries the segment boundary. */
+  let pendingResumeMarker = resumedFrom;
   let envDigest = '';
   let envFingerprint: RunProgress['envFingerprint'] | undefined;
   let lastGoalPassed = false;
@@ -671,6 +690,7 @@ export async function runLoop(
       budget: meter.snapshot(),
       ledger,
       pendingSideEffects: ledger.pendingSideEffects,
+      ...(resumedFrom === undefined ? {} : { resumedFrom }),
     };
   };
 
@@ -713,6 +733,7 @@ export async function runLoop(
         counters: { rounds: stepIndex, modelCalls },
       },
       ledger,
+      ledgerHash: ledgerDigest(ledger),
       pendingSideEffects: ledger.pendingSideEffects,
       budget: meter.snapshot(),
       envFingerprint: envDigest,
@@ -1148,6 +1169,7 @@ export async function runLoop(
     ...(request.modelProfileId === undefined ? {} : { modelProfileId: request.modelProfileId }),
     budgetPolicy: request.budget,
     envFingerprint: probe.envFingerprint,
+    ...(resumedFrom === undefined ? {} : { resumedFrom }),
   });
   emit({
     ...base(),
@@ -1158,7 +1180,9 @@ export async function runLoop(
     evidenceRefs: probe.evidenceRefs,
   });
   try {
-    await writeCheckpoint('run-start', 0, 0);
+    // A resumed run must not rewrite the recovery point with `traceSeq: 0`;
+    // the next committed step writes the first checkpoint of the new segment.
+    if (resume === undefined) await writeCheckpoint('run-start', 0, 0);
   } catch (error) {
     if (isAbort(error, signal)) return abortNow();
     move('probe_failed', undefined, messageOf(error));
@@ -1753,6 +1777,7 @@ export async function runLoop(
       traceSeq = await raceAbort(
         ports.trace.appendStep({
           seq: traceSeq,
+          ...(pendingResumeMarker === undefined ? {} : { resumedFrom: pendingResumeMarker }),
           startedAt: roundStartedAt,
           durationMs: Math.max(0, clock.now() - roundStartMs),
           beforeFrame: frameRef,
@@ -1767,6 +1792,7 @@ export async function runLoop(
         }),
         signal,
       );
+      pendingResumeMarker = undefined;
     } catch (error) {
       if (isAbort(error, signal)) return abortNow();
       fatalError ??= { code: ERROR.STORE_ATOMIC_WRITE_FAILED, message: messageOf(error) };

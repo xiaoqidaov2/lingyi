@@ -479,7 +479,28 @@ export function App(): ReactNode {
       toggleRunMenu: (id) => dispatch({ kind: 'menu', id: state.runMenuOpen === id ? undefined : id }),
       stopRun: (runId) => send('lingyi:run:stop', { runId }),
       pauseRun: (runId) => send('lingyi:run:pause', { runId }),
-      resumeRun: (runId) => send('lingyi:run:resume', { runId }),
+      resumeRun: (runId) => {
+        if (bridge === undefined) return;
+        void (async () => {
+          const receipt = await bridge.invoke('lingyi:run:resume', { runId });
+          if (!receipt.ok) {
+            dispatch({ kind: 'notice', severity: 'error', text: receipt.message });
+            return;
+          }
+          const value = receipt.data as {
+            kind: 'continued' | 'rebuilt';
+            resumedFrom?: number;
+          };
+          dispatch({
+            kind: 'notice',
+            severity: 'info',
+            text:
+              value.kind === 'rebuilt'
+                ? fill(T.notice.resumeRebuilt, { seq: value.resumedFrom ?? 0 })
+                : T.notice.resumeContinued,
+          });
+        })();
+      },
       requestInterrupt: (runId) => dispatch({ kind: 'dialog', dialog: { kind: 'interrupt', runId } }),
       publishCandidate: (candidateId) => dispatch({ kind: 'dialog', dialog: { kind: 'publish', candidateId } }),
       requestEditCandidate: (candidateId) =>

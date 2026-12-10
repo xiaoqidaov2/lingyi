@@ -462,6 +462,8 @@ export const T = {
     submitFailedWithCode: '提交失败（{code}）：{message}',
     recordStatusFailed: '读取录制状态失败（{code}）：{message}',
     configInvalid: '运行配置未通过校验：字段 {field}。请点击「运行配置」修改后重试。',
+    resumeContinued: '已从暂停继续',
+    resumeRebuilt: '已从检查点重建：续接 Trace #{seq}',
   },
 } as const;
 
