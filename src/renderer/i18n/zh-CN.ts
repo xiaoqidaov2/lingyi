@@ -32,6 +32,7 @@ export const T = {
     recordHint: '你操作，系统记录结构化动作',
     rerunHint: '按已发布 Workflow 执行',
     replayHint: '按录制的动作顺序复跑，不调用模型',
+    unwiredHint: '未接线：首版仅探索模式',
   },
   titlebar: {
     round: '轮次',
