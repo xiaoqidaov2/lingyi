@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "product": "灵弈 (LingYi)",
   "version": "0.1.0",
-  "commit": "f5d93fe6af658e5c85d91829c70c09092602f59b",
-  "commitShort": "f5d93fe",
+  "commit": "aa9e9a5d8b3f88519af83ca08ae8dd35127e3034",
+  "commitShort": "aa9e9a5",
   "branch": "main",
   "sourceState": "clean",
-  "builtAt": "2026-12-10T02:59:37.142Z",
+  "builtAt": "2026-12-10T08:35:59.074Z",
   "toolchain": {
     "node": "v25.8.0",
     "electron": "45.6.1",
@@ -15,7 +15,7 @@
     "maaFramework": "5.14.2",
     "piAi": "1.8.0"
   },
-  "lockfileSha256": "8699e5f908a8333bb43acd28768ef2baab6e7eec158d323f99288b50d0dc5377",
+  "lockfileSha256": "187c008401413abc1f09889c2832244576faa0e6b4cce8d4d071f2a5d9219065",
   "runtimePackages": [
     {
       "name": "zod",
