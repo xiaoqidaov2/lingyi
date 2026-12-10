@@ -699,16 +699,15 @@ export type WindowsDeviceOptions = {
  * 默认超时（毫秒）。TRD §6.1 的数值标注为"估算，待实测"；本机实测
  * 控制器连接 ≈2.1s、1920×1013 截图 ≈2.0s，按实测上调，避免每次都撞默认超时。
  *
- * `queryWindowState` 与 `Win32Query` 的单次查询预算（10s）对齐：冷机首次查询要先
- * 等 PowerShell 宿主启动/重启（含一次重启），2s 的外层预算会先抛 `DEVICE_TIMEOUT`，
- * 内层 10s 还没来得及生效。
+ * `queryWindowState` 覆盖「就绪 30s + 单次查询 10s」的最坏路径：冷机首次查询要先
+ * 等 PowerShell 宿主启动/重启，外层预算不能再先抛 `DEVICE_TIMEOUT`。
  */
 const DEFAULT_TIMEOUTS = {
   listWindows: 3000,
   bind: 8000,
   screenshot: 8000,
   input: 3000,
-  queryWindowState: 10_000,
+  queryWindowState: 40_000,
   probe: 60_000,
   probePerMode: 10_000,
 } as const;

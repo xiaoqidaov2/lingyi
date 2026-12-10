@@ -434,8 +434,8 @@ while ($true) {
 }
 `;
 
-/** 宿主就绪预算的默认值；CI 冷机首次 spawn 明显更慢，10 s 为实测安全值。 */
-const DEFAULT_READY_TIMEOUT_MS = 10_000;
+/** 宿主就绪预算的默认值；CI 冷机首次 spawn 可达 20s+，30 s 为覆盖冷机的安全值。 */
+const DEFAULT_READY_TIMEOUT_MS = 30_000;
 
 /**
  * 单次查询预算的默认值，与就绪预算一致。

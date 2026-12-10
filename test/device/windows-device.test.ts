@@ -123,19 +123,19 @@ test('queryWindowState 默认预算覆盖冷机首查询：2.5s 才返回也应�
   assert.equal(state.sampledAt, new Date(FIXED_NOW).toISOString());
 });
 
-test('queryWindowState 对无应答查询仍在 10s 预算处报 DEVICE_TIMEOUT', async (t) => {
+test('queryWindowState 对无应答查询仍在 40s 预算处报 DEVICE_TIMEOUT', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const device = makeDevice(new ColdStartQuery(null));
   await device.bind(TARGET);
 
   const pending = device.queryWindowState();
-  t.mock.timers.tick(10_000);
+  t.mock.timers.tick(40_000);
 
   await assert.rejects(
     pending,
     (error: unknown) =>
       error instanceof LingyiError &&
       error.code === ERROR.DEVICE_TIMEOUT &&
-      /queryWindowState timed out after 10000ms/.test(error.message),
+      /queryWindowState timed out after 40000ms/.test(error.message),
   );
 });
