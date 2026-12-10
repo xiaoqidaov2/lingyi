@@ -3957,7 +3957,7 @@ TRD 冻结 §2–§3
 | G1 | `npm test`、lint、typecheck、故障矩阵报告 | 抽查契约覆盖与无真实依赖 |
 | G2 | `accept:compile` 报告、等价哈希、迁移夹具 | 抽查审查卡语义 |
 | G3 | `accept:repair` 报告、门控审计、Canary 隔离 | 抽查诊断包与候选结构 |
-| G4 | `accept:pilot`、`package`、`compliance:check`、`release:check` | 干净安装、中文与可访问性走查、法务复核 |
+| G4 | `accept:pilot`、`package`、`compliance`、`check:gui-package` | 干净安装、中文与可访问性走查、法务复核 |
 
 ### 10.8 待决
 
@@ -3970,15 +3970,17 @@ TRD 冻结 §2–§3
 
 ---
 
-## 附录 A：实现状态对照（2026-12-10）
+## 附录 A：实现状态对照（2026-12-11）
 
 本附录只记录实现状态，不改变 §8 的设计要求；正文与版本号仍为 v1.10。
 
 | 设计位置 | 设计要求 | 当前实现 |
 |---|---|---|
 | §8.8 `compliance/native-components.json` | 原生组件清单（版本、来源、许可证、哈希、获取方式） | 没有该文件；实际由 `compliance/maa-files.json`（20 个文件清单）与 `compliance/SBOM.json`（CycloneDX，32 components）落地 |
-| §8.5 `contracts/reports.ts` | `AcceptanceReport` / `PilotReport` schema | `src/contracts/` 无 `reports.ts`；验收报告由 `scripts/accept/compile.mjs`、`repair.mjs`、`pilot.mjs` 各自生成 |
+| §8.5 `contracts/reports.ts` | `AcceptanceReport` / `PilotReport` schema | 已实现 `src/contracts/reports.ts`；`compile` / `repair` / `pilot` 写盘前自校验，`npm run check:reports` 纳入 `verify` |
 | §8.5 `artifacts/accept/<gate>/report.json` | 报告由 CI 与发布门读取 | 未入库：`artifacts/` 在 `.gitignore`，是本地/CI 产物（`g2/report.json`、`g3/report.json`、`g4/pilot-report.json`） |
 | §8.7 `npm run release:check` / `npm run compliance:check` | 单一发布检查命令 | 两个脚本不存在；发布由 `npm run package`（`check:ocr` → `build:gui` → `npm run check:replace` → `compliance` → NSIS → 产物检查）与 `npm run compliance` 组合 |
-| §8.7 `npm run build`（electron-vite） | Electron 构建走 electron-vite | 实际为 `tsc -p tsconfig.json` → `scripts/build/prepare-gui.mjs` → electron-builder |
+| §8.7 `npm run build`（electron-vite） | Electron 构建走 electron-vite | 实际为 `tsc -p tsconfig.json` → `scripts/build/prepare-gui.mjs` → electron-builder；迁移与 shadcn 同批，登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5 |
+| §7.12 #5 右栏定时任务只读 | 首版 GUI 不提供调度写操作 | 已超出该默认值：右栏「管理」提供创建/取消（`schedule:create/cancel`），含 `dangerous` 的 Workflow 拒绝创建 |
+| PRD §14 G4 组件/状态（shadcn、zustand） | shadcn/ui（Radix + Tailwind）、zustand | 均未引入；界面为手写 React + `useReducer`，偏差与迁移窗口登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5 |
 
