@@ -505,6 +505,8 @@ test('稳定帧端口：用 screenshotStable，超时帧计入 unsettled', async
     launcher: async () => sessionOf(events),
     clock: new ManualClock(START_AT),
     sleep: async () => undefined,
+    // 稳定帧逻辑与平台无关，钉死 win32 让 Ubuntu CI 也跑这条用例。
+    platform: 'win32',
   });
 
   const result = await recorder.record();
