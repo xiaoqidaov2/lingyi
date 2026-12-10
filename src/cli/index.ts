@@ -53,6 +53,8 @@ const USAGE = `lingyi — 本地资产生命周期
 用法:
   lingyi run --executable <path> --game-profile <file> --goal <text> [run options]
   lingyi run --help        列出 run 的全部旗标
+  lingyi record --executable <path> --game-profile <file> [--data-root <dir>] [--out <dir>] [--goal <text>]
+                           人工录制：Ctrl+Alt+F12 停止，产出 trace.jsonl + trace.json
   lingyi compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
   lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
   lingyi publish <id> <version>
@@ -493,6 +495,12 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         const run = deps.run ?? defaultRun;
         if (parsed.flags.has('help')) return await run({ argv: ['--help'] });
         return await run({ argv: forwardRunArgv(parsed.rest, root) });
+      }
+      case 'record': {
+        // 静态 import 会为每个命令（含 compile/list）加载 Maa 原生模块与设备端口；
+        // record 是唯一需要真实设备 + 低级钩子的命令，所以按需加载。
+        const { commandRecord } = await import('./composition-record.js');
+        return await commandRecord({ flags: parsed.flags, root, io });
       }
       case 'compile':
         return await commandCompile(parsed.flags, store, now, io);

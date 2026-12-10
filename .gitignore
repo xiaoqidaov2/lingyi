@@ -22,3 +22,6 @@ dist-preload/
 # Private model credentials; never committed.
 .secrets/
 dist-pack/
+
+# 人工录制验收窗口的编译产物（源码在 resources/input-hook/record-target.cs）。
+resources/input-hook/*.exe

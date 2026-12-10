@@ -384,7 +384,7 @@ export class MaaBindingLayer implements Win32BindingLayer {
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-type DecodedPng = {
+export type DecodedPng = {
   width: number;
   height: number;
   /** 每像素字节数：3（RGB）或 4（RGBA）。 */
