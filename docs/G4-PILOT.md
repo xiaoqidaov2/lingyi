@@ -137,3 +137,13 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 - 本轮只在 Windows 11 本机做安装走查，未做 Windows 10 干净机与虚拟机验证。
 - LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。
 - 上游未给出 `onnxruntime_maa.dll` / `opencv_world4_maa.dll` 的逐项构建说明。
+
+## 8. 最终验收（2026-12-10，`main` 15793bf）
+
+- `npm run verify`：**675 + 3 测试全过**（lint / 三份 typecheck / boundaries / DirectML / fault-matrix）。
+- `npm run package`：exit 0；NSIS 安装包生成；`check:ocr` 在前；SBOM 32 components；
+  `replace-check` replace→0 / corrupt→1 / restore→0。
+- 冷启动 `accept:pilot`（游戏未运行，attempt 1 无重试）：**21 PASS · 0 FAIL · 0 SKIP**，
+  `launched=true`、readiness settled 15.9 s / 89 次轮询 / 4 次换屏、OCR 0.996、1 步 1 次模型调用、$0.00049。
+- pilot 重试逻辑已改为「先杀游戏、再冷启动」，并强制实测了重试分支（attempt 2 launched=true → Done）；
+- 主树 CI：`5c76118` 双平台 success；`15793bf` 的 run 在验收时仍在跑，未等待。
