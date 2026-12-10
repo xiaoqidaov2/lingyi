@@ -96,7 +96,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 - 失败一律回契约错误信封；异常只记主进程日志，响应里不带堆栈（NFR-06）。
 - preload：`contextIsolation: true`、`sandbox: true`；不暴露 `ipcRenderer`；通道清单用 type-only 的通道名做双向穷尽检查，契约增删通道会编译失败。
 - 窗口：`nodeIntegration: false`、`webSecurity: true`、拒绝外部导航与新窗口、拒绝权限请求；CSP 写在 `index.html`（`connect-src 'none'`）。
-- 渲染进程只 import React/react-dom、shadcn 基础件与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
+- 渲染进程只 import React/react-dom、shadcn 基础件、zustand 与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
 
 ## 5. 与设计稿的差异（实现决定）
 
