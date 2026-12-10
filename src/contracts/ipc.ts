@@ -354,8 +354,19 @@ export type StopReceipt = z.infer<typeof stopReceiptSchema>;
 export const resumeReceiptSchema = z.strictObject({
   resumed: z.boolean(),
   pendingSideEffects: z.array(pendingSideEffectSchema),
+  /** `continued` = 解除暂停锁；`rebuilt` = 从 checkpoint 重建了新循环（Issue #40）。 */
+  kind: z.enum(['continued', 'rebuilt']),
+  /** 重建时续接的 Trace 序号。 */
+  resumedFrom: z.number().int().nonnegative().optional(),
 });
 export type ResumeReceipt = z.infer<typeof resumeReceiptSchema>;
+
+export const resumeRunRequestSchema = z.strictObject({
+  runId: idSchema,
+  /** 明确要求从磁盘 checkpoint 重建；缺省时活跃运行按继续处理。 */
+  fromCheckpoint: z.boolean().optional(),
+});
+export type ResumeRunRequest = z.infer<typeof resumeRunRequestSchema>;
 
 /* ----------------------------------------------------------- authorization */
 
@@ -754,7 +765,7 @@ export const IPC_INVOKE_CHANNELS = {
   },
   'lingyi:run:pause': { request: z.strictObject({ runId: idSchema }), response: voidResponse },
   'lingyi:run:resume': {
-    request: z.strictObject({ runId: idSchema }),
+    request: resumeRunRequestSchema,
     response: resumeReceiptSchema,
   },
   'lingyi:candidate:get': {

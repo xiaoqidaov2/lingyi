@@ -1077,6 +1077,7 @@ type RunCheckpoint = {
   workflowRef?: { id: string; version: string; contentHash: string };
   workflowState: { stepId: string; attempt: number; counters: Record<string, number> };
   ledger: StateLedger;                 // 状态账本快照
+  ledgerHash: string;                  // sha256(规范化 JSON 账本)，恢复时校验
   pendingSideEffects: PendingSideEffect[];
   budget: BudgetSnapshot;              // 步数、时长、token、费用
   envFingerprint: string;

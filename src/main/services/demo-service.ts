@@ -154,7 +154,7 @@ export class DemoGuiService implements GuiService {
   }
 
   resumeRun(_payload: InvokeRequestOf<'lingyi:run:resume'>): InvokeResponseOf<'lingyi:run:resume'> {
-    return { resumed: true, pendingSideEffects: [] };
+    return { resumed: true, pendingSideEffects: [], kind: 'continued' };
   }
 
   getCandidate(_payload: InvokeRequestOf<'lingyi:candidate:get'>): CandidateView {

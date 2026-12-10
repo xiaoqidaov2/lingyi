@@ -37,11 +37,11 @@ import type {
   RecognitionResult,
   Recognizer,
 } from '../contracts/recognition.js';
-import type { BudgetPolicy, RunProgress, RunRequest } from '../contracts/run.js';
+import type { BudgetPolicy, RunCheckpoint, RunProgress, RunRequest } from '../contracts/run.js';
 import { runRequestSchema } from '../contracts/run.js';
 import type { Assertion, Workflow, WorkflowRef } from '../contracts/workflow.js';
 import type { LoopControlChannel } from '../core/loop/control.js';
-import type { LoopRunOptions } from '../core/loop/loop.js';
+import type { LoopResume, LoopRunOptions } from '../core/loop/loop.js';
 import { type LoopDependencies, type LoopResult, runLoop } from '../core/loop/loop.js';
 import type {
   AssertionEvaluator,
@@ -55,6 +55,11 @@ import { MemoryProbeCacheStore, type ProbeCacheStore } from '../core/probe/cache
 import { type SkillRunSelection, selectSkillForRun } from '../core/skill/runtime.js';
 import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
+import {
+  assertCheckpointResumable,
+  type CheckpointExpectation,
+  resumeRun,
+} from '../core/trace/resume.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
 import { RERUN_TASK_GOAL_TYPE, runWorkflowReplay } from '../core/workflow/runner.js';
@@ -112,6 +117,8 @@ export type RunConfig = {
   readonly onProgress?: (progress: RunProgress) => void;
   /** 观察层诊断出口（识别失败在这里出现，不会打断运行）。 */
   readonly onObservationFailure?: (failure: { message: string }) => void;
+  /** 从 `<dataRoot>/checkpoints/<runId>` 重建运行（Issue #40）；runId 必须给出。 */
+  readonly resume?: boolean;
 };
 
 export type CompositionPorts = {
@@ -142,6 +149,8 @@ export type CompositionResult = {
   readonly checkpointRoot: string;
   /** 本次运行的 Skill 选择；正文只含选中项，审计已写入 `skill-selection.jsonl`。 */
   readonly skill: SkillRunSummary;
+  /** 本次结果由 checkpoint 重建时存在。 */
+  readonly resumedFrom?: number;
 };
 
 export type SkillRunSummary = {
@@ -242,6 +251,8 @@ type RunRuntime = {
   readonly tracePath: string;
   readonly frameRoot: string;
   readonly checkpointRoot: string;
+  /** 恢复种子：循环据此续接账本、预算与 trace 分段。 */
+  readonly resume?: LoopResume;
 };
 
 async function openRunRuntime(args: {
@@ -250,10 +261,34 @@ async function openRunRuntime(args: {
   readonly launch: BootstrapOptions;
   readonly signal: AbortSignal;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** 恢复时用于校验 checkpoint 与本次请求同源。 */
+  readonly resumeExpectation?: CheckpointExpectation;
+  /** 恢复门要校验的入口断言；explore 没有入口断言，只重新观察。 */
+  readonly entryAssertions?: readonly Assertion[];
 }): Promise<RunRuntime> {
   const { config, ports } = args;
   // 运行标识先定下来：就绪事件在探测之前发出，也要带同一个 runId。
   const runId = config.runId ?? nextRunId(ports.clock);
+  const frameRoot = join(config.dataRoot, 'frames');
+  const checkpointRoot = join(config.dataRoot, 'checkpoints');
+  // 每个存储自己负责目录后缀：checkpoint 落在 <root>/checkpoints/<runId>/。
+  const checkpoints = new FileCheckpointStore(config.dataRoot);
+
+  // 恢复必须在启动/绑定之前失败：checkpoint 缺失、版本不符或副作用未确认时
+  // 不应该先把游戏拉起来。
+  let checkpoint: RunCheckpoint | undefined;
+  if (config.resume === true) {
+    const loaded = await checkpoints.read(runId);
+    if (loaded === null) {
+      throw new LingyiError(
+        ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+        `run ${runId} has no checkpoint under ${checkpointRoot}`,
+      );
+    }
+    checkpoint = loaded;
+    assertCheckpointResumable(checkpoint, args.resumeExpectation ?? {});
+  }
+
   const bootstrap = await ensureBoundWindow({
     device: ports.device,
     host: ports.host,
@@ -266,13 +301,9 @@ async function openRunRuntime(args: {
     signal: args.signal,
   });
 
-  const frameRoot = join(config.dataRoot, 'frames');
-  const checkpointRoot = join(config.dataRoot, 'checkpoints');
   const frames = new FileFrameStore(frameRoot);
   const tracePath = config.traceOut ?? join(config.dataRoot, 'traces', runId, 'trace.jsonl');
   const trace = await FileTraceSink.open(tracePath);
-  // 每个存储自己负责目录后缀：checkpoint 落在 <root>/checkpoints/<runId>/。
-  const checkpoints = new FileCheckpointStore(config.dataRoot);
 
   const ledger = new AssertionLedgerWriter(ports.clock);
   const observer = new AppObserver({
@@ -288,6 +319,27 @@ async function openRunRuntime(args: {
   });
   const probe = await ports.createProbe(bootstrap.binding);
 
+  let resume: LoopResume | undefined;
+  if (checkpoint !== undefined) {
+    // Trace 必须正好停在 checkpoint 记录的位置：多一条说明动作可能已发出但未
+    // 提交账本，少一条说明证据缺失。两种都不允许「猜着续跑」。
+    assertCheckpointResumable(checkpoint, {
+      ...(args.resumeExpectation ?? {}),
+      traceSeq: trace.seq,
+    });
+    const gate = await resumeRun({
+      checkpoint,
+      entryAssertions: [...(args.entryAssertions ?? [])],
+      clock: ports.clock,
+      capture: ({ signal }) => ports.device.screenshot({ signal }),
+      assertions,
+      assertionTimeoutMs: config.assertionTimeoutMs ?? 2_000,
+      signal: args.signal,
+      ...(args.resumeExpectation === undefined ? {} : { expectation: args.resumeExpectation }),
+    });
+    resume = { checkpoint, budgetStartedAt: gate.budgetStartedAt };
+  }
+
   return {
     runId,
     bootstrap,
@@ -300,6 +352,7 @@ async function openRunRuntime(args: {
     tracePath,
     frameRoot,
     checkpointRoot,
+    ...(resume === undefined ? {} : { resume }),
   };
 }
 
@@ -347,7 +400,11 @@ export async function runComposition(args: {
     );
   }
 
-  const runtime = await openRunRuntime(args);
+  const runtime = await openRunRuntime({
+    ...args,
+    resumeExpectation: { mode },
+    entryAssertions: [],
+  });
   const request = buildRunRequest(config, runtime.bootstrap.binding.bindingId);
 
   // 决策上下文的 Skill 层由真实生产者提供：查询来自本次请求，正文只加载选中项。
@@ -369,6 +426,7 @@ export async function runComposition(args: {
     replay = new TraceReplaySource(
       await readTraceSteps(traceIn),
       mode === 'record' ? 'human' : 'workflow',
+      runtime.resume?.checkpoint.budget.stepsUsed ?? 0,
     );
   }
 
@@ -385,6 +443,7 @@ export async function runComposition(args: {
   const options: LoopRunOptions = {
     signal: args.signal,
     runId: runtime.runId,
+    ...(runtime.resume === undefined ? {} : { resume: runtime.resume }),
     ...(args.control === undefined ? {} : { control: args.control }),
     ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
     ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
@@ -423,6 +482,7 @@ export async function runComposition(args: {
     frameRoot: runtime.frameRoot,
     checkpointRoot: runtime.checkpointRoot,
     skill: skillSummaryOf(skillSelection),
+    ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
   };
 }
 
@@ -452,7 +512,11 @@ export async function runWorkflowReplayComposition(args: {
     );
   }
 
-  const runtime = await openRunRuntime(args);
+  const runtime = await openRunRuntime({
+    ...args,
+    resumeExpectation: { mode: 'rerun', workflowRef: args.workflowRef },
+    entryAssertions: args.workflow.entryAssertions,
+  });
   // 复跑请求由 runner 用 Workflow 重建（`workflow_rerun`）；选择查询与它保持一致。
   const skillSelection = await selectRunSkill({
     dataRoot: config.dataRoot,
@@ -483,6 +547,10 @@ export async function runWorkflowReplayComposition(args: {
     {
       signal: args.signal,
       runId: runtime.runId,
+      ...(runtime.resume === undefined ? {} : { resume: runtime.resume }),
+      ...(runtime.resume === undefined
+        ? {}
+        : { skipActions: runtime.resume.checkpoint.budget.stepsUsed }),
       ...(args.control === undefined ? {} : { control: args.control }),
       ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
       ...(config.assertionTimeoutMs === undefined
@@ -504,6 +572,7 @@ export async function runWorkflowReplayComposition(args: {
     frameRoot: runtime.frameRoot,
     checkpointRoot: runtime.checkpointRoot,
     skill: skillSummaryOf(skillSelection),
+    ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
   };
 }
 

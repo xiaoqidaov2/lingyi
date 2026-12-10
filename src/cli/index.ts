@@ -55,6 +55,9 @@ const USAGE = `lingyi — 本地资产生命周期
 
 用法:
   lingyi run --executable <path> --game-profile <file> --goal <text> [run options]
+  lingyi run --resume <runId> --executable <path> --game-profile <file> --goal <text>
+                            [--goal-assertion <json>]... [--data-root <dir>] [run options]
+                           从该 run 的最新 checkpoint 重建（先重新观察；预算续接）
   lingyi run --help        列出 run 的全部旗标
   lingyi record --executable <path> --game-profile <file> [--data-root <dir>] [--out <dir>] [--goal <text>]
                            人工录制：Ctrl+Alt+F12 停止，产出 trace.jsonl + trace.json

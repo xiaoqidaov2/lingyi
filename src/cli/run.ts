@@ -3,12 +3,13 @@ import { pathToFileURL } from 'node:url';
 import type { ProbeEnvironment } from '../app/probe.js';
 import type { RunMode } from '../contracts/common.js';
 import type { IntegrityLevel, WindowSummary } from '../contracts/device.js';
-import { LingyiError } from '../contracts/errors.js';
+import { ERROR, LingyiError } from '../contracts/errors.js';
 import type { GameProfile } from '../contracts/game.js';
 import type { Recognizer } from '../contracts/recognition.js';
 import type { RunEvent } from '../contracts/run.js';
 import { type Assertion, assertionSchema } from '../contracts/workflow.js';
 import type { Clock, EventSink } from '../core/loop/ports.js';
+import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import {
   assertRecognitionReady,
   buildRunRequest,
@@ -67,6 +68,8 @@ export type RunOptions = {
   readonly readinessTimeoutMs?: number;
   readonly recognizer: RecognizerChoice;
   readonly foreground: boolean;
+  /** 从该 runId 的 checkpoint 重建运行（Issue #40）；预算上限仍取本次旗标。 */
+  readonly resumeRunId?: string;
 };
 
 const USAGE = `usage: lingyi run --executable <path> --game-profile <file> --goal <text> \\
@@ -109,6 +112,9 @@ run
                             cold-start readiness budget (default 30000; 0 disables)
   --recognizer <maa|none>   recognition engine (default: maa)
   --foreground              allow foreground input for this run
+  --resume <runId>          rebuild that run from its newest checkpoint
+                            (explore; needs the same goal/assertions and data root;
+                             budget caps come from the flags, counters from the checkpoint)
 `;
 
 class UsageError extends Error {}
@@ -199,6 +205,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   let modelTimeoutMs = 30_000;
   let settleMs = 0;
   let readinessTimeoutMs: number | undefined;
+  let resumeRunId: string | undefined;
 
   for (let index = 1; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -312,6 +319,9 @@ export function parseArgs(argv: readonly string[]): RunOptions {
       case '--foreground':
         foreground = true;
         break;
+      case '--resume':
+        resumeRunId = takeValue(argv, ++index, '--resume');
+        break;
       case '--help':
       case '-h':
         throw new UsageError('help');
@@ -327,7 +337,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   if (goalAssertions.length === 0) {
     throw new UsageError('at least one --goal-assertion is required (a run needs a goal check)');
   }
-  if (mode !== 'explore' && traceIn === undefined) {
+  if (mode !== 'explore' && traceIn === undefined && resumeRunId === undefined) {
     throw new UsageError(`--mode ${mode} needs --trace-in: the action journal to replay`);
   }
   if (!dryRun && hostIntegrity === undefined) {
@@ -365,6 +375,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
     ...(readinessTimeoutMs === undefined ? {} : { readinessTimeoutMs }),
     recognizer,
     foreground,
+    ...(resumeRunId === undefined ? {} : { resumeRunId }),
   };
 }
 
@@ -686,8 +697,35 @@ async function dryRun(options: RunOptions): Promise<number> {
 
 /* ---------------------------------------------------------------- real run */
 
+/** 恢复前先读 checkpoint：缺文件/不支持的 mode 在启动游戏之前就失败。 */
+async function readResumeCheckpoint(options: RunOptions) {
+  if (options.resumeRunId === undefined) return undefined;
+  const checkpoint = await new FileCheckpointStore(options.dataRoot).read(options.resumeRunId);
+  if (checkpoint === null) {
+    throw new LingyiError(
+      ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+      `run ${options.resumeRunId} has no checkpoint under ${options.dataRoot}`,
+    );
+  }
+  if (checkpoint.mode === 'rerun') {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      'rerun checkpoints resume through the GUI workflow replay, not the CLI run command',
+    );
+  }
+  return checkpoint;
+}
+
 async function realRun(options: RunOptions): Promise<number> {
   const profile = await readGameProfile(options.gameProfilePath);
+  const checkpoint = await readResumeCheckpoint(options);
+  const mode = checkpoint?.mode ?? options.mode;
+  if (mode !== 'explore' && options.traceIn === undefined) {
+    throw new LingyiError(
+      ERROR.TRACE_INSUFFICIENT,
+      `${mode} mode needs --trace-in: the action journal to replay`,
+    );
+  }
   const printer = eventPrinter();
   const controller = new AbortController();
 
@@ -708,7 +746,7 @@ async function realRun(options: RunOptions): Promise<number> {
     probeTargets: profile.probeTargets ?? [],
     gameProfileRef: gameProfileRefOf(profile),
     recognizer: options.recognizer,
-    ...(options.mode === 'explore' ? {} : { skipModel: true }),
+    ...(mode === 'explore' ? {} : { skipModel: true }),
     foreground: options.foreground,
     ...(options.unattended
       ? {}
@@ -743,10 +781,11 @@ async function realRun(options: RunOptions): Promise<number> {
           maxTokens: options.maxTokens,
         },
         progressFields: options.progressFields,
-        mode: options.mode,
+        mode,
+        ...(checkpoint === undefined ? {} : { runId: checkpoint.runId, resume: true }),
         ...(options.traceIn === undefined ? {} : { traceIn: options.traceIn }),
         ...(options.traceOut === undefined ? {} : { traceOut: options.traceOut }),
-        ...(options.mode === 'explore' ? { modelProfileId: ports.ports.model.profile.id } : {}),
+        ...(mode === 'explore' ? { modelProfileId: ports.ports.model.profile.id } : {}),
         modelTimeoutMs: options.modelTimeoutMs,
         settleMs: options.settleMs,
         ...(options.foreground
@@ -800,6 +839,7 @@ async function realRun(options: RunOptions): Promise<number> {
     line('skill', outcome.skill.selectedSkillId ?? '(none)');
     line('skillSections', outcome.skill.sectionIds.join(', ') || '(none)');
     line('skillAudit', outcome.skill.auditPath);
+    line('resumedFrom', String(outcome.resumedFrom ?? '(not a resume)'));
 
     return outcome.result.terminal === 'Done' ? 0 : 1;
   } finally {

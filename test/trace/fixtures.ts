@@ -8,6 +8,7 @@ import type { Frame } from '../../src/contracts/device.js';
 import type { BudgetSnapshot, PendingSideEffect, RunCheckpoint } from '../../src/contracts/run.js';
 import type { ModelCallRecord, TraceStep } from '../../src/contracts/trace.js';
 import type { Assertion, AssertionResult } from '../../src/contracts/workflow.js';
+import { ledgerDigest } from '../../src/core/loop/integrity.js';
 import type { AssertionEvaluator, Clock } from '../../src/core/loop/ports.js';
 
 export const CAPTURED_AT = '2026-12-09T00:00:00Z';
@@ -118,7 +119,7 @@ export function makeBudget(overrides: Partial<BudgetSnapshot> = {}): BudgetSnaps
 }
 
 export function makeCheckpoint(overrides: Partial<RunCheckpoint> = {}): RunCheckpoint {
-  return {
+  const checkpoint: RunCheckpoint = {
     runId: 'run-1',
     seq: 7,
     mode: 'rerun',
@@ -126,12 +127,17 @@ export function makeCheckpoint(overrides: Partial<RunCheckpoint> = {}): RunCheck
     workflowRef: { id: 'wf-1', version: '1.0.0', contentHash: 'b'.repeat(64) },
     workflowState: { stepId: 'step-3', attempt: 1, counters: { retries: 1 } },
     ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+    ledgerHash: '0'.repeat(64),
     pendingSideEffects: [],
     budget: makeBudget(),
     envFingerprint: 'env-fingerprint-digest',
     traceSeq: 3,
     createdAt: CAPTURED_AT,
     ...overrides,
+  };
+  return {
+    ...checkpoint,
+    ledgerHash: overrides.ledgerHash ?? ledgerDigest(checkpoint.ledger),
   };
 }
 

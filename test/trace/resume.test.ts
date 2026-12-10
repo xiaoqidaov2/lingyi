@@ -138,8 +138,7 @@ test('rejects an unsupported checkpoint schema version before touching the devic
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
     }),
-    (error) =>
-      error instanceof LingyiError && error.code === ERROR.CONTRACT_SCHEMA_VERSION_UNSUPPORTED,
+    (error) => error instanceof LingyiError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
   );
   assert.equal(captures, 0);
 });
@@ -161,17 +160,82 @@ test('a confirmed side effect no longer blocks resume', async () => {
   assert.equal(resumed.checkpoint, checkpoint);
 });
 
-test('requires at least one entry assertion', async () => {
+test('re-observes even when the run has no entry assertions', async () => {
+  let captures = 0;
+  const resumed = await resumeRun({
+    checkpoint: makeCheckpoint(),
+    entryAssertions: [],
+    clock: new ManualClock(10_000),
+    capture: async () => {
+      captures += 1;
+      return makeFrame();
+    },
+    assertions: new FakeAssertions(true),
+    assertionTimeoutMs: 1000,
+    signal: new AbortController().signal,
+  });
+  assert.equal(captures, 1);
+  assert.deepEqual(resumed.entryAssertionResults, []);
+});
+
+test('refuses a tampered ledger with STORE_CHECKSUM_MISMATCH', async () => {
+  let captures = 0;
+  const checkpoint = makeCheckpoint();
+  checkpoint.ledger.entries.quest = {
+    field: 'quest.stage',
+    value: 'two',
+    source: 'observation',
+    confidence: 'confirmed',
+    stale: false,
+    updatedAt: '2026-12-09T00:00:00Z',
+  };
+
   await assert.rejects(
     resumeRun({
-      checkpoint: makeCheckpoint(),
+      checkpoint,
+      entryAssertions: [],
+      clock: new ManualClock(10_000),
+      capture: async () => {
+        captures += 1;
+        return makeFrame();
+      },
+      assertions: new FakeAssertions(true),
+      assertionTimeoutMs: 1000,
+      signal: new AbortController().signal,
+    }),
+    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+  );
+  assert.equal(captures, 0);
+});
+
+test('refuses a checkpoint whose trace seq does not match the trace file', async () => {
+  await assert.rejects(
+    resumeRun({
+      checkpoint: makeCheckpoint({ traceSeq: 3 }),
       entryAssertions: [],
       clock: new ManualClock(10_000),
       capture: async () => makeFrame(),
       assertions: new FakeAssertions(true),
       assertionTimeoutMs: 1000,
       signal: new AbortController().signal,
+      expectation: { traceSeq: 2 },
     }),
-    (error) => error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    (error) => error instanceof LingyiError && error.code === ERROR.STORE_CHECKSUM_MISMATCH,
+  );
+});
+
+test('refuses a checkpoint recorded for another mode', async () => {
+  await assert.rejects(
+    resumeRun({
+      checkpoint: makeCheckpoint({ mode: 'explore' }),
+      entryAssertions: [],
+      clock: new ManualClock(10_000),
+      capture: async () => makeFrame(),
+      assertions: new FakeAssertions(true),
+      assertionTimeoutMs: 1000,
+      signal: new AbortController().signal,
+      expectation: { mode: 'rerun' },
+    }),
+    (error) => error instanceof LingyiError && error.code === ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
   );
 });

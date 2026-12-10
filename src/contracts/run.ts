@@ -324,6 +324,8 @@ export const runCheckpointSchema = z.strictObject({
     counters: z.record(z.string(), z.number().int()),
   }),
   ledger: stateLedgerSchema,
+  /** sha256 of the canonical ledger; recovery refuses a tampered snapshot (§4.6). */
+  ledgerHash: z.string().regex(/^[0-9a-f]{64}$/, 'expected a lowercase hex sha256'),
   pendingSideEffects: z.array(pendingSideEffectSchema),
   budget: budgetSnapshotSchema,
   /** Fingerprint digest; recovery compares it and re-probes on mismatch (§4.6). */
@@ -388,6 +390,8 @@ export const runStartedEventSchema = z.strictObject({
   modelProfileId: z.string().min(1).optional(),
   budgetPolicy: budgetPolicySchema,
   envFingerprint: envFingerprintSchema,
+  /** Present on a run rebuilt from a checkpoint: last committed Trace seq (§4.6). */
+  resumedFrom: z.number().int().nonnegative().optional(),
 });
 
 export const runStateEventSchema = z.strictObject({

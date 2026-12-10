@@ -110,12 +110,14 @@ export function actionFromTraceStep(step: TraceStep): AgentAction {
 /** 顺序回放一条 Trace 的动作；模型调用恒为 0。 */
 export class TraceReplaySource implements ReplaySource {
   private index = 0;
+  private skip: number;
   private readonly steps: readonly TraceStep[];
   private readonly source: TraceDecisionSource;
 
-  constructor(steps: readonly TraceStep[], source: TraceDecisionSource) {
+  constructor(steps: readonly TraceStep[], source: TraceDecisionSource, skip = 0) {
     this.steps = steps;
     this.source = source;
+    this.skip = Math.max(0, skip);
   }
 
   async next(_args: {
@@ -130,6 +132,11 @@ export class TraceReplaySource implements ReplaySource {
       if (step === undefined) return undefined;
       // 被中断/跳过的步骤没有可作为动作回放的结果，继续下一条。
       if (step.status === 'interrupted' || step.status === 'skipped') continue;
+      // 恢复：已应用的动作不再发第二次（TRD §4.6）。
+      if (this.skip > 0) {
+        this.skip -= 1;
+        continue;
+      }
       return { action: actionFromTraceStep(step), source: this.source };
     }
     return undefined;

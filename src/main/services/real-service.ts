@@ -55,6 +55,7 @@ import type {
   BudgetPolicy,
   BudgetSnapshot,
   PendingSideEffect,
+  RunCheckpoint,
   RunEvent,
   RunProgress,
   RunRequest,
@@ -83,9 +84,11 @@ import type { AssetSummary as StoredAssetSummary } from '../../core/store/asset-
 import { AssetStore } from '../../core/store/asset-store.js';
 import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
 import { SettingsStore } from '../../core/store/settings-store.js';
+import { FileCheckpointStore } from '../../core/trace/checkpoint.js';
 import { FileFrameStore } from '../../core/trace/frame-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
+import { assertCheckpointResumable } from '../../core/trace/resume.js';
 import { FileTraceSink } from '../../core/trace/trace-sink.js';
 import { buildRerunRequest, DEFAULT_RERUN_BUDGET } from '../../core/workflow/runner.js';
 import {
@@ -422,6 +425,10 @@ export type StoredRunExtras = {
   readonly mode: SessionSummary['mode'];
   readonly startedAt: string;
   readonly gameProfileRef: GameProfileRef;
+  /** 本 run 的目标原文；恢复时用它重建请求，避免从会话项猜错（Issue #40）。 */
+  goalText?: string;
+  /** 恢复运行时续接的 Trace 序号（Issue #40）。 */
+  resumedFrom?: number;
   terminated?: {
     readonly terminal: TerminalState;
     readonly reason?: string;
@@ -614,6 +621,8 @@ export type GuiRunExecutorArgs = {
     readonly workflow: Workflow;
     readonly workflowRef: WorkflowRef;
   };
+  /** 从 checkpoint 重建（Issue #40）；组合根据此重新观察并续接预算。 */
+  readonly resume?: RunCheckpoint;
 };
 
 export type GuiRunExecutorResult = {
@@ -728,6 +737,7 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
         budget: args.budget,
         sessionId: args.sessionId,
         runId: args.runId,
+        ...(args.resume === undefined ? {} : { resume: true }),
         modelProfileId: ports.ports.model.profile.id,
         ...(args.config.settleMs === undefined ? {} : { settleMs: args.config.settleMs }),
         ...(args.config.foreground
@@ -791,6 +801,8 @@ type ActiveRun = {
   readonly budget: BudgetPolicy;
   /** 复跑时存在：请求的 goal/断言来自 Workflow，执行体走 replay。 */
   readonly rerun?: { readonly workflow: Workflow; readonly workflowRef: WorkflowRef };
+  /** 从 checkpoint 重建时存在；执行器据此续接账本与预算。 */
+  readonly resume?: RunCheckpoint;
   readonly gate: GuiAuthorizationGate;
   readonly controller: RunController;
   readonly stopActions: (() => void)[];
@@ -1300,6 +1312,8 @@ export class RealGuiService implements GuiService {
     readonly sessionId?: string;
     readonly budget?: BudgetPolicy;
     readonly runId?: string;
+    /** 从该 checkpoint 重建；会话与运行记录必须已经存在（Issue #40）。 */
+    readonly resume?: RunCheckpoint;
   }): Promise<{ acceptance: GoalAcceptance; done: Promise<LoopResult> }> {
     if (input.mode !== 'explore' && input.mode !== 'rerun') {
       throw new LingyiError(
@@ -1308,8 +1322,19 @@ export class RealGuiService implements GuiService {
         { detail: 'unwired' },
       );
     }
+    if (
+      input.resume !== undefined &&
+      (input.runId === undefined || input.sessionId === undefined)
+    ) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        '从 checkpoint 重建需要原 runId 与 sessionId',
+      );
+    }
     const rerun =
-      input.mode === 'rerun' ? await this.requireRerunWorkflow(input.workflowRef) : undefined;
+      input.mode === 'rerun'
+        ? await this.requireRerunWorkflow(input.resume?.workflowRef ?? input.workflowRef)
+        : undefined;
 
     const sessions = await this.loadSessions();
     const config = await this.configOrThrow();
@@ -1321,7 +1346,10 @@ export class RealGuiService implements GuiService {
 
     const runId = input.runId ?? `run-${this.clock.now().toString(36)}-${sequence}`;
     const messageId = `msg-${this.clock.now().toString(36)}-${sequence}`;
-    const startedAt = this.nowIso();
+    const startedAt =
+      input.resume === undefined
+        ? this.nowIso()
+        : (session.runExtras[runId]?.startedAt ?? this.nowIso());
     // 复跑花的是步数而不是 token：没有请求预算时用 rerun 默认，不套 explore 的模型预算。
     const budget = input.budget ?? (rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET);
     const goalText = rerun === undefined ? input.text : rerun.workflow.name;
@@ -1390,6 +1418,7 @@ export class RealGuiService implements GuiService {
       goalAssertions,
       budget,
       ...(rerun === undefined ? {} : { rerun }),
+      ...(input.resume === undefined ? {} : { resume: input.resume }),
       gate,
       controller,
       stopActions: [],
@@ -1397,22 +1426,43 @@ export class RealGuiService implements GuiService {
       tracePath: undefined,
     };
 
-    const updated: StoredSession = {
-      ...session,
-      items: [...session.items, item, card],
-      runs: [...session.runs, { runId, mode: input.mode, startedAt }],
-      runExtras: {
-        ...session.runExtras,
-        [runId]: {
-          sessionId: session.sessionId,
-          mode: input.mode,
-          startedAt,
-          gameProfileRef: config.gameProfileRef,
-        },
-      },
-      lastRun: { runId, at: startedAt },
-      updatedAt: startedAt,
-    };
+    const priorExtras = session.runExtras[runId];
+    const updated: StoredSession =
+      input.resume === undefined
+        ? {
+            ...session,
+            items: [...session.items, item, card],
+            runs: [...session.runs, { runId, mode: input.mode, startedAt }],
+            runExtras: {
+              ...session.runExtras,
+              [runId]: {
+                sessionId: session.sessionId,
+                mode: input.mode,
+                startedAt,
+                gameProfileRef: config.gameProfileRef,
+                goalText,
+              },
+            },
+            lastRun: { runId, at: startedAt },
+            updatedAt: startedAt,
+          }
+        : {
+            ...session,
+            runExtras: {
+              ...session.runExtras,
+              [runId]: {
+                ...(priorExtras ?? {
+                  sessionId: session.sessionId,
+                  mode: input.mode,
+                  startedAt,
+                  gameProfileRef: config.gameProfileRef,
+                }),
+                resumedFrom: input.resume.traceSeq,
+              },
+            },
+            lastRun: { runId, at: this.nowIso() },
+            updatedAt: this.nowIso(),
+          };
     await this.commitSession(updated);
 
     this.activeRuns.set(runId, active);
@@ -1482,6 +1532,7 @@ export class RealGuiService implements GuiService {
       budget: active.budget,
       config: active.config,
       ...(active.rerun === undefined ? {} : { rerun: active.rerun }),
+      ...(active.resume === undefined ? {} : { resume: active.resume }),
       events: {
         emit: (event: RunEvent) => {
           this.emitRunEvent(active.gate, event);
@@ -1664,22 +1715,98 @@ export class RealGuiService implements GuiService {
     return null;
   }
 
-  /** 从暂停点继续；存在待确认副作用时拒绝恢复（`RUN_RESUME_BLOCKED`）。 */
+  /**
+   * 恢复有两种：活跃运行解除暂停锁（`continued`），或进程重启后从磁盘
+   * checkpoint 重建（`rebuilt`）。两者都不在待确认副作用未清除时放行。
+   */
   async resumeRun(
     payload: InvokeRequestOf<'lingyi:run:resume'>,
   ): Promise<InvokeResponseOf<'lingyi:run:resume'>> {
-    const active = await this.activeRunOrThrow(payload.runId);
-    const pending = active.controller.snapshot()?.pendingSideEffects ?? [];
-    if (pending.length > 0) {
-      throw new LingyiError(ERROR.RUN_RESUME_BLOCKED, '存在待确认副作用，恢复被阻断', {
-        detail: pending.map((effect) => effect.stepId).join(','),
-      });
+    const active = this.activeRuns.get(payload.runId);
+    if (active !== undefined) {
+      if (payload.fromCheckpoint === true) {
+        throw new LingyiError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          '运行仍在进行；从 checkpoint 重建前请先停止当前运行',
+        );
+      }
+      const pending = active.controller.snapshot()?.pendingSideEffects ?? [];
+      if (pending.length > 0) {
+        throw new LingyiError(ERROR.RUN_RESUME_BLOCKED, '存在待确认副作用，恢复被阻断', {
+          detail: pending.map((effect) => effect.stepId).join(','),
+        });
+      }
+      const resumed = active.controller.resume();
+      if (!resumed) {
+        throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
+      }
+      return { resumed, pendingSideEffects: [...pending], kind: 'continued' };
     }
-    const resumed = active.controller.resume();
-    if (!resumed) {
+
+    const session = await this.findRunSession(payload.runId);
+    if (session === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在或已被清理');
+    }
+    const extras = session.runExtras[payload.runId];
+    if (extras === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行缺少会话记录，无法重建');
+    }
+    if (extras.terminated !== undefined) {
       throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
     }
-    return { resumed, pendingSideEffects: [...pending] };
+    const checkpoint = await new FileCheckpointStore(this.dataRoot).read(payload.runId);
+    if (checkpoint === null) {
+      throw new LingyiError(
+        ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+        `运行 ${payload.runId} 没有可恢复的 checkpoint`,
+      );
+    }
+    if (checkpoint.mode !== 'explore' && checkpoint.mode !== 'rerun') {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `未接线：${checkpoint.mode} 运行不能从 checkpoint 重建`,
+        { detail: 'unwired' },
+      );
+    }
+    assertCheckpointResumable(checkpoint, {
+      mode: checkpoint.mode,
+      ...(checkpoint.mode === 'rerun' && checkpoint.workflowRef !== undefined
+        ? { workflowRef: checkpoint.workflowRef }
+        : {}),
+    });
+
+    const rerun =
+      checkpoint.mode === 'rerun'
+        ? await this.requireRerunWorkflow(checkpoint.workflowRef)
+        : undefined;
+    const config = await this.configOrThrow();
+    const goal = [...session.items]
+      .reverse()
+      .find(
+        (item): item is Extract<ConversationItem, { kind: 'user_goal' }> =>
+          item.kind === 'user_goal' && item.mode === checkpoint.mode,
+      );
+    const text = extras.goalText ?? goal?.text ?? session.title;
+    const budget = rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET;
+
+    const started = await this.startReserved(() =>
+      this.beginRun({
+        text,
+        mode: checkpoint.mode,
+        sessionId: session.sessionId,
+        budget,
+        runId: payload.runId,
+        resume: checkpoint,
+        ...(rerun === undefined ? {} : { workflowRef: rerun.workflowRef }),
+      }),
+    );
+    void started.done.catch(() => undefined);
+    return {
+      resumed: true,
+      pendingSideEffects: [],
+      kind: 'rebuilt',
+      resumedFrom: checkpoint.traceSeq,
+    };
   }
 
   /* ------------------------------------------------------------------ candidate */

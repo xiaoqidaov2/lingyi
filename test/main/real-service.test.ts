@@ -24,10 +24,12 @@ import type {
   RunState,
 } from '../../src/contracts/run.js';
 import type { Workflow, WorkflowRef } from '../../src/contracts/workflow.js';
+import { ledgerDigest } from '../../src/core/loop/integrity.js';
 import type { Clock, EventSink as LoopEventSink, ProbeOutcome } from '../../src/core/loop/ports.js';
 import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 import { CandidateStore } from '../../src/core/store/candidate-store.js';
+import { FileCheckpointStore } from '../../src/core/trace/checkpoint.js';
 import { MockDevice } from '../../src/device/mock/mock-device.js';
 import type { RecordingOptions, RecordingResult } from '../../src/device/windows/input-recorder.js';
 import { createRouter } from '../../src/main/ipc/router.js';
@@ -575,7 +577,7 @@ test('控制通道：暂停→快照 paused→恢复→纠正→中断→停止'
     assert.equal(reopened.activeRun?.report.state, 'Paused');
 
     const resumeReceipt = await service.resumeRun({ runId });
-    assert.deepEqual(resumeReceipt, { resumed: true, pendingSideEffects: [] });
+    assert.deepEqual(resumeReceipt, { resumed: true, pendingSideEffects: [], kind: 'continued' });
     await resumed.promise;
 
     const correction = await service.correctRun({ runId, text: '先打开设置' });
@@ -687,7 +689,7 @@ test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', as
     cleared.resolve();
     await clearApplied.promise;
     const receipt = await service.resumeRun({ runId });
-    assert.deepEqual(receipt, { resumed: true, pendingSideEffects: [] });
+    assert.deepEqual(receipt, { resumed: true, pendingSideEffects: [], kind: 'continued' });
     await service.stopRun({ runId });
     await service.waitForIdle();
     await service.dispose();
@@ -753,6 +755,90 @@ test('控制通道：没有活跃运行时报明确错误，不回退演示数�
       });
     }
     await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('控制通道：进程重启后从磁盘 checkpoint 重建运行', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const started = Promise.withResolvers<void>();
+    const hangExecutor: GuiRunExecutor = async () => {
+      started.resolve();
+      return await new Promise<never>(() => undefined);
+    };
+    const first = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor: hangExecutor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+    const acceptance = await first.submitGoal({
+      text: '重启后恢复',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    const runId = acceptance.runId;
+    assert.ok(runId);
+    await started.promise;
+    await first.dispose();
+
+    const ledger = { schemaVersion: 1 as const, entries: {}, pendingSideEffects: [] };
+    await new FileCheckpointStore(dataRoot).write({
+      runId,
+      seq: 0,
+      mode: 'explore',
+      schemaVersion: 1,
+      workflowState: { stepId: 'run-start', attempt: 0, counters: { rounds: 0, modelCalls: 0 } },
+      ledger,
+      ledgerHash: ledgerDigest(ledger),
+      pendingSideEffects: [],
+      budget: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+      envFingerprint: 'env-digest',
+      traceSeq: 0,
+      createdAt: new Date(1_700_000_000_000).toISOString(),
+    });
+
+    const seen: GuiRunExecutorArgs[] = [];
+    const resumeExecutor: GuiRunExecutor = async (args) => {
+      seen.push(args);
+      return {
+        result: {
+          runId: args.runId,
+          terminal: 'Done',
+          modelCalls: 0,
+          steps: 4,
+          budget: { stepsUsed: 4, durationMs: 0, tokensUsed: 0, costUsed: null },
+          ledger,
+          pendingSideEffects: [],
+        },
+        tracePath: `traces/${args.runId}/trace.jsonl`,
+      };
+    };
+    const second = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor: resumeExecutor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+    const receipt = await second.resumeRun({ runId });
+    assert.deepEqual(receipt, {
+      resumed: true,
+      pendingSideEffects: [],
+      kind: 'rebuilt',
+      resumedFrom: 0,
+    });
+    await second.waitForIdle();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.runId, runId);
+    assert.equal(seen[0]?.resume?.runId, runId);
+    const session = await second.openSession({ sessionId: acceptance.sessionId });
+    assert.equal(session.items.filter((item) => item.kind === 'user_goal').length, 1);
+    await second.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }
