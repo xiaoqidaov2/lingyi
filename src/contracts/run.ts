@@ -398,6 +398,35 @@ export const runStateEventSchema = z.strictObject({
   reason: z.string().min(1),
 });
 
+export const WINDOW_READINESS_PHASES = ['started', 'settled', 'timeout'] as const;
+
+export const windowReadinessPhaseSchema = z.enum(WINDOW_READINESS_PHASES);
+
+export type WindowReadinessPhase = z.infer<typeof windowReadinessPhaseSchema>;
+
+/**
+ * Cold-start readiness gate (Issue #31). A launched window exists before its
+ * menu is rendered; probing it too early fails with no state change. The gate
+ * waits for the picture to settle structurally and reports three phases:
+ *
+ *   - `started`  — the wait began (elapsedMs 0, polls 0);
+ *   - `settled`  — the criterion held for `quietMs`; probing may start;
+ *   - `timeout`  — the budget ran out. NOT a failure: probing still starts and
+ *                  gives the real verdict; the timeout is what gets recorded.
+ *
+ * A reused window (`launched=false`) emits no event and waits nothing.
+ */
+export const windowReadinessEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('window.readiness'),
+  phase: windowReadinessPhaseSchema,
+  elapsedMs: z.number().int().nonnegative(),
+  /** Screenshots taken by the gate so far (0 in `started`). */
+  polls: z.number().int().nonnegative(),
+  /** The gate's own budget; `timeout` means it was spent. */
+  timeoutMs: z.number().int().positive(),
+});
+
 export const probeCompletedEventSchema = z.strictObject({
   ...baseEventFields,
   type: z.literal('probe.completed'),
@@ -526,12 +555,13 @@ export const runEndedEventSchema = z.strictObject({
 });
 
 /**
- * The 16 events of TRD §4.2. `guard.passed` is not an event here: the guard
+ * The 17 events of TRD §4.2. `guard.passed` is not an event here: the guard
  * outcome rides on `guard.rejected` and `action.dispatched`.
  */
 export const runEventSchema = z.discriminatedUnion('type', [
   runStartedEventSchema,
   runStateEventSchema,
+  windowReadinessEventSchema,
   probeCompletedEventSchema,
   observeCompletedEventSchema,
   decisionReadyEventSchema,

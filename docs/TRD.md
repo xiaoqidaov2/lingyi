@@ -893,6 +893,7 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 |---|---|---|---|
 | `run.started` | `Idle → Probing` | `mode`、`workflowRef`、`modelProfileId`、`budgetPolicy`、`envFingerprint` | `EventSink`（GUI/CLI）、Trace、运行报告 |
 | `run.state` | 每次状态迁移 | `from`、`to`、`reason` | `EventSink`、Trace |
+| `window.readiness` | 冷启动绑定后、探测前 | `phase`（started/settled/timeout）、`elapsedMs`、`polls`、`timeoutMs` | `EventSink`、运行报告、诊断 |
 | `probe.completed` | `Probing → Observing` | `inputMode`、`captureMode`、`cacheHit`、`evidenceRefs` | Trace、资产库缓存、GUI 右栏 |
 | `observe.completed` | `Observing → Deciding` | `frameRef`、`assertions[]`、`ledgerDiff` | Trace、上下文组装、诊断 |
 | `decision.ready` | `Deciding → Guarding` | `source`（model/workflow/human）、`action`、`callId?`、`usage?` | Trace、GUI |
@@ -907,6 +908,21 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 | `model.called` | 每次模型调用 | `purpose`（act/summarize）、`callId`、`latencyMs`、`usage`、`outcome` | 指标、Trace |
 | `budget.updated` | 每轮提交 | `stepsUsed`、`durationMs`、`tokensUsed`、`costUsed` | GUI 右栏、Trace |
 | `run.ended` | 进入终止态 | `terminal`、`reason`、`errorCode`、`reportRef` | `EventSink`、调度器、运行报告 |
+
+**冷启动就绪门（`window.readiness`）**
+
+窗口出现不等于画面可以点击：从「游戏没开」开始的运行，绑定成功时菜单往往还在加载，探测点击拿不到状态变化，只能报 `DEVICE_PROBE_FAILED`。`ensureBoundWindow` 因此在 `launched=true` 时、绑定之后、探测之前加一道就绪门，`launched=false`（复用已有窗口）时不等待、不发事件。
+
+判据不用 `screenshotStable` 的 `stable===true`：菜单背景持续动画，内容哈希永不相等，用它在实测中只会等到超时。改为**结构判据**，由两条同时成立才算就绪：
+
+1. **整版换过屏（至少 2 次）**：启动序列要发生过两次以上整版结构变化（变化格子占比 > 10%）。实测冷启动是「黑屏 → 描边动画 → 公司 logo（静止数秒）→ 黑屏 → 主菜单」，共 3 次；只等安静会在公司 logo 上收工，而那一步点击不会改变任何状态。换屏次数不足时再安静也不判定，宁可等到超时。
+2. **之后安静够久**：连续 1 500 ms 每两帧的变化格子占比 ≤ 2%（淡入淡出会超线并重置计时），且画面不是纯色（亮度极差 < 12 视为黑屏/单色加载页，不可点击）。
+
+网格固定 16×9、每格取平均亮度，与截图分辨率无关；相邻两帧同格亮度差超过 24 记为该格变化。
+
+窗口在启动中还会改客户区（实测绑定时 1920×1065，菜单画好后 1922×1080）。绑定是那一刻的快照，而探测与护栏都用它，几何一旧护栏每轮都判 `window_mode_mismatch`；因此就绪门结束后按真实几何**重绑一次**（尺寸没变不动），结果里的 `rebound` 记录这次重绑。启动中的截图失败（同一几何问题会抛 `DEVICE_GEOMETRY_UNSUPPORTED`）只计数、不判死：`captureErrors` 进结果，探测照常在门后给结论。
+
+预算默认 30 000 ms（`readinessTimeoutMs`）。**超时不是失败**：记 `phase=timeout` 后照常探测，由探测给出真实结论；超时经 `window.readiness` 事件与运行结果的 `readiness` 字段留下，不允许用重试把它掩盖成成功。
 
 ### 4.3 取消与纠正语义
 

@@ -13,6 +13,7 @@ import {
   probeCacheKeyHash,
 } from '../app/probe.js';
 import { StateChangeVerifier } from '../app/probe-verifier.js';
+import type { WindowReadiness } from '../app/readiness.js';
 import type { FrameRef, RunMode } from '../contracts/common.js';
 import type {
   DevicePort,
@@ -125,6 +126,10 @@ export type CompositionResult = {
   readonly request: RunRequest;
   readonly launched: boolean;
   readonly waitedMs: number;
+  /** 冷启动就绪等待；复用已有窗口时为 null。 */
+  readonly readiness: WindowReadiness | null;
+  /** 绑定在就绪后被刷新过（启动中窗口改了几何）。 */
+  readonly rebound: boolean;
   readonly tracePath: string;
   readonly frameRoot: string;
   readonly checkpointRoot: string;
@@ -203,6 +208,8 @@ export async function runComposition(args: {
     );
   }
 
+  // 运行标识先定下来：就绪事件在探测之前发出，也要带同一个 runId。
+  const runId = config.runId ?? nextRunId(ports.clock);
   const bootstrap = await ensureBoundWindow({
     device: ports.device,
     host: ports.host,
@@ -210,9 +217,11 @@ export async function runComposition(args: {
     options: args.launch,
     clock: ports.clock,
     ...(args.sleep === undefined ? {} : { sleep: args.sleep }),
+    events: ports.events,
+    runId,
+    signal: args.signal,
   });
 
-  const runId = config.runId ?? nextRunId(ports.clock);
   const frameRoot = join(config.dataRoot, 'frames');
   const checkpointRoot = join(config.dataRoot, 'checkpoints');
   const frames = new FileFrameStore(frameRoot);
@@ -298,6 +307,8 @@ export async function runComposition(args: {
     request,
     launched: bootstrap.launched,
     waitedMs: bootstrap.waitedMs,
+    readiness: bootstrap.readiness,
+    rebound: bootstrap.rebound,
     tracePath: trace.filePath,
     frameRoot,
     checkpointRoot,
