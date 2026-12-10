@@ -1,0 +1,968 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:452f8197-a0eb-5a8a-b867-d2c687ab03c1",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-10T00:02:52.078Z",
+    "tools": [
+      {
+        "vendor": "lingyi",
+        "name": "scripts/build/compliance.mjs",
+        "version": "1"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:npm/lingyi@0.1.0",
+      "name": "lingyi",
+      "version": "0.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:commit",
+          "value": "c00c7b268635cf5f0f8f6b185ddad6e56d4bf61d"
+        },
+        {
+          "name": "lingyi:electron",
+          "value": "45.6.1"
+        },
+        {
+          "name": "lingyi:maaFramework",
+          "value": "5.14.2"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "framework",
+      "bom-ref": "pkg:npm/electron@45.6.1",
+      "name": "electron",
+      "version": "45.6.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:npm/electron@45.6.1"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/zod@4.6.7",
+      "name": "zod",
+      "version": "4.6.7",
+      "purl": "pkg:npm/zod@4.6.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "83c5b60f6914e9af2e9ed734e777d7d6e5412b333bcaa0315bfdf3c24f37fba472176f9228eb95f9cd30043854c335753da19aa66647fab99c5333dffb7086c2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/colinhacks/zod.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/partial-json@0.1.7",
+      "name": "partial-json",
+      "version": "0.1.7",
+      "purl": "pkg:npm/partial-json@0.1.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "363bffe7d8476a891bfe14548dc7b71ddbf5db077ad0cb4cf59e4e9669fe9de85ed100c0b11b516c93ef27467dd53bac1744ae65122f9ccf92e25e8420ff2578"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/promplate/partial-json-parser-js"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/openai@7.59.0",
+      "name": "openai",
+      "version": "7.59.0",
+      "purl": "pkg:npm/openai@7.59.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "c0f60a2642cf14474d276b538528388c4d4fb6cbf85f7bbc83c2c8beed10cff50886c29e0b397bdeb978f0fb50b0356b24bfe4bb49625ceb1bc9dd93b11b0f27"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "github:openai/openai-node"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40maaxyz/maa-node@5.14.2",
+      "name": "@maaxyz/maa-node",
+      "version": "5.14.2",
+      "purl": "pkg:npm/%40maaxyz/maa-node@5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "298497158bce622edb42b6670602981ae9eaf0b7b04c96c698bfc655d4b59b0e47f15367cc5141e3573d2373d71840211bd6642d50e3c6617de1a89c913d5358"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "compliance/overrides.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/MaaXYZ/MaaFramework.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40maaxyz/maa-node-win32-x64@5.14.2",
+      "name": "@maaxyz/maa-node-win32-x64",
+      "version": "5.14.2",
+      "purl": "pkg:npm/%40maaxyz/maa-node-win32-x64@5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "8ffacc463f19bd2df65b87ec8a34223d32329bcdec08a6be86b5eded3a7decb03d10d25f1b1f21f1b4d2b7b31adcb3a72627cf9b8fc5b2171b68a7be1a5e9acb"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "compliance/overrides.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/MaaXYZ/MaaFramework.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40earendil-works/pi-ai@1.8.0",
+      "name": "@earendil-works/pi-ai",
+      "version": "1.8.0",
+      "purl": "pkg:npm/%40earendil-works/pi-ai@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "a6226077c45ca05e00986076c075dd79f09aec446e6bd6e09d36534c935a11f8224edf10de601cbd55926af124e37fd2f561b9f252bc3b7e914c9b72e841540f"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/earendil-works/pi.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40earendil-works/pi-schema@1.8.0",
+      "name": "@earendil-works/pi-schema",
+      "version": "1.8.0",
+      "purl": "pkg:npm/%40earendil-works/pi-schema@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "44ca91be56c25088530c177d265aa9cabd989f4edc0e772ad021867b0a2b64fdc873f32f12ca449caeb36eef8ab42cc83b98df549dc926a0c52025173a2ed062"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/earendil-works/pi.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40earendil-works/pi-telemetry@1.8.0",
+      "name": "@earendil-works/pi-telemetry",
+      "version": "1.8.0",
+      "purl": "pkg:npm/%40earendil-works/pi-telemetry@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "8ea0d20350d7492ef305d5d019910d8ea6ecf5a1b4a61e2eaa3b82cdc62a3e6601509880a27b4552f8d31f8e0c09be13747adfe09b23020fafe4987a3120d38c"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/earendil-works/pi.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/react@19.3.1",
+      "name": "react",
+      "version": "19.3.1",
+      "purl": "pkg:npm/react@19.3.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "40d85676dee7ae05565901b9f10b86b004778efdc76dee266f8bf3ef0d9cb271dabdc89926075ad423cd6a5745e9e571bfdd2e7778d45e92a51cbebd80edfccb"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/react-dom@19.3.1",
+      "name": "react-dom",
+      "version": "19.3.1",
+      "purl": "pkg:npm/react-dom@19.3.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "6346c0473e77961102d4d302012b34fe3f9f681ff3aaddd1f21a6f8357bcfbad59549e142f451d0b87016d77d931c22e86b7e07882d32def9978109abd03ed29"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:fastdeploy_ppocr_maa.dll",
+      "name": "fastdeploy_ppocr_maa.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "dc05e0c6ddd97252c3ffe74a578297d128dd864de605ade2c21af05d4f827397"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/fastdeploy_ppocr_maa.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaAdbControlUnit.dll",
+      "name": "MaaAdbControlUnit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "52b6ff772246a9fa8c040e5e071497aa0b1720b7281353a981aed50a6f056ca7"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAdbControlUnit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaAgentClient.dll",
+      "name": "MaaAgentClient.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "673a632b5f97fe4670eb2d83993b1fffefc9ef7db8e4eb4aeeaa3f7f094bdbd9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentClient.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaAgentServer.dll",
+      "name": "MaaAgentServer.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9cf596ac2eb04082f895cbab462b9e199e10982304c77ef98ba2ed1b2e0f1e1c"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentServer.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaCustomControlUnit.dll",
+      "name": "MaaCustomControlUnit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "75b1661bb9bc3c39ff2713ca96b5047971a8fd203ea04fa44cc6e2f243c065d7"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaCustomControlUnit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaFramework.dll",
+      "name": "MaaFramework.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaGamepadControlUnit.dll",
+      "name": "MaaGamepadControlUnit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f5b4db2bcea1bd087884a66d4c83f8f262ec8693af9b48cdfe3e12b12b0e5609"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaGamepadControlUnit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaNode.node",
+      "name": "MaaNode.node",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f97cd1dd7207e62e97e3bfa0bf8899114e90a83bc33a235dff41b64886344cab"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaNodeServer.node",
+      "name": "MaaNodeServer.node",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cce039739a18e564a8b9e1d7b5e67ad7da0ac27e0f2048aecc2d13105ef1351c"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNodeServer.node"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaRecordControlUnit.dll",
+      "name": "MaaRecordControlUnit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fa62a6a78af486e10b366c04c1bf0107f55c6a7ea012f7dc5f103494d68b7d2d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaRecordControlUnit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaReplayControlUnit.dll",
+      "name": "MaaReplayControlUnit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a88579da747770aee4bf0d513704786090dbceeb506a9e9c2eec46a9fbe7f2d7"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaReplayControlUnit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaToolkit.dll",
+      "name": "MaaToolkit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "21ec108e24affe10eba083e6f3f5b3d92abb3a5ff510f82290a38e269ba23d12"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaToolkit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaUtils.dll",
+      "name": "MaaUtils.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fc40044dd8ed9d502cc19edac7808a72aaf16ef6c299f8bc6693094d635c6f17"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaUtils.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaWin32ControlUnit.dll",
+      "name": "MaaWin32ControlUnit.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "711e3cc1e835fb5c987f6cf1cb34e7e1a4e8045e22ff96e56984b9c64a9c969d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaWin32ControlUnit.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:onnxruntime_maa.dll",
+      "name": "onnxruntime_maa.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "57194b62a8c03e180ce311bbe9b2be4824b7bc95cf72a951602bb8cfa925b7f3"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/onnxruntime_maa.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:opencv_world4_maa.dll",
+      "name": "opencv_world4_maa.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9912a1f359b3a94e30d738aa5ed02cdfa3d805405f88432c26bea34b16cf6f8e"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/opencv_world4_maa.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:MaaPluginDemo.dll",
+      "name": "MaaPluginDemo.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7cae7cd39fc70fa50e528a4b474513cd2612948be94833c5c20feeafd27c5946"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/plugins/MaaPluginDemo.dll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "lingyi:native:ViGEmClient.dll",
+      "name": "ViGEmClient.dll",
+      "version": "5.14.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2bf0cb1d809039573c922737d298a1653d4dbc61408060ff45a9bcfde82e97d2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "MaaFramework"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/ViGEmClient.dll"
+        }
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "lingyi:ocr:det.onnx",
+      "name": "det.onnx",
+      "version": "ppocr_v3-zh_cn",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "92290f6e259d7fb3966ec87e8c781204e8afed2c88a4cd32fd01c12ca3aeaca9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "PP-OCRv3 models (MaaCommonAssets)"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/maa/ocr/det.onnx"
+        }
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "lingyi:ocr:keys.txt",
+      "name": "keys.txt",
+      "version": "ppocr_v3-zh_cn",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "28b2362ad4ab2dc38769aa72feb535e3a9ddb3fd2a7585a05920e6393b1dc7f7"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "PP-OCRv3 models (MaaCommonAssets)"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/maa/ocr/keys.txt"
+        }
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "lingyi:ocr:rec.onnx",
+      "name": "rec.onnx",
+      "version": "ppocr_v3-zh_cn",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1b4492733ea1c53319f42df2d26a30203425dddb445c9db786d0735189aa6e6b"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:group",
+          "value": "PP-OCRv3 models (MaaCommonAssets)"
+        },
+        {
+          "name": "lingyi:path",
+          "value": "resources/maa/ocr/rec.onnx"
+        }
+      ]
+    }
+  ]
+}

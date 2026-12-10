@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "product": "灵弈 (LingYi)",
+  "version": "0.1.0",
+  "commit": "c00c7b268635cf5f0f8f6b185ddad6e56d4bf61d",
+  "commitShort": "c00c7b2",
+  "branch": "feat/g4-compliance",
+  "sourceState": "modified",
+  "builtAt": "2026-12-10T00:02:52.078Z",
+  "toolchain": {
+    "node": "v25.8.0",
+    "electron": "45.6.1",
+    "electronBuilder": "26.18.0",
+    "maaBinding": "5.14.2",
+    "maaFramework": "5.14.2",
+    "piAi": "1.8.0"
+  },
+  "lockfileSha256": "8699e5f908a8333bb43acd28768ef2baab6e7eec158d323f99288b50d0dc5377",
+  "runtimePackages": [
+    {
+      "name": "zod",
+      "version": "4.6.7",
+      "license": "MIT"
+    },
+    {
+      "name": "partial-json",
+      "version": "0.1.7",
+      "license": "MIT"
+    },
+    {
+      "name": "openai",
+      "version": "7.59.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "@maaxyz/maa-node",
+      "version": "5.14.2",
+      "license": "LGPL-3.0"
+    },
+    {
+      "name": "@maaxyz/maa-node-win32-x64",
+      "version": "5.14.2",
+      "license": "LGPL-3.0"
+    },
+    {
+      "name": "@earendil-works/pi-ai",
+      "version": "1.8.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@earendil-works/pi-schema",
+      "version": "1.8.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@earendil-works/pi-telemetry",
+      "version": "1.8.0",
+      "license": "MIT"
+    }
+  ],
+  "nativeFiles": [
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/fastdeploy_ppocr_maa.dll",
+      "bytes": 1169920,
+      "sha256": "dc05e0c6ddd97252c3ffe74a578297d128dd864de605ade2c21af05d4f827397"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAdbControlUnit.dll",
+      "bytes": 792064,
+      "sha256": "52b6ff772246a9fa8c040e5e071497aa0b1720b7281353a981aed50a6f056ca7"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentClient.dll",
+      "bytes": 1226240,
+      "sha256": "673a632b5f97fe4670eb2d83993b1fffefc9ef7db8e4eb4aeeaa3f7f094bdbd9"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentServer.dll",
+      "bytes": 1383936,
+      "sha256": "9cf596ac2eb04082f895cbab462b9e199e10982304c77ef98ba2ed1b2e0f1e1c"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaCustomControlUnit.dll",
+      "bytes": 315392,
+      "sha256": "75b1661bb9bc3c39ff2713ca96b5047971a8fd203ea04fa44cc6e2f243c065d7"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll",
+      "bytes": 2565120,
+      "sha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaGamepadControlUnit.dll",
+      "bytes": 350208,
+      "sha256": "f5b4db2bcea1bd087884a66d4c83f8f262ec8693af9b48cdfe3e12b12b0e5609"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node",
+      "bytes": 1060864,
+      "sha256": "f97cd1dd7207e62e97e3bfa0bf8899114e90a83bc33a235dff41b64886344cab"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNodeServer.node",
+      "bytes": 1003008,
+      "sha256": "cce039739a18e564a8b9e1d7b5e67ad7da0ac27e0f2048aecc2d13105ef1351c"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaRecordControlUnit.dll",
+      "bytes": 341504,
+      "sha256": "fa62a6a78af486e10b366c04c1bf0107f55c6a7ea012f7dc5f103494d68b7d2d"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaReplayControlUnit.dll",
+      "bytes": 401920,
+      "sha256": "a88579da747770aee4bf0d513704786090dbceeb506a9e9c2eec46a9fbe7f2d7"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaToolkit.dll",
+      "bytes": 558592,
+      "sha256": "21ec108e24affe10eba083e6f3f5b3d92abb3a5ff510f82290a38e269ba23d12"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaUtils.dll",
+      "bytes": 632832,
+      "sha256": "fc40044dd8ed9d502cc19edac7808a72aaf16ef6c299f8bc6693094d635c6f17"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaWin32ControlUnit.dll",
+      "bytes": 752640,
+      "sha256": "711e3cc1e835fb5c987f6cf1cb34e7e1a4e8045e22ff96e56984b9c64a9c969d"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/onnxruntime_maa.dll",
+      "bytes": 18998272,
+      "sha256": "57194b62a8c03e180ce311bbe9b2be4824b7bc95cf72a951602bb8cfa925b7f3"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/opencv_world4_maa.dll",
+      "bytes": 13624320,
+      "sha256": "9912a1f359b3a94e30d738aa5ed02cdfa3d805405f88432c26bea34b16cf6f8e"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/plugins/MaaPluginDemo.dll",
+      "bytes": 9728,
+      "sha256": "7cae7cd39fc70fa50e528a4b474513cd2612948be94833c5c20feeafd27c5946"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/ViGEmClient.dll",
+      "bytes": 130048,
+      "sha256": "2bf0cb1d809039573c922737d298a1653d4dbc61408060ff45a9bcfde82e97d2"
+    }
+  ],
+  "nativeTotalBytes": 45316608,
+  "runtimeAssets": [
+    {
+      "path": "resources/maa/ocr/det.onnx",
+      "bytes": 2423224,
+      "sha256": "92290f6e259d7fb3966ec87e8c781204e8afed2c88a4cd32fd01c12ca3aeaca9"
+    },
+    {
+      "path": "resources/maa/ocr/keys.txt",
+      "bytes": 26249,
+      "sha256": "28b2362ad4ab2dc38769aa72feb535e3a9ddb3fd2a7585a05920e6393b1dc7f7"
+    },
+    {
+      "path": "resources/maa/ocr/rec.onnx",
+      "bytes": 10654332,
+      "sha256": "1b4492733ea1c53319f42df2d26a30203425dddb445c9db786d0735189aa6e6b"
+    }
+  ],
+  "complianceFiles": [
+    "LICENSES/GPL-3.0.txt",
+    "LICENSES/LGPL-3.0.txt",
+    "LICENSES/Apache-2.0.txt",
+    "LICENSES.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LGPL-COMPLIANCE.json",
+    "LGPL-COMPLIANCE.md",
+    "SBOM.json",
+    "BUILD-INFO.json"
+  ]
+}

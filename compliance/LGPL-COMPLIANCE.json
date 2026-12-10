@@ -1,134 +1,266 @@
 {
-  "schemaVersion": 1,
-  "recordId": "lingyi-lgpl-g0-draft",
-  "status": "draft",
-  "stage": "G0",
-  "recordedAt": "2026-12-08T17:56:00.000Z",
-  "reviewedBy": "MausBot",
-  "note": "G0 草案：字段齐全、结论可复核。替换与重新链接验证在 G0 只登记路径，实做在 G4（TRD §6.6、§8.8）。",
-
+  "schemaVersion": 2,
+  "recordId": "lingyi-lgpl-g4",
+  "status": "final",
+  "stage": "G4",
+  "recordedAt": "2026-12-10T00:02:52.078Z",
+  "reviewedBy": "测试发布工程师",
+  "note": "G4 记录：文件哈希与 BUILD-INFO.json 同源；替换验证由 scripts/accept/replace-check.mjs 在打包产物上执行。",
   "component": {
     "name": "MaaFramework",
     "upstream": "https://github.com/MaaXYZ/MaaFramework",
     "license": "LGPL-3.0",
-    "licenseEvidence": "GitHub license API 对 MaaXYZ/MaaFramework 报告 LGPL-3.0；npm 包未声明 license 字段、未附 LICENSE 文件，因此按上游认定。",
+    "licenseEvidence": "GitHub license API 对 MaaXYZ/MaaFramework 报告 LGPL-3.0；npm 包未声明 license 字段、未附 LICENSE 文件，因此按上游认定（compliance/overrides.json）。",
     "distributedAs": "bundled_binary",
     "integrationForm": "dynamic_link",
-    "loadPath": "node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node 通过 @maaxyz/maa-node 的 N-API 绑定加载；MaaFramework.dll 及同级 DLL 以动态库形式被该原生模块依赖。",
+    "loadPath": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node 通过 N-API 加载；MaaFramework.dll 及同级 DLL 由该原生模块动态加载。单一规范路径，无回退查找。",
     "staticLinking": false,
     "processModel": "in_process",
-    "processModelNote": "G0 采用主进程内原生绑定（TRD §6.11-1 待决项按 MausBot 裁定取简化侧）；utilityProcess 宿主推迟到 G1 有 Electron 壳时再拆，届时本条须更新为 utility_process 并重跑 G0-6/G0-7。"
+    "processModelNote": "Electron 主进程内原生绑定。DLL 是独立文件，替换不需要重新编译灵弈。"
   },
-
-  "versions": {
-    "bindingPackage": { "name": "@maaxyz/maa-node", "version": "5.14.2" },
-    "platformPackage": { "name": "@maaxyz/maa-node-win32-x64", "version": "5.14.2" },
-    "maaFramework": "v5.14.2",
-    "anchoredAt": "2026-12-08",
-    "anchorEvidence": "docs/g0-evidence/G0-4.json；运行时 Global.version 与 version_from_macro 均为 v5.14.2，四段可读。",
-    "upgradePolicy": "版本锁定后不追随上游最新版；升级必须重跑输入/截图探测、窗口状态恢复、完整性级别门与 LGPL 记录（TRD §8.9A）。"
+  "maaVersion": {
+    "value": "5.14.2",
+    "bindingPackage": {
+      "name": "@maaxyz/maa-node",
+      "version": "5.14.2"
+    },
+    "platformPackage": {
+      "name": "@maaxyz/maa-node-win32-x64",
+      "version": "5.14.2"
+    },
+    "sourceTag": "v5.14.2",
+    "evidence": "打包冒烟读取运行时 Global.version；见 replacementVerification 的 smoke 结果。"
   },
-
-  "files": {
-    "manifest": "compliance/maa-files.json",
-    "count": 20,
-    "totalBytes": 63842496,
-    "sha256Algorithm": "sha256",
-    "note": "逐文件哈希见 compliance/maa-files.json；发布时必须与实际安装包内文件逐一比对，不一致即发布失败。"
+  "distributedFiles": [
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/fastdeploy_ppocr_maa.dll",
+      "bytes": 1169920,
+      "sha256": "dc05e0c6ddd97252c3ffe74a578297d128dd864de605ade2c21af05d4f827397"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAdbControlUnit.dll",
+      "bytes": 792064,
+      "sha256": "52b6ff772246a9fa8c040e5e071497aa0b1720b7281353a981aed50a6f056ca7"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentClient.dll",
+      "bytes": 1226240,
+      "sha256": "673a632b5f97fe4670eb2d83993b1fffefc9ef7db8e4eb4aeeaa3f7f094bdbd9"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaAgentServer.dll",
+      "bytes": 1383936,
+      "sha256": "9cf596ac2eb04082f895cbab462b9e199e10982304c77ef98ba2ed1b2e0f1e1c"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaCustomControlUnit.dll",
+      "bytes": 315392,
+      "sha256": "75b1661bb9bc3c39ff2713ca96b5047971a8fd203ea04fa44cc6e2f243c065d7"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll",
+      "bytes": 2565120,
+      "sha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaGamepadControlUnit.dll",
+      "bytes": 350208,
+      "sha256": "f5b4db2bcea1bd087884a66d4c83f8f262ec8693af9b48cdfe3e12b12b0e5609"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNode.node",
+      "bytes": 1060864,
+      "sha256": "f97cd1dd7207e62e97e3bfa0bf8899114e90a83bc33a235dff41b64886344cab"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaNodeServer.node",
+      "bytes": 1003008,
+      "sha256": "cce039739a18e564a8b9e1d7b5e67ad7da0ac27e0f2048aecc2d13105ef1351c"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaRecordControlUnit.dll",
+      "bytes": 341504,
+      "sha256": "fa62a6a78af486e10b366c04c1bf0107f55c6a7ea012f7dc5f103494d68b7d2d"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaReplayControlUnit.dll",
+      "bytes": 401920,
+      "sha256": "a88579da747770aee4bf0d513704786090dbceeb506a9e9c2eec46a9fbe7f2d7"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaToolkit.dll",
+      "bytes": 558592,
+      "sha256": "21ec108e24affe10eba083e6f3f5b3d92abb3a5ff510f82290a38e269ba23d12"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaUtils.dll",
+      "bytes": 632832,
+      "sha256": "fc40044dd8ed9d502cc19edac7808a72aaf16ef6c299f8bc6693094d635c6f17"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaWin32ControlUnit.dll",
+      "bytes": 752640,
+      "sha256": "711e3cc1e835fb5c987f6cf1cb34e7e1a4e8045e22ff96e56984b9c64a9c969d"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/onnxruntime_maa.dll",
+      "bytes": 18998272,
+      "sha256": "57194b62a8c03e180ce311bbe9b2be4824b7bc95cf72a951602bb8cfa925b7f3"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/opencv_world4_maa.dll",
+      "bytes": 13624320,
+      "sha256": "9912a1f359b3a94e30d738aa5ed02cdfa3d805405f88432c26bea34b16cf6f8e"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/plugins/MaaPluginDemo.dll",
+      "bytes": 9728,
+      "sha256": "7cae7cd39fc70fa50e528a4b474513cd2612948be94833c5c20feeafd27c5946"
+    },
+    {
+      "path": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/ViGEmClient.dll",
+      "bytes": 130048,
+      "sha256": "2bf0cb1d809039573c922737d298a1653d4dbc61408060ff45a9bcfde82e97d2"
+    }
+  ],
+  "distributedTotalBytes": 45316608,
+  "modified": {
+    "value": false,
+    "detail": "灵弈未修改 MaaFramework 源码或二进制；未打补丁、未重编译。"
   },
-
+  "distributionPath": "bundled_binary",
+  "integrationForm": "dynamic_link",
+  "lgplSection4Path": {
+    "choice": "4d1",
+    "reason": "DLL 以共享库机制动态链接（Windows DLL），用户可用接口兼容的同版本 DLL 替换；灵弈不静态链接 MaaFramework，也不阻止替换。"
+  },
+  "declarations": {
+    "prominentNotice": {
+      "present": true,
+      "location": "THIRD_PARTY_NOTICES.md（安装包根目录）与 resources/maa/README.md",
+      "text": "灵弈使用 MaaFramework v5.14.2，受 GNU LGPL-3.0 约束；许可证全文见 LICENSES/LGPL-3.0.txt。"
+    },
+    "licenseTexts": {
+      "gpl": {
+        "required": true,
+        "path": "LICENSES/GPL-3.0.txt",
+        "present": true
+      },
+      "lgpl": {
+        "required": true,
+        "path": "LICENSES/LGPL-3.0.txt",
+        "present": true
+      },
+      "apache": {
+        "required": true,
+        "path": "LICENSES/Apache-2.0.txt",
+        "present": true
+      }
+    },
+    "interfaceCopyright": {
+      "applicable": false,
+      "present": false,
+      "note": "运行界面未显示任何版权声明，故 PRD §14“界面版权声明须含 Maa 版权与许可证位置”的条件不触发；安装包根目录随附完整声明与许可证文本。"
+    },
+    "modificationAndReverseEngineering": "灵弈条款不限制接收者修改 MaaFramework 部分，也不限制为调试该修改而进行逆向工程。",
+    "installationInformation": {
+      "applicable": false,
+      "reason": "LGPL-3.0 §4 的 Installation Information 要求针对 User Product 中的 GPL 部分；灵弈不随包分发 GPL-3.0 覆盖的 User Product 组件。"
+    }
+  },
+  "sourceProvision": {
+    "method": "written_offer",
+    "exactVersion": "v5.14.2",
+    "tarball": "https://github.com/MaaXYZ/MaaFramework/archive/refs/tags/v5.14.2.tar.gz",
+    "tag": "https://github.com/MaaXYZ/MaaFramework/tree/v5.14.2",
+    "buildInstructions": "上游仓库该标签的 CMake 工程与 docs/ 构建文档；灵弈未附加补丁，未修改构建脚本。",
+    "location": "THIRD_PARTY_NOTICES.md",
+    "present": true,
+    "note": "bundled_binary 明确承担源码提供义务；要约只指向精确版本 v5.14.2，不指向 latest。"
+  },
+  "replacementVerification": {
+    "status": "passed",
+    "evidence": "compliance/replacement-verification.json",
+    "performedAt": "2026-12-10T00:02:47.420Z",
+    "operator": "测试发布工程师",
+    "originalSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",
+    "replacementSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",
+    "beforeSmokeExitCode": 0,
+    "afterReplaceSmokeExitCode": 0,
+    "corruptSmokeExitCode": 1,
+    "restoredSmokeExitCode": 0,
+    "conclusion": "passed"
+  },
+  "thirdPartyComponents": [
+    {
+      "name": "ONNX Runtime",
+      "file": "onnxruntime_maa.dll",
+      "license": "MIT",
+      "source": "https://github.com/microsoft/onnxruntime"
+    },
+    {
+      "name": "OpenCV",
+      "file": "opencv_world4_maa.dll",
+      "license": "Apache-2.0",
+      "source": "https://github.com/opencv/opencv"
+    },
+    {
+      "name": "FastDeploy / PP-OCR",
+      "file": "fastdeploy_ppocr_maa.dll",
+      "license": "Apache-2.0",
+      "source": "https://github.com/PaddlePaddle/FastDeploy"
+    },
+    {
+      "name": "ViGEmClient",
+      "file": "ViGEmClient.dll",
+      "license": "MIT",
+      "source": "https://github.com/nefarius/ViGEmClient"
+    },
+    {
+      "name": "PP-OCRv3 models",
+      "files": [
+        "det.onnx",
+        "keys.txt",
+        "rec.onnx"
+      ],
+      "license": "Apache-2.0",
+      "source": "https://github.com/MaaXYZ/MaaCommonAssets"
+    }
+  ],
   "exclusions": [
     {
       "file": "DirectML.dll",
-      "bytes": 18527776,
       "reason": "GPU 推理加速组件，非 MaaFramework 运行必需；分发会引入额外许可与体积负担。",
-      "action": "打包时排除；scripts/check/directml.mjs 在 release 作业中强制校验不存在。",
-      "enforcement": "automated",
-      "verifiedAt": "2026-12-08",
-      "verifiedBy": "scripts/check/directml.mjs 扫描 dist 通过"
+      "action": "打包时排除；scripts/check/directml.mjs 与 pilot 复核不存在。",
+      "enforcement": "automated"
     }
   ],
-
-  "sourceObligations": {
-    "lgplText": {
-      "required": true,
-      "location": "LICENSES/LGPL-3.0.txt",
-      "present": false,
-      "action": "G4 前落入仓库与安装包"
-    },
-    "gplText": {
-      "required": true,
-      "location": "LICENSES/GPL-3.0.txt",
-      "present": false,
-      "reason": "LGPL-3.0 以 GPL-3.0 为基础，须同时提供。",
-      "action": "G4 前落入仓库与安装包"
-    },
-    "correspondingSource": {
-      "required": true,
-      "method": "written_offer",
-      "detail": "随包提供 MaaFramework v5.14.2 对应源码的书面要约，或直接提供源码归档。",
-      "location": "THIRD_PARTY_NOTICES.md 中列明要约文本与获取方式",
-      "present": false,
-      "action": "G4 前完成"
-    },
-    "modifications": {
-      "modified": false,
-      "detail": "灵弈未修改 MaaFramework 源码或二进制；仅通过其公开 N-API 绑定调用。"
-    }
-  },
-
-  "replaceability": {
-    "required": true,
-    "claim": "用户可用接口兼容的同版本二进制替换随包 DLL。",
-    "path": {
-      "bundleLayout": "resources/maa/",
-      "loaderResolution": "单一规范加载路径；不从多处回退查找",
-      "documented": false
-    },
-    "verification": {
-      "relink": { "status": "deferred_to_g4", "reason": "G0 无安装包，无法在真实打包产物上验证替换。" },
-      "replaceTest": { "status": "deferred_to_g4", "reason": "同上。" },
-      "integrityCheckBlocksReplacement": false,
-      "integrityCheckNote": "灵弈不对随包 DLL 做完整性校验，替换不会被自身机制阻断。"
-    }
-  },
-
-  "g0Conclusion": {
-    "verdict": "conditional_pass",
-    "reason": "字段齐全、结论可复核，满足 G0-8 的「草案可复核」判据；许可文本、源码要约与替换验证尚未落盘，均为 G4 前置。",
-    "blockingForG4": [
-      "LICENSES/LGPL-3.0.txt 与 LICENSES/GPL-3.0.txt 未落盘",
-      "对应源码的书面要约未写入 THIRD_PARTY_NOTICES.md",
-      "resources/maa/ 打包布局与单一加载路径未实现",
-      "替换与重新链接验证未执行"
-    ],
-    "notBlockingForG0": [
-      "Electron 打包（G0-6）",
-      "设备宿主崩溃捕获（G0-7）"
-    ]
-  },
-
   "openQuestions": [
     {
       "id": "lgpl-1",
       "question": "onnxruntime_maa.dll 与 opencv_world4_maa.dll 是 MaaFramework 的定制构建还是上游发行版？",
       "impact": "若是定制构建，源码义务范围扩大到这两个组件的构建脚本与补丁。",
-      "action": "G4 前向上游确认构建来源并记录。",
-      "owner": "法务合规 + MausBot"
+      "status": "open",
+      "note": "按 MaaFramework 官方 Windows 包内构建产物记录；未取得上游逐项构建说明前不作更强声明。"
     },
     {
       "id": "lgpl-2",
       "question": "ViGEmClient.dll 的许可是否与 LGPL-3.0 兼容？",
       "impact": "首版不使用手柄控制单元，但该 DLL 随包分发。",
-      "action": "确认许可；若不兼容或不必要，打包时与 DirectML.dll 一并排除。",
-      "owner": "法务合规"
+      "status": "closed",
+      "resolution": "ViGEmClient 上游为 MIT，与 LGPL-3.0 兼容。"
     },
     {
       "id": "lgpl-3",
       "question": "fastdeploy_ppocr_maa.dll 内的 OCR 模型权重是否受额外许可约束？",
       "impact": "断言引擎依赖 OCR，模型许可可能限制再分发。",
-      "action": "G1 断言引擎落地前确认，并在 THIRD_PARTY_NOTICES 记录。",
-      "owner": "法务合规 + 技能编译器工程师"
+      "status": "closed",
+      "resolution": "模型来自 MaaCommonAssets（MIT）的 ppocr_v3/zh_cn，底层 PaddleOCR PP-OCRv3 为 Apache-2.0；随包分发并记录哈希。"
     }
-  ]
+  ],
+  "conclusion": {
+    "verdict": "pass",
+    "reason": "许可证文本、源码书面要约、逐文件哈希与替换验证齐全。",
+    "legalReview": "工程合规记录，不替代发布前法律复核；PRD §17 最终许可证仍待首次公开发布前确认。"
+  }
 }

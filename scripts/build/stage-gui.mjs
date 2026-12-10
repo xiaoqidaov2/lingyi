@@ -16,21 +16,10 @@
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import { RUNTIME_PACKAGES as PACKAGES } from './runtime-packages.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const stage = path.join(repoRoot, 'dist-pack');
-
-/** 运行时会被加载的生产包；渲染进程的 React 已打进 dist/renderer/app.js。 */
-const PACKAGES = [
-  'zod',
-  'partial-json',
-  'openai',
-  '@maaxyz/maa-node',
-  '@maaxyz/maa-node-win32-x64',
-  '@earendil-works/pi-ai',
-  '@earendil-works/pi-schema',
-  '@earendil-works/pi-telemetry',
-];
 
 async function main() {
   await rm(stage, { recursive: true, force: true });
