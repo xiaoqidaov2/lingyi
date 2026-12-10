@@ -31,6 +31,11 @@ nsis:
   deleteAppDataOnUninstall: false
 # TRD §8.7 安装包清单：许可证全文、声明、LGPL 记录、SBOM、BUILD-INFO 放在安装根目录。
 extraFiles:
+  # 项目自身的许可证与声明放在安装根目录（与 compliance/ 生成物并列）。
+  - from: LICENSE
+    to: LICENSE
+  - from: NOTICE
+    to: NOTICE
   - from: compliance/LICENSES
     to: LICENSES
   - from: compliance/LICENSES.md
