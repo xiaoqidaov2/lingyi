@@ -109,7 +109,15 @@ node scripts/accept/replace-check.mjs
 
 ## 6. CI
 
-推分支后只查一次 `gh run list`，不等待、不轮询。结果：（待回填）
+推分支后只查一次 `gh run list --branch feat/g4-compliance --limit 5`（2026-12-10T00:22Z）：
+
+```text
+in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g4-compliance   push   48439163134
+```
+
+按约定不等待、不轮询，因此本记录不声称 CI 已绿；Windows 与 Ubuntu 两条 matrix
+作业的最终状态以该 run 的 GitHub Actions 页面为准。该 run 覆盖 `d01c35b`（全部代码
+与合规产物）；其后仅文档改动。
 
 ## 7. 未关闭风险
 
