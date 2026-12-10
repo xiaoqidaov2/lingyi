@@ -46,13 +46,14 @@ set LINGYI_OCR_MODELS=D:\models\ppocr
 
 ## 模板
 
-模板放在 `resources/templates/<templateId>.png`（默认目录；工厂可传 `templatesDir`）。文件名去掉 `.png` 就是 `templateId`，启动时逐个 `Resource.override_image(templateId, pngBytes)` 注册；模板识别与特征识别共用这套名字。
+模板放在 `<dataRoot>/templates/<templateId>.png` 或 `<cwd>/resources/templates/<templateId>.png`。文件名去掉 `.png` 就是 `templateId`，启动时逐个 `Resource.override_image(templateId, pngBytes)` 注册；模板识别与特征识别共用这套名字。
 
+- 用 `lingyi template add|crop|list|remove` 管理数据根模板：`add` 校验 PNG 与尺寸（8×8–512×512），同 id 同内容幂等、不同内容拒绝（`SKILL_VERSION_CONFLICT`）；`crop` 从整帧 PNG 按 `x,y,w,h` 像素裁一块并重编码，只依赖 `node:zlib`。
 - 目录不存在 = 没有模板；模板请求带未知 id 会抛 `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `template_not_registered`，错误文本列出已注册的 id。
 - PNG 读取失败或 `override_image` 失败会中止工厂，抛 `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `template_load_failed`。
 - 子目录不递归；只收 `.png`（大小写不敏感）。
 
-`resources/templates` 是用户资产目录，可提交自己的模板；本仓库只保留 `.gitkeep`。
+`resources/templates` 是随仓库提交的默认资产目录；数据根模板优先加载（见下节目录解析）。
 
 ## 错误语义
 
@@ -119,7 +120,7 @@ OCR 文本与窗口设置一致；同一张截图裁出的模板 TemplateMatch �
 `src/cli/composition.ts` 是唯一装配识别引擎的地方：
 
 - `RecognizerChoice = 'none' | 'maa'`；`createCliPorts` 缺省 `maa`，只有测试或显式 `--recognizer none` 才用 `NoRecognition`。`none` 不会加载原生模块。
-- `createRecognizer(choice)` 通过运行时工厂构造：模板根默认 `<cwd>/resources/templates`，OCR 模型目录优先 `LINGYI_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`；两者都解析成绝对路径。测试用 `runtimeFactory` 注入假运行时，不加载 `@maaxyz/maa-node`。
+- `createRecognizer(choice)` 通过运行时工厂构造：模板根优先显式 `templatesDir`，其次 `<dataRoot>/templates`（目录存在时），最后 `<cwd>/resources/templates`；OCR 模型目录优先 `LINGYI_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`；两者都解析成绝对路径。测试用 `runtimeFactory` 注入假运行时，不加载 `@maaxyz/maa-node`。
 - CLI 真实运行默认 `--recognizer maa`。OCR 模型缺失或加载失败时，运行开始前抛 `DEVICE_RECOGNITION_MODEL_MISSING`（detail 为 `ocr_model_missing` 或 `ocr_model_load_failed`），不会静默退回 `none`，也不会先启动游戏。
 - `--dry-run` 打印识别就绪状态：`choice`、`templatesDir`、已注册模板、`ocrModelDir`、`ocr`（`ready` 或 `MISSING — <原因>`）与可选值 `maa, none`。预检只报告，不因模型缺失而失败。
 - 识别运行时随 `CliPorts.close()` 释放（先 `device.dispose()`，finally 里 `dispose()` 识别运行时）；CLI 在运行的 `finally` 里调用 `close()`，原生 Tasker/Resource 不跨运行泄漏。
@@ -128,4 +129,4 @@ GUI 的真实执行器与 CLI 共用 `createCliPorts`；它当前显式传自己
 
 `createMaaRecognitionRuntime()` 返回 `{ recognizer, templateIds, templatesDir, ocrModelDir, ocrReady, ocrUnavailableDetail, ocrUnavailableMessage, dispose }`。`dispose()` 幂等，先 `Tasker.destroy()` 再 `Resource.destroy()`。
 
-`templatesDir` / `ocrModelDir` 缺省相对 `process.cwd()`；打包后的应用应显式传入安装目录或用户数据目录下的绝对路径。
+`templatesDir` / `ocrModelDir` 缺省相对 `process.cwd()`；CLI 会优先使用 `<dataRoot>/templates`（存在时），打包后的应用应显式传入安装目录或用户数据目录下的绝对路径。
