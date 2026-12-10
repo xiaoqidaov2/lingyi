@@ -1195,6 +1195,13 @@ select {
   white-space: nowrap;
 }
 
+/* 首帧落盘前目标窗口还没到前台：整行提示，避免被当成已稳定录制。 */
+.recording-hint {
+  flex-basis: 100%;
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+}
+
 /* ----------------------------------------------------- workflow picker */
 
 .workflow-picker {

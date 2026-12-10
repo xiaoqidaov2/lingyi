@@ -263,6 +263,7 @@ export const T = {
     retryStop: '重试停止',
     dismiss: '关闭',
     steps: '{steps} 步 · {actions} 个动作',
+    startingHint: '录制已开始：请先切到目标窗口；首帧落盘前的操作可能不会被记录。',
     failedWithCode: '错误码 {code}：{message}',
     noCode: '未知',
     statusLost: '录制已受理，但主进程没有报告活跃录制；请检查窗口绑定后重试。',
