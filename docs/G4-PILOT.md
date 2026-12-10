@@ -1,7 +1,8 @@
 # G4 试点发布验收（Pilot）
 
-基线：`origin/main` = `c00c7b2`。本记录对应分支 `feat/g4-compliance`，所有数字来自
-本机实际执行；未执行的项明确标为未执行，不用推断值填充。
+基线：`origin/main` = `08b949f`（2026-12-10）。§1–§5 是本轮第一次打包（分支
+`feat/g4-compliance`，基线 `c00c7b2`）的实测记录，原样保留并标注为历史；当前状态以 §8 为准。
+所有数字来自本机实际执行；未执行的项明确标为未执行，不用推断值填充。
 
 环境：Windows 11 专业工作站版 10.0.26300（x64）；Node v25.8.0；Electron 45.6.1；
 MaaFramework 5.14.2；游戏 Slay the Spire 2 v0.107.1（Godot，Vulkan）。
@@ -19,8 +20,8 @@ GUI 暂存 → electron-builder `--dir` → DirectML/asar 检查 → `replace-ch
 
 | 项 | 结果 |
 |---|---|
-| 分支 / 提交 | `feat/g4-compliance` / `f42c177`（合规产物在下一提交落库） |
-| `npm run verify` | 通过：lint、typecheck、边界、DirectML、故障矩阵、**592/592** 测试 |
+| 分支 / 提交（历史） | `feat/g4-compliance` / `f42c177`（合规产物在下一提交落库） |
+| `npm run verify`（历史） | 通过：lint、typecheck、边界、DirectML、故障矩阵、**592/592** 测试 |
 | NSIS 安装包 | `lingyi-0.1.0-setup.exe` · 147,872,715 bytes · sha256 `143e2d6fa70e9e70649a45f54d5d9da6b795a89c795354af94b5a80ddb05df07` |
 | `win-unpacked` 冒烟 | exit 0，Maa 5.14.2 |
 | DirectML.dll | 不存在 |
@@ -138,12 +139,15 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 - LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。
 - 上游未给出 `onnxruntime_maa.dll` / `opencv_world4_maa.dll` 的逐项构建说明。
 
-## 8. 最终验收（2026-12-10，`main` 15793bf）
+## 8. 最终验收（2026-12-10，`main` 08b949f）
 
+- 基线：`origin/main` = `08b949f`；`15793bf` 合入 pilot 重试，`08b949f` 之后只改文档。
 - `npm run verify`：**675 + 3 测试全过**（lint / 三份 typecheck / boundaries / DirectML / fault-matrix）。
-- `npm run package`：exit 0；NSIS 安装包生成；`check:ocr` 在前；SBOM 32 components；
-  `replace-check` replace→0 / corrupt→1 / restore→0。
+- `npm run package`：exit 0；源码 `f5d93fe`、合规记录 `5c76118`；NSIS 安装包 `lingyi-0.1.0-setup.exe` 147.9 MB；
+  `check:ocr` 在前；SBOM 32 components；`replace-check` replace→0 / corrupt→1 / restore→0。
 - 冷启动 `accept:pilot`（游戏未运行，attempt 1 无重试）：**21 PASS · 0 FAIL · 0 SKIP**，
   `launched=true`、readiness settled 15.9 s / 89 次轮询 / 4 次换屏、OCR 0.996、1 步 1 次模型调用、$0.00049。
-- pilot 重试逻辑已改为「先杀游戏、再冷启动」，并强制实测了重试分支（attempt 2 launched=true → Done）；
-- 主树 CI：`5c76118` 双平台 success；`15793bf` 的 run 在验收时仍在跑，未等待。
+- pilot 重试逻辑已改为「先杀游戏、再冷启动」，并强制实测了重试分支（attempt 2 launched=true → Done）。
+- CI：`08b949f`、`15793bf`、`5c76118` 的 `ci` 均为 Windows + Ubuntu 双平台 success（2026-12-10 用 `gh run list` 核实）。
+- 仍余：仅 Windows 11 本机安装走查，Windows 10 干净机/虚拟机未验；LGPL 记录需法务复核；
+  GUI 录制入口未接 `record`（CLI 录制已用被动钩子）；拖拽不录；部分动作 replay 报 `TRACE_INSUFFICIENT`。

@@ -155,16 +155,18 @@ G0 的其余 9 项是真实的——真实游戏窗口、真实截图、真实�
 
 ### G1：仍是"能跑，但认不出东西"
 
-| 项 | 状态 | 落点 |
+| 项 | 2026-12-09 状态 | 落点（2026-12-10 复核） |
 |---|---|---|
 | OCR / 模板 / 元素 / 颜色断言 | **恒为 miss** | `src/cli/composition.ts:265` `NoRecognition` 按 kind 全返回 `hit:false`；组合根硬编码 `recognizer: 'none'`（`real-service.ts:515`） |
-| 录制 / 复跑 | **未接线** | `real-service.ts:652` 非 `explore` 直接抛；组合根只装配 `mode: 'explore'` |
-| 纠正 / 暂停 / 恢复 | **未接线** | `real-service.ts:909/920/924` 显式抛「未接线」 |
-| 中断步骤 | **未接线** | `RunController.cancelStepRequested` 没有被 `runLoop` 消费 |
+| 录制 / 复跑 | **未接线** | 2026-12-09：`real-service.ts:652` 非 `explore` 直接抛，组合根只装配 `mode: 'explore'`。2026-12-10 现状：GUI `beginExploreRun` 仍只接受 `explore`（`real-service.ts:834`）；CLI `lingyi record` 已用被动输入钩子（`docs/RECORDING.md`） |
+| 纠正 / 暂停 / 恢复 | **未接线** | 2026-12-09：`real-service.ts:909/920/924` 显式抛「未接线」。2026-12-10 现状：`correctRun`（`real-service.ts:1140`）、`pauseRun`（`:1165`）、`resumeRun`（`:1174`）已接活动运行控制器 |
+| 中断步骤 | **未接线** | 2026-12-09：`RunController.cancelStepRequested` 没有被 `runLoop` 消费。2026-12-10 现状：`interruptStep`（`real-service.ts:1157`）调用 `controller.cancelStep({ immediate: true })`，循环在安全点消费 |
 | 运行中 `run:snapshot` | **不可能诚实实现** | `RunReport` 只有结束态字段（terminal/envFingerprint/traceRef） |
 | 调度器 | **未接 GUI** | `listSchedules()` 返回 `[]`；没有创建/存储入口 |
 | 授权事件顺序 | **顺序反了** | 循环在拿到授权决定之后才发 `authorization.required`，GUI 授权门重复的那条按 `authId` 丢弃 |
 | 后置帧 | **本次已补** | `loop.ts` 改走 `screenshotStable`，`VerifyResult.frameStability` 透出判定 |
+
+2026-12-10 复核补充：窗口选择器已接线——`src/renderer/App.tsx:407` 调用 `lingyi:capability:listWindows`，服务端实现在 `real-service.ts:1388`。
 
 **为什么"识别恒 miss"是最严重的一条**：PRD §3.1 的验收写的是"能自己看画面找牌/找按钮"。
 现在的真实链路只有模型看图 + 像素断言。也就是说，模板、OCR、元素这三类断言写进技能里都只会失败，
