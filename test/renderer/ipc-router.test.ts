@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ERROR } from '../../src/contracts/errors.js';
+import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import {
   INVOKE_CHANNELS,
   IPC_INVOKE_CHANNELS,
   parseInvokeResult,
 } from '../../src/contracts/ipc.js';
-import { assertChannelCoverage, createRouter } from '../../src/main/ipc/router.js';
+import { assertChannelCoverage, createRouter, type Router } from '../../src/main/ipc/router.js';
 import { validateInvokeRequest, validateInvokeResponse } from '../../src/main/ipc/validate.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
+import type { GuiService } from '../../src/main/services/gui-service.js';
 
 /**
  * IPC 入口/出口校验（TRD §7.2、Issue #14 验收「主进程 IPC 入口出口都过 Zod」）。
@@ -23,6 +24,15 @@ function makeRouter(): ReturnType<typeof createRouter> {
   });
   return createRouter({
     service,
+    register: () => undefined,
+    log: () => undefined,
+  });
+}
+
+/** 只 stub 被测通道需要的方法；路由只按通道取方法，不校验服务完整性。 */
+function routerWithService(service: Partial<GuiService>): Router {
+  return createRouter({
+    service: service as GuiService,
     register: () => undefined,
     log: () => undefined,
   });
@@ -125,6 +135,44 @@ test('出口：服务抛出的契约错误码原样透传，消息不含堆栈',
     payload: { candidateId: 'cand-01', acknowledgedBadges: ['not_golden_validated'] },
   });
   assert.equal((publish as { ok: boolean }).ok, true);
+});
+
+test('出口：带 detail "unwired" 的契约错误把中文说明与 detail 原样带回渲染层', async () => {
+  const message = '未接线：缺少 gui-runtime.json。';
+  const router = routerWithService({
+    stopRun: async () => {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, message, { detail: 'unwired' });
+    },
+  });
+  const result = await router.dispatch('lingyi:run:stop', {
+    requestId: 'u1',
+    payload: { runId: 'run-01' },
+  });
+  assert.deepEqual(result, {
+    requestId: 'u1',
+    ok: false,
+    code: ERROR.CONTRACT_PARAM_INVALID,
+    message,
+    detail: 'unwired',
+  });
+});
+
+test('出口：未标记 detail 的服务错误不外泄原文，仍返回通用文案', async () => {
+  const router = routerWithService({
+    stopRun: async () => {
+      throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '内部细节 C:\\secret');
+    },
+  });
+  const result = await router.dispatch('lingyi:run:stop', {
+    requestId: 'u2',
+    payload: { runId: 'run-01' },
+  });
+  assert.deepEqual(result, {
+    requestId: 'u2',
+    ok: false,
+    code: ERROR.IPC_INTERNAL_ERROR,
+    message: '处理请求时出错，请打开日志',
+  });
 });
 
 test('validateInvokeRequest 直接拒绝非法通道名（不匹配命名规则）', () => {

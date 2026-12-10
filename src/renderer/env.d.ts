@@ -1,4 +1,4 @@
-import type { EventChannelName, InvokeChannelName } from '../../contracts/ipc.js';
+import type { EventChannelName, InvokeChannelName } from '../contracts/ipc.js';
 
 /**
  * preload 暴露的渲染进程 API（TRD §7.1）：只有白名单 invoke 与两个事件订阅，
