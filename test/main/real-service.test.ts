@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { PolicyAuthorizationGate } from '../../src/app/authorization.js';
 import type { CliPorts, CompositionResult, RecognitionSummary } from '../../src/cli/composition.js';
 import type {
@@ -29,7 +31,11 @@ import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 import { CandidateStore } from '../../src/core/store/candidate-store.js';
 import { MockDevice } from '../../src/device/mock/mock-device.js';
-import type { RecordingOptions, RecordingResult } from '../../src/device/windows/input-recorder.js';
+import {
+  createPowerShellHookLauncher,
+  type RecordingOptions,
+  type RecordingResult,
+} from '../../src/device/windows/input-recorder.js';
 import { createRouter } from '../../src/main/ipc/router.js';
 import { createGuiService } from '../../src/main/services/create-service.js';
 import { demoCandidateView } from '../../src/main/services/demo-fixtures.js';
@@ -37,12 +43,14 @@ import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import {
   createGuiRunExecutor,
+  defaultHookScript,
   type GuiRunExecutor,
   type GuiRunExecutorArgs,
   type GuiRunExecutorResult,
   type GuiRuntimeConfig,
   loadGuiRuntimeConfig,
   RealGuiService,
+  resolveDefaultHookScript,
 } from '../../src/main/services/real-service.js';
 import { RunEventBroker } from '../../src/main/services/run-broker.js';
 import { clickStep, labelAssertion, makeWorkflow } from '../workflow/support.js';
@@ -1618,4 +1626,117 @@ test('录制：goal:submit mode=record 不再报未接线，返回受理、无 r
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }
+});
+
+/* ------------------------------------------- 录制钩子脚本（安装包 extraResources） */
+
+test('钩子脚本：安装包 resources 里有 hook.ps1 时优先用它', () => {
+  const resourcesPath = path.join('C:\\', 'Program Files', '灵弈', 'resources');
+  const packaged = path.join(resourcesPath, 'input-hook', 'hook.ps1');
+  const asked: string[] = [];
+  const chosen = resolveDefaultHookScript(resourcesPath, import.meta.url, (candidate) => {
+    asked.push(candidate);
+    return candidate === packaged;
+  });
+  assert.deepEqual(asked, [packaged], '先看安装包位置，且只看一个候选');
+  assert.equal(chosen, packaged);
+});
+
+test('钩子脚本：安装包 resources 里没有脚本时回退仓库相对路径', () => {
+  // 编译产物在 <repo>/dist/src/main/services，往上四层才是仓库根。
+  const appRoot = path.join('C:\\', 'repo');
+  const moduleUrl = pathToFileURL(
+    path.join(appRoot, 'dist', 'src', 'main', 'services', 'real-service.js'),
+  ).href;
+  const chosen = resolveDefaultHookScript(
+    path.join(appRoot, 'dist-gui', 'win-unpacked', 'resources'),
+    moduleUrl,
+    () => false,
+  );
+  assert.equal(chosen, path.join(appRoot, 'resources', 'input-hook', 'hook.ps1'));
+});
+
+test('钩子脚本：没有 resourcesPath（CLI/开发树）时回退仓库相对路径', () => {
+  const appRoot = path.join('C:\\', 'repo');
+  const moduleUrl = pathToFileURL(
+    path.join(appRoot, 'dist', 'src', 'main', 'services', 'real-service.js'),
+  ).href;
+  assert.equal(
+    resolveDefaultHookScript(undefined, moduleUrl, () => {
+      throw new Error('没有 resourcesPath 时不该去探测安装包路径');
+    }),
+    path.join(appRoot, 'resources', 'input-hook', 'hook.ps1'),
+  );
+});
+
+test('钩子脚本：默认路径在仓库里真实存在（回退不是死路径）', () => {
+  const resolved = defaultHookScript();
+  assert.ok(path.isAbsolute(resolved));
+  assert.equal(existsSync(resolved), true, `默认钩子脚本应存在：${resolved}`);
+});
+
+test('钩子脚本：安装包候选按真实文件系统判断，存在才用', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'lingyi-hook-res-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const moduleUrl = pathToFileURL(
+    path.join(root, 'dist', 'src', 'main', 'services', 'real-service.js'),
+  ).href;
+  // 空 resources 目录：回退仓库相对路径。
+  assert.equal(
+    resolveDefaultHookScript(root, moduleUrl),
+    path.join(root, 'resources', 'input-hook', 'hook.ps1'),
+  );
+  // 放进真的 hook.ps1：安装包候选胜出（走缺省的 fs.existsSync，不注入替身）。
+  await mkdir(path.join(root, 'input-hook'), { recursive: true });
+  await writeFile(path.join(root, 'input-hook', 'hook.ps1'), '# test hook\n', 'utf8');
+  assert.equal(
+    resolveDefaultHookScript(root, moduleUrl),
+    path.join(root, 'input-hook', 'hook.ps1'),
+  );
+});
+
+test('钩子脚本：路径不存在时启动器显式失败，不静默回退', async () => {
+  const launcher = createPowerShellHookLauncher({
+    scriptPath: path.join(tmpdir(), 'lingyi-no-such-hook-family', 'hook.ps1'),
+  });
+  await assert.rejects(
+    launcher({
+      pid: 4,
+      hwndHex: '0x2a',
+      outFile: path.join(tmpdir(), 'lingyi-no-such-hook-family', 'events.jsonl'),
+      stopFile: path.join(tmpdir(), 'lingyi-no-such-hook-family', 'stop.txt'),
+      parentPid: 8,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LingyiError);
+      assert.equal(error.code, ERROR.ENVIRONMENT_UNSUPPORTED);
+      assert.equal(error.detail, 'input_hook_unavailable');
+      assert.match(error.message, /lingyi-no-such-hook-family/);
+      return true;
+    },
+  );
+});
+
+test('钩子脚本：含引号与 & 的路径按单个字面参数处理，不经 shell', async () => {
+  // 名字里带引号和 &：若被拼进 shell 命令行，这两样会被解释掉；这里要求它原样
+  // 出现在「找不到脚本」的错误里，即 spawn 的 argv 里它是一条完整路径。
+  const hostile = path.join(tmpdir(), 'lingyi-hook "quoted" & echo pwned', 'hook.ps1');
+  const launcher = createPowerShellHookLauncher({ scriptPath: hostile });
+  await assert.rejects(
+    launcher({
+      pid: 4,
+      hwndHex: '0x2a',
+      outFile: path.join(tmpdir(), 'out.jsonl'),
+      stopFile: path.join(tmpdir(), 'stop.txt'),
+      parentPid: 8,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LingyiError);
+      assert.equal(error.detail, 'input_hook_unavailable');
+      assert.equal(error.message.includes(path.resolve(hostile)), true);
+      // 原生 access 的 ENOENT：说明路径没被 shell 展开，也没生成子进程。
+      assert.equal((error.cause as NodeJS.ErrnoException | undefined)?.code, 'ENOENT');
+      return true;
+    },
+  );
 });

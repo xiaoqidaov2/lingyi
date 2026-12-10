@@ -17,6 +17,20 @@ lingyi record --executable <path> --game-profile <file> --data-root <dir> [--out
 4. 每个动作（点击 / 按键 / 等待）前后各截一帧，帧进内容寻址存储；动作写成 `TraceStep`。
 5. 停止时产出 `trace.jsonl`（逐条动作，回放用）与 `trace.json`（完整 Trace，编译用）。
 
+## 钩子脚本的位置
+
+录制靠 `hook.ps1`（PowerShell 5.1 + 内联 C# 的低级输入钩子）。主进程按顺序找它：
+
+1. **安装版**：`<安装目录>\resources\input-hook\hook.ps1`——`electron-builder.yml` 的
+   `extraResources` 把脚本打进 `process.resourcesPath` 下的 `input-hook/`；
+2. **开发树 / CLI**：`<仓库根>\resources\input-hook\hook.ps1`。
+
+安装包里只带脚本；`record-target.exe` 是端到端验收用的编译产物（已 gitignore），不进包。
+安装包候选只在文件真实存在时才选它，否则回退仓库路径；两处都没有时 `record` 以
+`ENVIRONMENT_UNSUPPORTED/input_hook_unavailable` 失败并打印它在找的路径。换钩子不需要
+重装：直接替换 `<安装目录>\resources\input-hook\hook.ps1` 即可，`--hook` /
+`LINGYI_INPUT_HOOK` 仍可覆盖两者。
+
 ## 使用步骤
 
 ```powershell

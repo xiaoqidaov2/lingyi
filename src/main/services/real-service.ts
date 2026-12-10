@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { access, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -833,10 +834,39 @@ type DevicePortLike = Pick<
   screenshotStable?(options?: StableScreenshotOptions): Promise<StableFrame>;
 };
 
-/** `<repo>/resources/input-hook/hook.ps1`；`dist/src/main/services` 往上四层是仓库根。 */
-const DEFAULT_HOOK_SCRIPT = fileURLToPath(
-  new URL('../../../../resources/input-hook/hook.ps1', import.meta.url),
-);
+/** 默认钩子脚本：安装包 `<resourcesPath>/input-hook/hook.ps1` 优先，否则仓库副本。
+ *
+ * 安装包候选只在文件真实存在时才选：打包环境里 `resourcesPath` 也可能指向没有钩子
+ * 的目录，这时回退仓库路径，让启动器的 `access` 检查报出准确的缺失路径。
+ *
+ * `moduleUrl` 是调用方模块的 URL；`dist/src/main/services` 往上四层是仓库根。
+ * `exists` 只为测试注入，缺省用同步的 `fs.existsSync`（同一进程内只解析一次）。
+ */
+export function resolveDefaultHookScript(
+  resourcesPath: string | undefined,
+  moduleUrl: string | URL,
+  exists: (candidate: string) => boolean = existsSync,
+): string {
+  if (resourcesPath !== undefined && resourcesPath.length > 0) {
+    const packaged = path.join(resourcesPath, 'input-hook', 'hook.ps1');
+    if (exists(packaged)) return packaged;
+  }
+  return fileURLToPath(new URL('../../../../resources/input-hook/hook.ps1', moduleUrl));
+}
+
+/** Electron 主进程有 `process.resourcesPath`；纯 Node（CLI、测试）没有。 */
+function packagedResourcesPath(): string | undefined {
+  const value = (process as NodeJS.Process & { readonly resourcesPath?: unknown }).resourcesPath;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+let defaultHookScriptResolved: string | undefined;
+
+/** 本进程的默认钩子脚本；`resourcesPath` 在进程生命周期内不变，解析一次即可。 */
+export function defaultHookScript(): string {
+  defaultHookScriptResolved ??= resolveDefaultHookScript(packagedResourcesPath(), import.meta.url);
+  return defaultHookScriptResolved;
+}
 
 /** 已结束录制的记忆条数：够界面刷新，又不会随会话永久堆积。 */
 const RECORD_RESULT_LIMIT = 20;
@@ -1190,7 +1220,7 @@ export class RealGuiService implements GuiService {
       openFrames: (dir) => new FileFrameStore(dir),
       openStepSink: (filePath) => FileTraceSink.open(filePath),
       launcher: createPowerShellHookLauncher({
-        scriptPath: this.recordingSeams.hookScript ?? DEFAULT_HOOK_SCRIPT,
+        scriptPath: this.recordingSeams.hookScript ?? defaultHookScript(),
       }),
       onStarted: (control) => startedControl.resolve(control),
     };

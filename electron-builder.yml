@@ -58,3 +58,7 @@ extraResources:
     to: maa
   - from: resources/templates
     to: templates
+  # 人工录制钩子：安装版从这里加载（主进程优先 <resourcesPath>/input-hook/hook.ps1）。
+  # 只带脚本：record-target.exe 是验收用编译产物（gitignore），不进包。
+  - from: resources/input-hook/hook.ps1
+    to: input-hook/hook.ps1
