@@ -6,7 +6,7 @@
 | ----------------------------------- | --------------------------- | ------------------------------------------------------ | ---------------------------- | -------- |
 | **Pi** `@earendil-works/pi-ai`      | MIT                         | 多 provider 统一 API、鉴权、成本统计、会话中途 handoff | `act()` 动作解析、Agent 循环 | 1.8.0    |
 | **MaaFramework**                    | LGPL-3.0（动态链接）        | Windows/Android 设备控制、截图、模板匹配、任务流水线   | 设备接口适配、拟人化封装     | 最新稳定 |
-| **maactl**（Maa 的 Node CLI）       | 跟随 Maa                    | 命令行驱动 Maa 控制器                                  | 进程封装                     | 0.5.0    |
+| **maactl**（Maa 的 Node CLI）       | 跟随 Maa                    | 未采用；改用 `@maaxyz/maa-node` 原生绑定               | —                            | —        |
 | **Voyager / skill library（学术）** | MIT                         | skill 库的设计语义：可组合、带前置条件、可增长         | 编译、验证、注册表           | —        |
 | **ok-script**                       | Apache-2.0 + Commons Clause | **只读参考**，不可复用代码                             | —                            | —        |
 | **MAS**                             | 闭源                        | 只参考产品形态（一句话→宏→回放）                       | —                            | —        |
@@ -17,7 +17,7 @@
 | 不写                             | 用                               |
 | -------------------------------- | -------------------------------- |
 | 自建多厂商模型客户端             | Pi                               |
-| Win32 截图 / SendInput、ADB 控制 | MaaFramework 控制器（经 maactl） |
+| Win32 截图 / SendInput、ADB 控制 | MaaFramework 控制器（经 `@maaxyz/maa-node`） |
 | OCR / 模板匹配                   | MaaFramework 自带能力            |
 | 脚本市场 / 计费                  | 暂不做                           |
 
@@ -32,6 +32,6 @@
 
 ## 依赖引入顺序
 
-1. 先装 Pi，`src/model/pi.mjs` 直接包它。
+1. 先装 Pi，`src/model/port.ts` 与 `runtime.ts` 直接包它。
 2. 再评估 MaaFramework 现有控制器能否覆盖截图+点击；能覆盖就删掉手写版。
 3. skill 层没有现成实现，自己做（这是本项目唯一的自研价值）。

@@ -80,11 +80,11 @@
 | 模型发现与选择 | **有（本轮新写）** | `src/model/runtime.ts`，`GET {base}/models` |
 | 模型调用（OpenAI 兼容） | **有（本轮新写）** | `src/model/port.ts` |
 | 配置与凭据 | **有（本轮新写）** | `src/model/config.ts` |
-| **组合根（把各层接成可运行程序）** | 缺 | 现在各层只能各自测，接不起来 |
+| **组合根（把各层接成可运行程序）** | **有** | `src/app/bootstrap.ts` 与 `src/cli/composition.ts`；`test/app/bootstrap.test.ts`、`test/cli/composition.test.ts` |
 
 ## 2. 结论
 
-缺的是 **A 的文件内容搜索**、**C 的子任务**、**D 的跨运行长期记忆**、**G 的组合根**。B 的通用执行能力与 E 对它的约束在本轮已落地。
+缺的是 **A 的文件内容搜索**、**C 的子任务**、**D 的跨运行长期记忆**。B 的通用执行能力与 E 对它的约束在本轮已落地，G 的组合根已接通。
 
 游戏动作集没错，但它是第二层。第一层是「能用这台电脑」——启动程序、跑命令、读写文件、在任意窗口上按键。没有第一层，第二层永远是靠人喂到指定界面的玩具。
 
@@ -125,6 +125,6 @@
 
 1. 模型层（本轮已写）——让 agent 真的能被模型驱动。
 2. 通用执行层前四个动作：`launchApp`、`shell`、`readFile`、`writeFile`（含路径围栏与命令约束）。**已完成**：九个动作全部实现，护栏两项预检接线，`test/device/host-actions.test.ts` 与 `test/loop/host-guard.test.ts` 覆盖。
-3. 组合根：一个能真正跑起来的入口（模型 + 设备 + 循环 + 授权）。
-4. 系统级输入：`osClick` / `osKey`。**执行器已实现**（前台授权回调），待组合根注入授权。
+3. 组合根：一个能真正跑起来的入口（模型 + 设备 + 循环 + 授权）。**已完成**：`src/app/bootstrap.ts`、`src/cli/composition.ts` 与 `test/app/bootstrap.test.ts`、`test/cli/composition.test.ts`。
+4. 系统级输入：`osClick` / `osKey`。**执行器已实现**（前台授权回调），但组合根构造 `WindowsHost` 时未注入 `foregroundConsent`，两项仍会拒绝前台输入。
 5. 子任务与长期记忆。

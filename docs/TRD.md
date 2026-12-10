@@ -618,6 +618,8 @@ type RunReport = {
 
 首版必须提供设置与调度写入口：GUI 与 CLI 共用同一应用服务，写操作经 schema 校验、权限确认与审计。密钥不经 IPC 返回明文；GUI/CLI 通过操作系统凭据接口写入或删除，配置只保存凭据引用。
 
+实现状态（2026-12-10）：`lingyi:asset:*` 与 `lingyi:settings:*` 只读通道、以及设置写入口尚未实现；当前 GUI 首版按 §7.10A 移除了资产/版本/日志/设置入口。调度写入口 `lingyi:schedule:create` / `lingyi:schedule:cancel` 已实现。
+
 ### 3.13 报告契约
 
 ```ts
