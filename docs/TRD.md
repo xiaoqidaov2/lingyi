@@ -1333,7 +1333,7 @@ type HistoryLayer = {
 1. **来源**：轮次边界只取 `StoredSession.items` 的 `user_goal` 与 `agent_conclusion`；`agent_progress`、`card`、`system_notice`、`user_correction` 属于界面上下文，不进历史。按 item 顺序配对：每个 `user_goal` 开启一轮，其后第一条 `agent_conclusion` 结束该轮。
 2. **范围**：当前运行的 `user_goal` 及其后的 items 排除，只取之前的已结束轮次；当前目标只出现在“当前 user”消息里。
 3. **数量**：默认保留最近 3 轮，更早轮次压成 `summary`。
-4. **证据派生**：用该轮的 `session.runExtras[runId].tracePath` 读 Trace，取 `TraceStep.toolResult.summary` 的最后 ≤6 条，每条压到 200 字符，作为 `HistoryTurn.evidence`；`done` 的 `action.reason` 记入 `closingReason`。这是“第 2 轮引用第 1 轮读到的内容”的唯一来源——读取结果本身仍在 artifact，历史只带摘要。Trace 缺失时 `evidence=[]`，不编造。
+4. **证据派生**：用该轮的 `session.runExtras[runId].terminated.tracePath` 读 Trace，取 `TraceStep.toolResult.summary` 的最后 ≤6 条，每条压到 200 字符，作为 `HistoryTurn.evidence`；`done` 的 `action.reason` 记入 `closingReason`。这是“第 2 轮引用第 1 轮读到的内容”的唯一来源——读取结果本身仍在 artifact，历史只带摘要。Trace 缺失时 `evidence=[]`，不编造。
 5. **先摘要、再裁剪**（PRD §3.3）：达到可用窗口 70% 预压缩、85% 强制压缩；先调 `ModelPort.summarize` 把超出 3 轮的部分压成会话摘要，仍超 10% 才从最旧轮次开始丢弃并递增 `droppedTurns`。摘要失败标 `degraded=true`，直接进入确定性裁剪。
 6. **不变量**：当前目标、约束层、目标层、账本与已确认授权不因历史压缩丢失或改写；原始会话记录不删（`<dataRoot>/gui/sessions.json`），Trace 与 artifact 不删，可回溯。
 7. **接线**：`LoopRunOptions.history?: HistoryLayer`（与 `skill` 同型），由组合根从会话存储与 Trace 派生并注入；`core/loop/context.ts` 把它放进 `DecisionPackage.history` 并执行 10% 上限。窗口模式传空层，不占预算。
