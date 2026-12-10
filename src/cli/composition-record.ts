@@ -146,6 +146,16 @@ export async function commandRecord(args: RecordCommandArgs): Promise<number> {
       `client      ${binding.clientArea.width}x${binding.clientArea.height} @ ${binding.dpi}dpi`,
     );
     io.out(`launched    ${bootstrap.launched ? 'yes' : 'no (already running)'}`);
+    io.out(
+      `rebound     ${bootstrap.rebound ? 'yes (the window changed geometry during startup)' : 'no'}`,
+    );
+    io.out(
+      `readiness   ${
+        bootstrap.readiness === null
+          ? 'not needed (the window was already bound)'
+          : `${bootstrap.readiness.status} elapsedMs=${bootstrap.readiness.elapsedMs} polls=${bootstrap.readiness.polls}`
+      }`,
+    );
 
     const facts = await query.query(binding.hwndHex);
     const gameIntegrity = facts?.integrity ?? null;

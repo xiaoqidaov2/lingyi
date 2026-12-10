@@ -63,6 +63,8 @@ export type RunOptions = {
   readonly maxTokens: number;
   readonly modelTimeoutMs: number;
   readonly settleMs: number;
+  /** 冷启动就绪门预算；缺省 30 000，0 关闭。 */
+  readonly readinessTimeoutMs?: number;
   readonly recognizer: RecognizerChoice;
   readonly foreground: boolean;
 };
@@ -103,6 +105,8 @@ run
   --max-tokens <n>          token budget (default 200000)
   --model-timeout-ms <n>    one model call timeout (default 30000)
   --settle-ms <n>           wait after an input before the verification frame
+  --readiness-timeout-ms <n>
+                            cold-start readiness budget (default 30000; 0 disables)
   --recognizer <maa|none>   recognition engine (default: maa)
   --foreground              allow foreground input for this run
 `;
@@ -194,6 +198,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
   let maxTokens = 200_000;
   let modelTimeoutMs = 30_000;
   let settleMs = 0;
+  let readinessTimeoutMs: number | undefined;
 
   for (let index = 1; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -265,6 +270,15 @@ export function parseArgs(argv: readonly string[]): RunOptions {
           throw new UsageError(`--settle-ms must be a non-negative integer, got ${raw}`);
         }
         settleMs = value;
+        break;
+      }
+      case '--readiness-timeout-ms': {
+        const raw = takeValue(argv, ++index, '--readiness-timeout-ms');
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 0) {
+          throw new UsageError(`--readiness-timeout-ms must be a non-negative integer, got ${raw}`);
+        }
+        readinessTimeoutMs = value;
         break;
       }
       case '--recognizer': {
@@ -348,6 +362,7 @@ export function parseArgs(argv: readonly string[]): RunOptions {
     maxTokens,
     modelTimeoutMs,
     settleMs,
+    ...(readinessTimeoutMs === undefined ? {} : { readinessTimeoutMs }),
     recognizer,
     foreground,
   };
@@ -367,6 +382,8 @@ function describeEvent(event: RunEvent): string {
       return `${event.from} -> ${event.to}${event.reason === undefined ? '' : ` (${event.reason})`}`;
     case 'probe.completed':
       return `input=${event.inputMode} capture=${event.captureMode} cacheHit=${String(event.cacheHit)}`;
+    case 'window.readiness':
+      return `phase=${event.phase} elapsedMs=${event.elapsedMs} polls=${event.polls} budget=${event.timeoutMs}`;
     case 'observe.completed': {
       const results =
         event.assertions.length === 0
@@ -749,6 +766,9 @@ async function realRun(options: RunOptions): Promise<number> {
       launch: {
         executable: options.executable,
         ...(options.executableArgs === undefined ? {} : { args: options.executableArgs }),
+        ...(options.readinessTimeoutMs === undefined
+          ? {}
+          : { readinessTimeoutMs: options.readinessTimeoutMs }),
       },
       signal: controller.signal,
     });
@@ -761,7 +781,16 @@ async function realRun(options: RunOptions): Promise<number> {
     line('steps', String(outcome.result.steps));
     line('modelCalls', String(outcome.result.modelCalls));
     line('launched', String(outcome.launched));
-    line('binding', `${outcome.binding.bindingId} pid=${outcome.binding.pid}`);
+    line(
+      'readiness',
+      outcome.readiness === null
+        ? '(not needed: the window was already bound)'
+        : `${outcome.readiness.status} elapsedMs=${outcome.readiness.elapsedMs} polls=${outcome.readiness.polls} budget=${outcome.readiness.timeoutMs} comparisons=${outcome.readiness.comparisons} changes=${outcome.readiness.changes} captureErrors=${outcome.readiness.captureErrors}${outcome.readiness.lastCaptureError === undefined ? '' : ` lastError=${JSON.stringify(outcome.readiness.lastCaptureError)}`}`,
+    );
+    line(
+      'binding',
+      `${outcome.binding.bindingId} pid=${outcome.binding.pid} rebound=${String(outcome.rebound)}`,
+    );
     line('trace', outcome.tracePath);
     line('checkpoints', outcome.checkpointRoot);
     line('frames', outcome.frameRoot);

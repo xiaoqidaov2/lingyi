@@ -400,7 +400,14 @@ test('a run starts with the game closed and finishes the seven-step loop', async
             },
           }),
       },
-      launch: { executable: EXECUTABLE, pollIntervalMs: 1, timeoutMs: 1000 },
+      launch: {
+        executable: EXECUTABLE,
+        pollIntervalMs: 1,
+        timeoutMs: 1000,
+        // 假设备的帧是纯色（没有可点击结构），就绪判据必然超时；这个用例正好
+        // 证明「超时不是失败、照常探测」，并且把就绪事件与探测顺序钉住。
+        readinessTimeoutMs: 1,
+      },
       signal: new AbortController().signal,
       sleep: async () => undefined,
     });
@@ -414,6 +421,16 @@ test('a run starts with the game closed and finishes the seven-step loop', async
     assert.equal(stub.modelListRequests, 1);
 
     const types = events.map((event) => event.type);
+    // 就绪事件在探测之前，且超时没有拦住这一次运行。
+    const readinessPhases = events
+      .filter((event) => event.type === 'window.readiness')
+      .map((event) => (event.type === 'window.readiness' ? event.phase : ''));
+    assert.deepEqual(readinessPhases, ['started', 'timeout']);
+    assert.equal(outcome.readiness?.status, 'timeout');
+    assert.ok(
+      types.indexOf('window.readiness') < types.indexOf('probe.completed'),
+      `readiness must precede the probe: ${types.join(',')}`,
+    );
     const order = [
       'run.started',
       'probe.completed',
