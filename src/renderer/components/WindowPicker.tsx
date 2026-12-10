@@ -4,6 +4,7 @@ import type { ErrorCode } from '../../contracts/errors.js';
 import type { CapabilitySnapshot } from '../../contracts/ipc.js';
 import { errorText, fill, T } from '../i18n/zh-CN.js';
 import { isCurrentBinding, type WindowPickerError } from '../state/window-picker.js';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.js';
 import { Badge, Button } from './ui.js';
 
 /**
@@ -60,16 +61,15 @@ export function WindowPicker(props: WindowPickerProps): ReactNode {
   const empty = props.windows.length === 0 && !pending;
 
   return (
-    <div className="modal-backdrop" role="presentation">
-      <div
-        className="modal modal-wide"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="window-picker-title"
-        data-dialog="window-picker"
-      >
-        <h2 id="window-picker-title">{T.windowPicker.title}</h2>
-        <p>{T.windowPicker.subtitle}</p>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent className="modal-wide" data-dialog="window-picker">
+        <DialogTitle>{T.windowPicker.title}</DialogTitle>
+        <DialogDescription>{T.windowPicker.subtitle}</DialogDescription>
 
         <div className="button-row">
           <Button
@@ -242,7 +242,7 @@ export function WindowPicker(props: WindowPickerProps): ReactNode {
         <div className="button-row" style={{ justifyContent: 'flex-end' }}>
           <Button onClick={props.onClose}>{T.windowPicker.close}</Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

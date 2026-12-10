@@ -1,13 +1,13 @@
 import { Slot } from '@radix-ui/react-slot';
 import { cva } from 'class-variance-authority';
-import type { ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { cn } from './cn.js';
 
 /**
  * shadcn/ui Button（Radix Slot + CVA + Tailwind）。
  *
- * 保留项目原有 props（variant/title/ariaLabel/autoFocus）与 `data-variant`，
- * 视觉值继续取自 tokens.css；壳与卡片布局仍由 app.css 负责。
+ * 保留项目原有 props（variant/ariaLabel/asChild）与 `data-variant`，视觉值继续取自
+ * tokens.css；同时转发原生按钮属性，供 Radix Trigger 的 asChild 注入键盘与指针事件。
  */
 export type ButtonVariant = 'default' | 'primary' | 'danger' | 'stop' | 'quiet';
 
@@ -28,34 +28,34 @@ const buttonVariants = cva(
   },
 );
 
-export type ButtonProps = {
+export type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className'> & {
   children: ReactNode;
-  onClick?: () => void;
   variant?: ButtonVariant;
-  type?: 'button' | 'submit';
-  disabled?: boolean;
-  title?: string | undefined;
   ariaLabel?: string | undefined;
-  autoFocus?: boolean;
   asChild?: boolean;
   className?: string;
 };
 
 export function Button(props: ButtonProps): ReactNode {
-  const Comp = props.asChild === true ? Slot : 'button';
-  const variant = props.variant ?? 'default';
+  const {
+    children,
+    variant = 'default',
+    ariaLabel,
+    asChild = false,
+    className,
+    type = 'button',
+    ...rest
+  } = props;
+  const Comp = asChild ? Slot : 'button';
   return (
     <Comp
-      {...(props.asChild === true ? {} : { type: props.type ?? 'button' })}
-      className={cn(buttonVariants({ variant }), props.className)}
+      {...(asChild ? {} : { type })}
+      className={cn(buttonVariants({ variant }), className)}
       data-variant={variant}
-      onClick={props.onClick}
-      disabled={props.disabled ?? false}
-      title={props.title}
-      aria-label={props.ariaLabel}
-      autoFocus={props.autoFocus ?? false}
+      aria-label={ariaLabel}
+      {...rest}
     >
-      {props.children}
+      {children}
     </Comp>
   );
 }

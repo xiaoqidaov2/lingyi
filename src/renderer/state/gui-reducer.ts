@@ -48,7 +48,6 @@ export type GuiAppState = {
   /** 步骤 → 动作描述（危险卡与运行卡的摘要文案）。 */
   actionLabels: Readonly<Record<string, ActionDescriptor>>;
   expanded: Readonly<Record<string, boolean>>;
-  runMenuOpen: string | undefined;
   dialog: GuiDialog | undefined;
   streamNotice: string | undefined;
   /** 事件缺口无法补齐：App 收到后调用 `run:snapshot` 全量重建。 */
@@ -62,7 +61,6 @@ export function initialAppState(): GuiAppState {
     candidateViews: {},
     actionLabels: {},
     expanded: {},
-    runMenuOpen: undefined,
     dialog: undefined,
     streamNotice: undefined,
     snapshotRequested: undefined,
@@ -340,10 +338,6 @@ export function applyRejected(
 
 export function toggleExpanded(state: GuiAppState, id: string): GuiAppState {
   return { ...state, expanded: { ...state.expanded, [id]: state.expanded[id] !== true } };
-}
-
-export function setRunMenu(state: GuiAppState, id: string | undefined): GuiAppState {
-  return { ...state, runMenuOpen: id };
 }
 
 export function setDialog(state: GuiAppState, dialog: GuiDialog | undefined): GuiAppState {

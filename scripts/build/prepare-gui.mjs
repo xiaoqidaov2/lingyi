@@ -46,6 +46,9 @@ const VENDOR_NAMES = new Set([
 const VENDOR_ROOTS = [
   '@radix-ui/react-slot',
   '@radix-ui/react-toggle-group',
+  '@radix-ui/react-dialog',
+  '@radix-ui/react-dropdown-menu',
+  '@radix-ui/react-tooltip',
   'class-variance-authority',
   'clsx',
   'tailwind-merge',
@@ -76,6 +79,17 @@ function prelude(aliases) {
     var key = normalize(fromId, id);
     if (cache[key] !== undefined) return cache[key].exports;
     var factory = registry[key];
+    // CommonJS 允许省略 .js / index.js；注册表按真实文件名存放，运行时补一次解析。
+    if (factory === undefined && registry[key + '.js'] !== undefined) {
+      key = key + '.js';
+      if (cache[key] !== undefined) return cache[key].exports;
+      factory = registry[key];
+    }
+    if (factory === undefined && registry[key + '/index.js'] !== undefined) {
+      key = key + '/index.js';
+      if (cache[key] !== undefined) return cache[key].exports;
+      factory = registry[key];
+    }
     if (factory === undefined) throw new Error('未注册的模块: ' + key);
     var module = { exports: {} };
     cache[key] = module;

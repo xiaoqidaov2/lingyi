@@ -890,6 +890,12 @@
 }
 
 .modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 21;
+  outline: none;
   width: 460px;
   background: var(--surface);
   border-radius: var(--r-dialog);
@@ -898,6 +904,62 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-10);
+}
+
+/* Radix DropdownMenu：运行卡「更多」等原生菜单。 */
+.menu {
+  min-width: 180px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-button);
+  box-shadow: var(--shadow-menu);
+  padding: var(--sp-4);
+  z-index: 30;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: 4px;
+  font-size: var(--fs-body-sm);
+  color: var(--text-1);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+
+.menu-item[data-highlighted] {
+  background: var(--subtle);
+}
+
+.menu-item[data-variant="danger"] {
+  color: var(--red);
+}
+
+.menu-item[data-disabled] {
+  color: var(--disabled-fg);
+  cursor: not-allowed;
+}
+
+.menu-separator {
+  height: 1px;
+  background: var(--border);
+  margin: var(--sp-4) 0;
+}
+
+/* Radix Tooltip：只补充说明，不承载唯一信息。 */
+.tooltip {
+  max-width: 260px;
+  background: var(--ink);
+  color: var(--surface);
+  border-radius: 6px;
+  box-shadow: var(--shadow-menu);
+  padding: var(--sp-4) var(--sp-8);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+  z-index: 40;
 }
 
 .modal h2 {

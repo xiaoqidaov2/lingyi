@@ -10,6 +10,7 @@ import {
   type RuntimeConfigDraft,
   type RuntimeConfigErrors,
 } from '../state/runtime-config.js';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.js';
 import { Button } from './ui.js';
 
 /**
@@ -64,16 +65,15 @@ export function RuntimeConfigDialog(props: RuntimeConfigDialogProps): ReactNode 
 
   const load = props.load;
   return (
-    <div className="modal-backdrop" role="presentation">
-      <div
-        className="modal modal-wide"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="runtime-config-title"
-        data-dialog="runtime-config"
-      >
-        <h2 id="runtime-config-title">{T.runtimeConfig.title}</h2>
-        <p>{T.runtimeConfig.subtitle}</p>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent className="modal-wide" data-dialog="runtime-config">
+        <DialogTitle>{T.runtimeConfig.title}</DialogTitle>
+        <DialogDescription>{T.runtimeConfig.subtitle}</DialogDescription>
 
         <div className="runtime-config-path">
           <span>{T.runtimeConfig.pathLabel}</span>
@@ -314,7 +314,7 @@ export function RuntimeConfigDialog(props: RuntimeConfigDialogProps): ReactNode 
             </Button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,7 +1,7 @@
+import './dom-setup.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import {
   RuntimeConfigDialog,
   type RuntimeConfigDialogProps,
@@ -12,6 +12,7 @@ import {
   runtimeConfigDraft,
   validateRuntimeConfigDraft,
 } from '../../src/renderer/state/runtime-config.js';
+import { renderMarkup } from './dom.js';
 
 /** 首启运行配置：预填、逐字段校验、保存结果与缺文件引导（NFR-09 全部文案走字典）。 */
 
@@ -62,8 +63,8 @@ function dialogProps(overrides: Partial<RuntimeConfigDialogProps> = {}): Runtime
   };
 }
 
-function render(overrides: Partial<RuntimeConfigDialogProps> = {}): string {
-  return renderToStaticMarkup(createElement(RuntimeConfigDialog, dialogProps(overrides)));
+function render(overrides: Partial<RuntimeConfigDialogProps> = {}): Promise<string> {
+  return renderMarkup(createElement(RuntimeConfigDialog, dialogProps(overrides)));
 }
 
 test('预填：配置文档映射到表单，数组逐行、断言 JSON、预算转字符串', () => {
@@ -146,8 +147,8 @@ test('校验：必填、断言 JSON、正整数与等待时间逐字段报错', 
   assert.equal(result.errors.modelBaseUrl, T.runtimeConfig.errors.modelUrl);
 });
 
-test('缺文件：显示首启引导与保存入口，路径可见', () => {
-  const html = render({
+test('缺文件：显示首启引导与保存入口，路径可见', async () => {
+  const html = await render({
     load: {
       path: 'C:/LingYi/data/gui-runtime.json',
       exists: false,
@@ -161,8 +162,8 @@ test('缺文件：显示首启引导与保存入口，路径可见', () => {
   assert.match(html, new RegExp(T.runtimeConfig.save));
 });
 
-test('文件不可用：展示服务返回的结构化原因与错误码', () => {
-  const html = render({
+test('文件不可用：展示服务返回的结构化原因与错误码', async () => {
+  const html = await render({
     load: {
       path: 'C:/LingYi/data/gui-runtime.json',
       exists: true,
@@ -177,18 +178,18 @@ test('文件不可用：展示服务返回的结构化原因与错误码', () =>
   assert.match(html, /CONTRACT_PARAM_INVALID/);
 });
 
-test('保存成功：显示落盘路径与时间；服务拒绝显示整体错误', () => {
+test('保存成功：显示落盘路径与时间；服务拒绝显示整体错误', async () => {
   const saved = { path: 'C:/LingYi/data/gui-runtime.json', savedAt: '2026-12-10T09:30:00.000Z' };
-  const html = render({ saved });
+  const html = await render({ saved });
   assert.match(html, /C:\/LingYi\/data\/gui-runtime\.json/);
   assert.match(html, new RegExp(formatDateTime(saved.savedAt)));
 
-  const failed = render({ saveError: '保存被拒绝：字段 goalAssertions 未通过服务端校验' });
+  const failed = await render({ saveError: '保存被拒绝：字段 goalAssertions 未通过服务端校验' });
   assert.match(failed, /goalAssertions/);
 });
 
-test('读取失败：通道错误以整体提示展示，表单仍可填写', () => {
-  const html = render({
+test('读取失败：通道错误以整体提示展示，表单仍可填写', async () => {
+  const html = await render({
     load: undefined,
     loadError: '运行配置读取失败：主进程不可用',
   });
