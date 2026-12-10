@@ -710,7 +710,7 @@ export function App(): ReactNode {
 
       <main className="center">
         <header className="titlebar">
-          <h1 title={sessionHeading(session, 3)}>{sessionHeading(session, 3)}</h1>
+          <h1 title={sessionHeading(session, 3)}>{session?.title ?? sessionHeading(session, 3)}</h1>
           {session === undefined ? null : <Badge tone="accent">{T.modes[session.mode]}</Badge>}
           <span className="titlebar-meta">
             {run?.startedAt === undefined ? null : `${T.titlebar.round} 3 · ${formatClock(run.startedAt)}`}

@@ -45,6 +45,13 @@ const CSS_TOKEN: Record<string, string> = {
   blue: 'blue',
   blueSoft: 'blue-soft',
   ink: 'ink',
+  // v0.2 会话栏（深色）令牌：同一套 4.5:1 门槛。
+  railSurface: 'rail-surface',
+  railBorder: 'rail-border',
+  railText: 'rail-text',
+  railTextDim: 'rail-text-dim',
+  railMuted: 'rail-muted',
+  railFaint: 'rail-faint',
 };
 
 type DesignRow = { token: string; hex: string; ratio: number | null; note: string };
