@@ -886,7 +886,7 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 
 | 轮内步骤 | 状态 | 内容 | 落盘/事件 |
 |---|---|---|---|
-| 1 观察 | `Observing` | 截图，提取锚点、OCR 与断言结果，更新状态账本（PRD §5.1-1、§9.5） | 帧引用、断言结果、账本差异、`observe.completed` |
+| 1 观察 | `Observing` | 截图（work 为 `frame:null`），提取锚点、OCR 与断言结果，更新状态账本（PRD §5.1-1、§9.5） | 帧引用、断言结果、账本差异、`observe.completed` |
 | 2 决策 | `Deciding` | 决策者输出结构化动作；自由文本不得直接驱动执行（PRD §5.1-2） | `decision.ready`（含来源与模型调用 ID） |
 | 3 护栏 | `Guarding` | 五项校验（见 4.4）；任一不通过则拒绝本步、不发送输入（PRD §5.1-3） | `guard.passed` / `guard.rejected` |
 | 4 执行 | `Acting` | 经设备层发送输入，单步有超时；取消到达后不再发送新输入（PRD §5.1-4、NFR-03） | `action.dispatched` |
