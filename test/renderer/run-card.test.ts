@@ -291,7 +291,7 @@ test('seq 缺口时卡片保持最后已知状态并请求快照', () => {
 test('运行卡键盘可达：停止与更多是原生按钮，证据展开可 Tab 到达', () => {
   const state = feed(initialAppState(), 'run-01', scripted);
   const html = renderRun(state, 'run-01', true);
-  assert.match(html, /<button type="button" class="button" data-variant="stop"/);
+  assert.match(html, /<button type="button"[^>]*data-variant="stop"/);
   assert.match(html, /aria-label="更多"/);
   assert.match(html, /展开证据|收起证据/);
   assert.match(html, /role="progressbar"/);

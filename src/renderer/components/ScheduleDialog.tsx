@@ -103,14 +103,9 @@ export function ScheduleDialog(props: ScheduleDialogProps): ReactNode {
           </label>
           <div className="button-row" style={{ justifyContent: 'flex-end' }}>
             <Button onClick={props.onClose}>{T.scheduleDialog.close}</Button>
-            <button
-              type="submit"
-              className="button"
-              data-variant="primary"
-              disabled={!canSubmit}
-            >
+            <Button type="submit" variant="primary" disabled={!canSubmit}>
               {props.busy ? T.scheduleDialog.creating : T.scheduleDialog.create}
-            </button>
+            </Button>
           </div>
         </form>
 

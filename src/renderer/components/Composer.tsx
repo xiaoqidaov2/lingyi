@@ -3,6 +3,7 @@ import type { RunMode } from '../../contracts/common.js';
 import { T } from '../i18n/zh-CN.js';
 import { intentForComposerKey } from '../state/keyboard.js';
 import { Badge, Button } from './ui.js';
+import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group.js';
 
 /**
  * 输入区（设计规范 §3.2）：模式切换固定在输入框上方；运行中整体禁用并显示锁标记，
@@ -68,20 +69,19 @@ export function Composer(props: ComposerProps): ReactNode {
       }}
     >
       <div className="composer-row">
-        <div className="segmented" data-locked={props.locked} role="group" aria-label="模式切换">
+        <ToggleGroup
+          value={props.mode}
+          onValueChange={(next) => props.onModeChange(next as RunMode)}
+          label="模式切换"
+          locked={props.locked || props.recording}
+          disabled={props.locked || props.recording}
+        >
           {MODES.map((entry) => (
-            <button
-              key={entry.mode}
-              type="button"
-              aria-pressed={props.mode === entry.mode}
-              disabled={props.locked || props.recording}
-              title={entry.hint}
-              onClick={() => props.onModeChange(entry.mode)}
-            >
+            <ToggleGroupItem key={entry.mode} value={entry.mode} title={entry.hint}>
               {entry.label}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
         {props.locked ? (
           <Badge tone="warning">
             <span aria-hidden="true">🔒</span> {T.composer.modeLocked}

@@ -2,16 +2,19 @@
 /**
  * GUI 打包前组装（无第三方打包器）。
  *
- * 渲染进程不允许引 Node 内置，也不额外引入打包依赖，所以这里做三件事：
+ * 渲染进程不允许引 Node 内置，也不额外引入打包依赖，所以这里做四件事：
  *   1. 把 `tsc -p tsconfig.renderer-cjs.json` 产出的 CommonJS 模块包进一个极小的注册表，
  *      拼成单个 `dist/renderer/app.js`（浏览器按 `<script src>` 加载，不 eval）。
- *   2. 把 React / ReactDOM / Scheduler 的 production 构建按裸模块名注册进去
- *      （react、react/jsx-runtime、react-dom、react-dom/client、scheduler）。
- *   3. 复制 index.html 与两份 CSS，并把 preload 落成 `.cjs`（`sandbox: true` 只接受 CJS）。
+ *   2. 把 React / ReactDOM / Scheduler 的 production 构建按裸模块名注册进去，
+ *      再按真实 require 图注册 shadcn 用到的 Radix / cva / clsx / tailwind-merge。
+ *   3. 用 Tailwind CLI 生成工具类（只产出 utilities，不含 preflight，避免改写现有皮肤）。
+ *   4. 复制 index.html 与两份手写 CSS，并把 preload 落成 `.cjs`（`sandbox: true` 只接受 CJS）。
  *
  * 用法：node scripts/build/prepare-gui.mjs
  */
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -20,6 +23,7 @@ const rendererBuild = path.join(repoRoot, 'dist-renderer');
 const outDir = path.join(repoRoot, 'dist', 'renderer');
 const preloadBuild = path.join(repoRoot, 'dist-preload', 'main', 'preload.js');
 const preloadOut = path.join(repoRoot, 'dist', 'preload', 'main', 'preload.cjs');
+const repoRequire = createRequire(path.join(repoRoot, 'package.json'));
 
 const VENDOR = [
   ['react', 'react/cjs/react.production.js'],
@@ -29,11 +33,32 @@ const VENDOR = [
   ['react-dom/client', 'react-dom/cjs/react-dom-client.production.js'],
 ];
 
-const PRELUDE = `(function () {
+/** 已由 VENDOR 按裸名注册的模块；Radix 依赖它们时不再重复进入 require 图。 */
+const VENDOR_NAMES = new Set([
+  'react',
+  'react/jsx-runtime',
+  'scheduler',
+  'react-dom',
+  'react-dom/client',
+]);
+
+/** shadcn 基础件实际用到的第三方包；从这些入口按 require 图递归注册。 */
+const VENDOR_ROOTS = [
+  '@radix-ui/react-slot',
+  '@radix-ui/react-toggle-group',
+  'class-variance-authority',
+  'clsx',
+  'tailwind-merge',
+];
+
+function prelude(aliases) {
+  return `(function () {
   'use strict';
   var registry = {};
   var cache = {};
+  var aliases = ${JSON.stringify(aliases)};
   function normalize(fromId, id) {
+    if (aliases[id] !== undefined) return aliases[id];
     if (id.charAt(0) !== '.') return id;
     var base = fromId.split('/');
     base.pop();
@@ -61,6 +86,7 @@ const PRELUDE = `(function () {
   window.__lyRequire = function (id) { return load(id, ''); };
 })();
 `;
+}
 
 function listModules(dir, prefix = '') {
   const found = [];
@@ -77,6 +103,54 @@ function wrap(id, source) {
   return `__lyDefine(${JSON.stringify(id)}, function (module, exports, require) {\n${source}\n});\n`;
 }
 
+function toId(file) {
+  return path.resolve(file).split(path.sep).join('/');
+}
+
+/**
+ * 按真实 require 图收集第三方模块：文件按绝对 id 注册，裸包名进 aliases。
+ * 这样 Radix 内部的 `require("@radix-ui/react-compose-refs")` 与相对 require 都能解析。
+ */
+function collectVendor() {
+  const files = new Map();
+  const aliases = {};
+  const visit = (spec, fromFile) => {
+    if (VENDOR_NAMES.has(spec) || spec.startsWith('node:')) return;
+    let resolved;
+    try {
+      resolved =
+        fromFile === undefined ? repoRequire.resolve(spec) : createRequire(fromFile).resolve(spec);
+    } catch {
+      return;
+    }
+    if (!resolved.endsWith('.js')) return;
+    const id = toId(resolved);
+    if (!spec.startsWith('.')) aliases[spec] = id;
+    if (files.has(id)) return;
+    files.set(id, resolved);
+    const source = readFileSync(resolved, 'utf8');
+    for (const match of source.matchAll(/require\(["']([^"']+)["']\)/g)) visit(match[1], resolved);
+  };
+  for (const root of VENDOR_ROOTS) visit(root, undefined);
+  return { files, aliases };
+}
+
+function buildTailwind() {
+  const cli = path.join(repoRoot, 'node_modules', '@tailwindcss', 'cli', 'dist', 'index.mjs');
+  execFileSync(
+    process.execPath,
+    [
+      cli,
+      '-i',
+      path.join(repoRoot, 'src', 'renderer', 'styles', 'tailwind.css'),
+      '-o',
+      path.join(outDir, 'tailwind.css'),
+      '--minify',
+    ],
+    { cwd: repoRoot, stdio: 'inherit' },
+  );
+}
+
 function main() {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
@@ -87,9 +161,13 @@ function main() {
     throw new Error(`渲染进程构建产物缺少 renderer/main.js：${rendererBuild}`);
   }
 
-  const parts = [PRELUDE];
+  const vendor = collectVendor();
+  const parts = [prelude(vendor.aliases)];
   for (const [id, relative] of VENDOR) {
     parts.push(wrap(id, readFileSync(path.join(repoRoot, 'node_modules', relative), 'utf8')));
+  }
+  for (const [id, file] of vendor.files) {
+    parts.push(wrap(id, readFileSync(file, 'utf8')));
   }
   for (const entry of modules) {
     parts.push(wrap(entry.id, readFileSync(entry.file, 'utf8')));
@@ -104,11 +182,14 @@ function main() {
   ]) {
     copyFileSync(from, path.join(outDir, to));
   }
+  buildTailwind();
 
   mkdirSync(path.dirname(preloadOut), { recursive: true });
   copyFileSync(preloadBuild, preloadOut);
 
-  console.log(`[prepare-gui] ${modules.length} 个渲染模块 → ${path.relative(repoRoot, outDir)}`);
+  console.log(
+    `[prepare-gui] ${modules.length} 个渲染模块 + ${vendor.files.size} 个第三方模块 → ${path.relative(repoRoot, outDir)}`,
+  );
   console.log(`[prepare-gui] preload → ${path.relative(repoRoot, preloadOut)}`);
 }
 

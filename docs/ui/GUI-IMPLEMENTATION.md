@@ -89,19 +89,19 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 - 失败一律回契约错误信封；异常只记主进程日志，响应里不带堆栈（NFR-06）。
 - preload：`contextIsolation: true`、`sandbox: true`；不暴露 `ipcRenderer`；通道清单用 type-only 的通道名做双向穷尽检查，契约增删通道会编译失败。
 - 窗口：`nodeIntegration: false`、`webSecurity: true`、拒绝外部导航与新窗口、拒绝权限请求；CSP 写在 `index.html`（`connect-src 'none'`）。
-- 渲染进程只 import React/react-dom 与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
+- 渲染进程只 import React/react-dom、shadcn 基础件与 type-only contracts；`import-boundaries` 检查全部源码文件 0 违规。
 
 ## 5. 与设计稿的差异（实现决定）
 
 | # | 设计稿 | 实现 | 原因 |
 |---|---|---|---|
-| 1 | 组件映射 shadcn/ui（Radix + Tailwind） | 首版用原生语义元素 + 手写 CSS 皮肤，组件命名与设计清单一一对应 | PRD §16 未列 Radix/Tailwind 为允许依赖；引入需先修订依赖表。令牌与结构按设计稿，替换为 Radix 时只换实现不换样式 |
+| 1 | 组件映射 shadcn/ui（Radix + Tailwind） | 基础件已接入 shadcn/ui：Button、Badge、ToggleGroup（模式切换）；其余组件仍是手写等价件 | 2026-12-11 起渲染层按真实 require 图注册 Radix/CVA/clsx/tailwind-merge（`prepare-gui.mjs`），Tailwind 只产出 utilities，全局重置进 `@layer base`。未迁 Dialog/DropdownMenu/Tooltip：Radix Portal 在静态渲染测试里不输出内容，需先补 DOM 测试环境。原记录误写「PRD §16 未列」；PRD §14 技术栈表已列 shadcn/ui 为 G4 组件 |
 | 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
 | 5 | 资源/版本/日志/设置 Sheet | 只保留入口按钮，不打开 Sheet | TRD §7.10A：入口无完整通道时不得进入首版（定时任务已有 `schedule:list/create/cancel`，走右栏「管理」） |
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
-| 7 | 录制控制条 | 未实现（模式切换禁用态已就位） | TRD §7.12 #11 未定稿 |
+| 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
 
 ## 6. 复现
 

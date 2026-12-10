@@ -34,18 +34,25 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.8.0",
     "@maaxyz/maa-node": "5.14.2",
+    "@radix-ui/react-slot": "1.5.3",
+    "@radix-ui/react-toggle-group": "1.2.4",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@electron/asar": "3.4.1",
+    "@tailwindcss/cli": "4.3.5",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "electron": "45.6.1",
     "electron-builder": "26.18.0",
+    "tailwindcss": "4.3.5",
     "typescript": "5.9.3"
   },
   "main": "dist/src/main/main.js",

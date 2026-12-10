@@ -65,9 +65,11 @@ test('ready_for_review 且无阻塞时发布可用，其余操作按状态开放
 
   const html = render(view, raw);
   assert.match(html, /data-variant="primary"/);
-  assert.doesNotMatch(html, /data-variant="primary"[^>]*disabled/);
+  assert.doesNotMatch(html, /data-variant="primary"[^>]*disabled=""/);
   assert.match(html, />编辑参数</);
-  assert.doesNotMatch(html, /<button[^>]*disabled[^>]*>编辑参数<\/button>/);
+  const editButton = html.match(/<button[^>]*>编辑参数<\/button>/)?.[0] ?? '';
+  assert.ok(editButton, '找不到编辑参数按钮');
+  assert.doesNotMatch(editButton, /disabled=""/);
 });
 
 test('存在发布阻塞时发布按钮禁用且原因可见', () => {

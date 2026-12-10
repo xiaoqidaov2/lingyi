@@ -1,0 +1,10 @@
+/*
+ * Tailwind 只提供工具类，不引入 preflight：现有 tokens.css/app.css 的基线不能被重置。
+ * 组件层（components/ui/*）用工具类；壳与卡片布局仍由 app.css 负责。
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@source "../**/*.tsx";
+@source "../**/*.ts";
