@@ -232,6 +232,41 @@ export const relevanceDecisionSchema = z
 
 export type RelevanceDecision = z.infer<typeof relevanceDecisionSchema>;
 
+/**
+ * 运行期选择审计（LY-09；写入 `<dataRoot>/skill-selection.jsonl`，一行一次选择）。
+ *
+ * 与 Skill 资产 schema 无关：它记录一次运行的查询、完整决策与真正加载过的正文，
+ * 让审计者离线复算排序并确认未选中的正文没有被读取。
+ */
+export const skillSelectionAuditSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  /** 选择时刻（运行时钟，不是系统时钟）。 */
+  at: z.iso.datetime(),
+  runId: z.string().min(1),
+  mode: z.string().min(1),
+  goal: z.strictObject({
+    text: z.string(),
+    taskGoalType: z.string().min(1),
+  }),
+  gameProfileRef: gameProfileRefSchema,
+  decision: relevanceDecisionSchema,
+  /** 被选中并加载的 section；无选择时为空数组。 */
+  selectedSections: z.array(
+    z.strictObject({
+      sectionId: z.string().min(1),
+      skillId: skillIdSchema,
+      version: semverSchema,
+      title: z.string(),
+      contentHash: contentHashSchema,
+      estimatedTokens: z.number().int().nonnegative(),
+    }),
+  ),
+  /** 本次真正读取过正文的 Skill ID；未选中的正文不读取。 */
+  bodiesLoaded: z.array(skillIdSchema),
+});
+
+export type SkillSelectionAudit = z.infer<typeof skillSelectionAuditSchema>;
+
 export const publishedRefSchema = z.strictObject({
   id: z.string().min(1),
   version: semverSchema,

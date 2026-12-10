@@ -797,6 +797,9 @@ async function realRun(options: RunOptions): Promise<number> {
     line('checkpoints', outcome.checkpointRoot);
     line('frames', outcome.frameRoot);
     line('events', String(printer.count));
+    line('skill', outcome.skill.selectedSkillId ?? '(none)');
+    line('skillSections', outcome.skill.sectionIds.join(', ') || '(none)');
+    line('skillAudit', outcome.skill.auditPath);
 
     return outcome.result.terminal === 'Done' ? 0 : 1;
   } finally {
