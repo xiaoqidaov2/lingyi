@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "performedAt": "2026-12-10T02:17:02.829Z",
+  "performedAt": "2026-12-10T02:59:33.163Z",
   "operator": "测试发布工程师",
   "product": "dist-gui/win-unpacked",
   "dllPath": "resources/app.asar.unpacked/dist/node_modules/@maaxyz/maa-node-win32-x64/MaaFramework.dll",
