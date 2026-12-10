@@ -17,7 +17,8 @@ import { integrityLevelSchema } from '../../contracts/device.js';
  *
  * 硬边界（PRD §14 只读例外）：
  * - 不注入、不发送消息、不截图、不改变窗口状态；只调用只读 API。
- * - 取不到值一律返回 `null`，由调用方决定降级或报错，本模块不抛业务错误。
+ * - 窗口不存在返回 `{ exists: false }`，其余可降级情形返回 `null`；只有宿主在
+ *   就绪预算内起不来（含一次重启）才抛 `WindowQueryHostError`，不再静默 `null`。
  * - 实现形态是常驻 PowerShell 宿主 + 内联 C# P/Invoke，一次 `Add-Type`，
  *   之后每请求 0.6–1 ms（实测），满足 §6.1 `queryWindowState` 的 500 ms 预算。
  *
@@ -59,9 +60,26 @@ export type WindowFacts = {
 };
 
 export interface WindowQueryBackend {
-  /** 查询失败或不可用返回 `null`；窗口不存在返回 `{ exists: false }` 形状。 */
+  /**
+   * 查询失败或不可用返回 `null`；窗口不存在返回 `{ exists: false }` 形状。
+   * 宿主在就绪预算内起不来（含一次重启）时抛 `WindowQueryHostError`。
+   */
   query(hwndHex: string): Promise<WindowFacts | null>;
   close(): Promise<void>;
+}
+
+/** 宿主在就绪预算内起不来（已按配置重启一次）时抛出，调用方据此报设备不可用。 */
+export class WindowQueryHostError extends Error {
+  constructor(
+    message: string,
+    /** 实际尝试启动的次数（1 或 2）。 */
+    readonly attempts: number,
+    /** 每次尝试等待就绪的预算，毫秒。 */
+    readonly readyTimeoutMs: number,
+  ) {
+    super(message);
+    this.name = 'WindowQueryHostError';
+  }
 }
 
 /* --------------------------------------------------------------- pure parts */
@@ -416,7 +434,16 @@ while ($true) {
 }
 `;
 
-const READY_TIMEOUT_MS = 20_000;
+/** 宿主就绪预算的默认值；CI 冷机首次 spawn 明显更慢，10 s 为实测安全值。 */
+const DEFAULT_READY_TIMEOUT_MS = 10_000;
+
+/** 单次请求超时（宿主已被销毁）的内部错误，用来和业务失败区分。 */
+class HostRequestTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HostRequestTimeoutError';
+  }
+}
 
 /**
  * 宿主的 `-EncodedCommand` 参数。
@@ -521,14 +548,16 @@ function toFacts(raw: Record<string, unknown>): WindowFacts | null {
  * 常驻 PowerShell 只读查询宿主。
  *
  * - 懒启动：首次 `query` 才 `spawn`，等待 `{"ready":true}`（含一次 `Add-Type` 编译）。
- * - 请求串行：一个 in-flight 请求；超时即销毁宿主并返回 `null`（下次重新拉起）。
+ * - 就绪预算默认 10 s，可用 `readyTimeoutMs` 注入；首次失败（含超时）后重启
+ *   一次，仍失败抛 `WindowQueryHostError`。
+ * - 请求串行：一个 in-flight 请求；超时即销毁宿主并重启重试一次，仍失败抛错。
  * - 输出按行解析，跳过非 JSON 行（PowerShell 可能向 stdout 写 CLIXML 进度块）。
  * - 编码：宿主声明 UTF-8 输出（脚本开头设 `[Console]::OutputEncoding`）。某行含
  *   U+FFFD 且原始字节非法时记一条诊断，不改变控制流。
  */
 export class Win32Query implements WindowQueryBackend {
   private host: ChildProcessWithoutNullStreams | undefined;
-  private starting: Promise<boolean> | undefined;
+  private starting: Promise<void> | undefined;
   private decoder = new StringDecoder('utf8');
   private buffer = '';
   /** 与 `buffer` 对齐的原始字节，只用于判定某行是否真是合法 UTF-8。 */
@@ -537,15 +566,19 @@ export class Win32Query implements WindowQueryBackend {
   private readonly utf8Validator = new TextDecoder('utf-8', { fatal: true });
   private readonly pending = new Map<string, PendingRequest>();
   private readyResolve: ((ok: boolean) => void) | undefined;
+  /** 最近一次启动失败的原因（超时/退出码/stderr 尾部），只用于错误信息。 */
+  private lastHostFailure = '';
   private seq = 0;
   private disposed = false;
 
   constructor(
     private readonly options: {
-      /** 每次查询的预算；默认 1500 ms（含首次冷启动时更长由 `READY_TIMEOUT_MS` 单独约束）。 */
+      /** 每次查询的预算；默认 1500 ms。 */
       timeoutMs?: number;
+      /** 宿主等待 `{"ready":true}` 的预算；默认 10 s，测试可注入。 */
+      readyTimeoutMs?: number;
       powershellPath?: string;
-      /** 宿主启动失败时是否允许重试；默认 true。 */
+      /** 宿主启动失败后是否允许重启一次；默认 true。 */
       retryOnFailure?: boolean;
       /** 替换内联宿主脚本（测试注入假宿主用），默认 `HOST_SCRIPT`。 */
       hostScript?: string;
@@ -556,21 +589,42 @@ export class Win32Query implements WindowQueryBackend {
 
   async query(hwndHex: string): Promise<WindowFacts | null> {
     if (this.disposed) return null;
-    const ok = await this.ensureHost();
-    if (!ok) return null;
+    // 非 Windows 是平台不可用，不是宿主故障，保持原有降级语义。
+    if (process.platform !== 'win32') return null;
 
-    const id = `q${++this.seq}`;
     const timeoutMs = this.options.timeoutMs ?? 1500;
-    let response: Record<string, unknown>;
-    try {
-      response = await this.request({ id, op: 'query', hwnd: hwndHex }, timeoutMs);
-    } catch {
-      return null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        await this.ensureHost();
+      } catch (error) {
+        if (this.disposed) return null;
+        throw error;
+      }
+
+      const id = `q${++this.seq}`;
+      try {
+        const response = await this.request({ id, op: 'query', hwnd: hwndHex }, timeoutMs);
+        if (response.error !== undefined) return null;
+        const result = response.result;
+        if (result === null || typeof result !== 'object') return null;
+        return toFacts(result as Record<string, unknown>);
+      } catch (error) {
+        if (this.disposed) return null;
+        if (!(error instanceof HostRequestTimeoutError)) return null;
+        if (attempt === 2) {
+          throw new WindowQueryHostError(
+            `win32-query: query host did not answer within ${timeoutMs} ms ` +
+              `after ${attempt} attempts (host restarted once)`,
+            attempt,
+            timeoutMs,
+          );
+        }
+        this.options.onDiagnostic?.(
+          `win32-query: 首个请求超时（${timeoutMs} ms），重启宿主后重试一次`,
+        );
+      }
     }
-    if (response.error !== undefined) return null;
-    const result = response.result;
-    if (result === null || typeof result !== 'object') return null;
-    return toFacts(result as Record<string, unknown>);
+    return null;
   }
 
   async close(): Promise<void> {
@@ -580,35 +634,56 @@ export class Win32Query implements WindowQueryBackend {
 
   /* ---------------------------------------------------------------- internals */
 
-  private ensureHost(): Promise<boolean> {
-    if (this.host !== undefined && this.host.exitCode === null) return Promise.resolve(true);
+  private ensureHost(): Promise<void> {
+    if (this.host !== undefined && this.host.exitCode === null) return Promise.resolve();
     if (this.starting !== undefined) return this.starting;
-    this.starting = this.spawnHost().then(
-      (ok) => {
-        this.starting = undefined;
-        return ok;
-      },
-      () => {
-        this.starting = undefined;
-        return false;
-      },
-    );
+    this.starting = this.startHostWithRetry().finally(() => {
+      this.starting = undefined;
+    });
     return this.starting;
   }
 
-  private spawnHost(): Promise<boolean> {
+  /** 启动宿主；首次失败（含就绪超时）后清理并重启一次，仍失败抛明确错误。 */
+  private async startHostWithRetry(): Promise<void> {
+    const readyTimeoutMs = this.options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    const attempts = this.options.retryOnFailure === false ? 1 : 2;
+    this.lastHostFailure = '';
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      if (this.disposed) break;
+      const ok = await this.spawnHost(readyTimeoutMs);
+      if (ok) return;
+      // 宿主已被 kill 或自行退出：清空 host/pending/ready，避免下一次启动读到旧状态。
+      this.teardown(new Error('query host not ready'));
+    }
+
+    throw new WindowQueryHostError(
+      `win32-query: query host did not become ready within ${readyTimeoutMs} ms ` +
+        `after ${attempts} attempt(s)` +
+        (this.lastHostFailure === '' ? '' : `; last failure: ${this.lastHostFailure}`),
+      attempts,
+      readyTimeoutMs,
+    );
+  }
+
+  private spawnHost(readyTimeoutMs: number): Promise<boolean> {
     if (process.platform !== 'win32') return Promise.resolve(false);
 
     const { promise, resolve } = Promise.withResolvers<boolean>();
     let settled = false;
     let readyTimer: NodeJS.Timeout | undefined;
-    const settle = (ok: boolean): void => {
+    let stderrTail = '';
+    const onReady = (ok: boolean): void => {
+      settle(ok, ok ? '' : 'host closed before ready');
+    };
+    const settle = (ok: boolean, failure = ''): void => {
       if (settled) return;
       settled = true;
       clearTimeout(readyTimer);
+      if (!ok) this.lastHostFailure = failure === '' ? 'host not ready' : failure;
+      if (this.readyResolve === onReady) this.readyResolve = undefined;
       resolve(ok);
     };
-
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(
@@ -623,35 +698,51 @@ export class Win32Query implements WindowQueryBackend {
         ],
         { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
       );
-    } catch {
-      settle(false);
+    } catch (error) {
+      settle(false, `spawn failed: ${error instanceof Error ? error.message : String(error)}`);
       return promise;
     }
 
     readyTimer = setTimeout(() => {
-      child.kill();
-      settle(false);
-    }, READY_TIMEOUT_MS);
+      try {
+        child.kill();
+      } catch {
+        // 进程可能已退出。
+      }
+      settle(false, `no ready signal within ${readyTimeoutMs} ms`);
+    }, readyTimeoutMs);
     readyTimer.unref?.();
 
     this.host = child;
-    this.readyResolve = settle;
+    this.readyResolve = onReady;
     this.decoder = new StringDecoder('utf8');
     this.buffer = '';
     this.raw = Buffer.alloc(0);
     this.decodeIssues = 0;
 
     child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
-    child.stderr.on('data', () => {
-      // 只读查询的诊断输出不进入控制流。
+    child.stderr.on('data', (chunk: Buffer) => {
+      // 只读查询的诊断输出不进入控制流，但保留尾部用于启动失败的报告。
+      stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-400);
     });
-    child.on('error', () => {
-      this.teardown(new Error('query host failed to start'));
-      settle(false);
+    child.on('error', (error: Error) => {
+      settle(false, `host failed to start: ${error.message}`);
+      // 只有仍是当前宿主时才清空，避免迟到的事件误杀重启后的新宿主。
+      if (this.host === child) this.teardown(new Error('query host failed to start'));
     });
     child.on('exit', () => {
-      this.teardown(new Error('query host exited'));
-      settle(false);
+      const detail = stderrTail
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== '')
+        .pop();
+      settle(
+        false,
+        detail === undefined || detail === ''
+          ? 'host exited before ready'
+          : `host exited: ${detail}`,
+      );
+      if (this.host === child) this.teardown(new Error('query host exited'));
     });
     return promise;
   }
@@ -736,9 +827,10 @@ export class Win32Query implements WindowQueryBackend {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        // 宿主可能已卡死：销毁后下次重新拉起，避免请求永久堆积。
-        this.teardown(new Error('query host timed out'));
-        reject(new Error('query host timed out'));
+        // 宿主可能已卡死：销毁后由调用方重启重试，避免请求永久堆积。
+        const error = new HostRequestTimeoutError(`query host timed out after ${timeoutMs} ms`);
+        this.teardown(error);
+        reject(error);
       }, timeoutMs);
       timer.unref?.();
 
