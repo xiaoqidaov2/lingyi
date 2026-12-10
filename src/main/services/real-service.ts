@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { access, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -833,10 +834,26 @@ type DevicePortLike = Pick<
   screenshotStable?(options?: StableScreenshotOptions): Promise<StableFrame>;
 };
 
-/** `<repo>/resources/input-hook/hook.ps1`；`dist/src/main/services` 往上四层是仓库根。 */
-const DEFAULT_HOOK_SCRIPT = fileURLToPath(
-  new URL('../../../../resources/input-hook/hook.ps1', import.meta.url),
-);
+/**
+ * 解析默认钩子脚本：打包后优先 `process.resourcesPath/input-hook/hook.ps1`，
+ * 没有（开发树 / 测试）才回退 `<repo>/resources/input-hook/hook.ps1`。
+ *
+ * `process.resourcesPath` 是 Electron 注入的只读属性，Node 测试里不存在；把它
+ * 显式作为参数传入，测试不用改全局对象。
+ */
+export function resolveDefaultHookScript(
+  resourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string })
+    .resourcesPath,
+  moduleUrl: string = import.meta.url,
+): string {
+  if (resourcesPath !== undefined && resourcesPath.length > 0) {
+    const packaged = path.join(resourcesPath, 'input-hook', 'hook.ps1');
+    if (existsSync(packaged)) return packaged;
+  }
+  return fileURLToPath(new URL('../../../../resources/input-hook/hook.ps1', moduleUrl));
+}
+
+const DEFAULT_HOOK_SCRIPT = resolveDefaultHookScript();
 
 /** 已结束录制的记忆条数：够界面刷新，又不会随会话永久堆积。 */
 const RECORD_RESULT_LIMIT = 20;

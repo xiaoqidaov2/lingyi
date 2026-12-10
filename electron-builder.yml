@@ -58,3 +58,6 @@ extraResources:
     to: maa
   - from: resources/templates
     to: templates
+  # 被动录制钩子：安装版从 process.resourcesPath/input-hook/hook.ps1 读取。
+  - from: resources/input-hook/hook.ps1
+    to: input-hook/hook.ps1
