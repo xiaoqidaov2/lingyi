@@ -1,6 +1,6 @@
 # G4 试点发布验收（Pilot）
 
-基线：`origin/main` = `08b949f`（2026-12-10），审阅修复与剩余收口合并后为 `29146c`。§1–§5 是本轮第一次打包（分支
+基线：`origin/main` = `08b949f`（2026-12-10），审阅修复、剩余收口与未实现清单合并后为 `fed3fc5`。§1–§5 是本轮第一次打包（分支
 `feat/g4-compliance`，基线 `c00c7b2`）的实测记录，原样保留并标注为历史；当前状态以 §8 为准。
 所有数字来自本机实际执行；未执行的项明确标为未执行，不用推断值填充。
 
@@ -139,12 +139,12 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 - LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。
 - 上游未给出 `onnxruntime_maa.dll` / `opencv_world4_maa.dll` 的逐项构建说明。
 
-## 8. 最终验收（2026-12-10，`main` 29146c）
+## 8. 最终验收（2026-12-10，`main` fed3fc5）
 
-- G4 证据基线 `08b949f`；2026-12-10 审阅修复、剩余收口与未实现清单的 10+ 分支已合并到 `29146c`：IPC 错误透传、GUI 模式门、`file://` 导航围栏、发布门、文档对齐、首启运行配置、构建拆分、外链白名单、asset/settings 通道、验收报告契约、GUI rerun + 前台授权、`queryWindowState` 超时、录制控制与安装包钩子。
-- `npm run verify`（合并后 `29146c`）：**757 + 3 测试全过**（lint / 三份 typecheck / boundaries / DirectML / fault-matrix / reports）。
-- `npm run package`（合并后 `29146c`）：exit 0；`BUILD-INFO` 记录 `29146c`、`sourceState: clean`；NSIS 安装包
-  `lingyi-0.1.0-setup.exe` 148,015,469 bytes（sha256 `8834e60fc595fa998fef121d95043b38264bbe9ffe0c52a05b67800791a47322`）；
+- G4 证据基线 `08b949f`；2026-12-10 审阅修复、剩余收口与未实现清单的分支已合并到 `fed3fc5`：IPC 错误透传、GUI 模式门、`file://` 导航围栏、发布门、文档对齐、首启运行配置、构建拆分、外链白名单、asset/settings 通道、验收报告契约、GUI rerun + 前台授权、`queryWindowState` 超时、录制控制、安装包钩子、GUI record/rerun 入口。
+- `npm run verify`（合并后 `fed3fc5`）：**778 + 3 测试全过**（lint / 三份 typecheck / boundaries / DirectML / fault-matrix / reports）。
+- `npm run package`（合并后 `fed3fc5`）：exit 0；`BUILD-INFO` 记录 `fed3fc5`、`sourceState: clean`；NSIS 安装包
+  `lingyi-0.1.0-setup.exe` 148,029,711 bytes（sha256 `6f4967a33f0d53087490c583ea020818ff0fcc8a0a20b485c3687d8ffd202ef5`）；
   `check:ocr` 在前；SBOM 32 components；`replace-check` replace→0 / corrupt→1 / restore→0；`win-unpacked/resources/input-hook/hook.ps1` 存在且与仓库一致。历史打包为 `f5d93fe`（合规记录 `5c76118`）。
 - 冷启动 `accept:pilot`（游戏未运行，attempt 1 无重试）：**21 PASS · 0 FAIL · 0 SKIP**，
   `launched=true`、readiness settled 15.9 s / 89 次轮询 / 4 次换屏、OCR 0.996、1 步 1 次模型调用、$0.00049。
