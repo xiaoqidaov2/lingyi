@@ -129,6 +129,19 @@ while ($true) {
 `;
 }
 
+/**
+ * 首个请求故意延迟 `delayMs` 后才应答，之后恢复正常。
+ * 冷机 PowerShell 首次 `ConvertFrom-Json`/JIT 可能远超旧的 1500 ms 默认预算，
+ * 这里要证明默认预算覆盖真实冷机应答，而不是把慢应答误判成宿主故障。
+ */
+function delayedFirstRespond(result: string, delayMs: number): string {
+  return `  if (-not $Global:__lingyiFirstQueryDone) {
+    $Global:__lingyiFirstQueryDone = $true
+    Start-Sleep -Milliseconds ${delayMs}
+  }
+  $out.WriteLine('{"id":"' + $req.id + '","result":' + '${result}' + '}')`;
+}
+
 test('冷启动 3 秒才就绪：默认就绪预算内仍能完成查询', {
   skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
 }, async () => {
@@ -163,17 +176,40 @@ test('宿主永不就绪：重启一次后抛明确错误，而不是静默返�
   }
 });
 
+test('冷启动首个请求应答慢 2 秒：默认查询预算内不误杀宿主', {
+  skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
+}, async () => {
+  const { query, diagnostics } = makeQuery(
+    fakeHost(delayedFirstRespond(RESULT_JSON, 2_000), UTF8_PREAMBLE),
+  );
+  try {
+    const started = Date.now();
+    const facts = await query.query('0x0000000000001234');
+    assert.equal(facts?.title, '中文标题 - Notepad');
+    // 诊断非空即说明超时被当成宿主故障、重启过一次；默认预算必须让这条为空。
+    assert.deepEqual(diagnostics, []);
+    assert.ok(Date.now() - started >= 2_000, '假宿主确实延迟了 2 秒才应答');
+  } finally {
+    await query.close();
+  }
+});
+
 test('首个请求超时：重启宿主后重试一次，结果照常返回', {
   skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
 }, async () => {
   const marker = join(tmpdir(), `lingyi-query-${process.pid}-${Date.now()}.marker`);
+  const diagnostics: string[] = [];
   const query = new Win32Query({
     hostScript: flakyFirstRequestHost(marker, RESULT_JSON),
     timeoutMs: 1_000,
+    onDiagnostic: (message) => diagnostics.push(message),
   });
   try {
     const facts = await query.query('0x0000000000001234');
     assert.equal(facts?.title, '中文标题 - Notepad');
+    // 显式注入的预算仍然生效：重试路径没被默认值改动吞掉。
+    assert.equal(diagnostics.length, 1);
+    assert.match(diagnostics[0] ?? '', /首个请求超时（1000 ms）/);
   } finally {
     await query.close();
     rmSync(marker, { force: true });

@@ -437,6 +437,15 @@ while ($true) {
 /** 宿主就绪预算的默认值；CI 冷机首次 spawn 明显更慢，10 s 为实测安全值。 */
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
 
+/**
+ * 单次查询预算的默认值，与就绪预算一致。
+ *
+ * 旧值 1500 ms 只覆盖了热宿主的 0.6–1 ms 应答：CI 冷机上 PowerShell 首次
+ * `ConvertFrom-Json`/JIT 远超 1.5 s，会把正常应答当成宿主故障、销毁重启并留下
+ * 诊断，让「3 秒才就绪」用例在 CI 上偶发失败。默认值必须覆盖冷机首请求。
+ */
+const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
+
 /** 单次请求超时（宿主已被销毁）的内部错误，用来和业务失败区分。 */
 class HostRequestTimeoutError extends Error {
   constructor(message: string) {
@@ -550,7 +559,8 @@ function toFacts(raw: Record<string, unknown>): WindowFacts | null {
  * - 懒启动：首次 `query` 才 `spawn`，等待 `{"ready":true}`（含一次 `Add-Type` 编译）。
  * - 就绪预算默认 10 s，可用 `readyTimeoutMs` 注入；首次失败（含超时）后重启
  *   一次，仍失败抛 `WindowQueryHostError`。
- * - 请求串行：一个 in-flight 请求；超时即销毁宿主并重启重试一次，仍失败抛错。
+ * - 请求预算默认 10 s（与就绪预算一致，覆盖冷机首请求），可用 `timeoutMs` 注入；
+ *   请求串行：一个 in-flight 请求；超时即销毁宿主并重启重试一次，仍失败抛错。
  * - 输出按行解析，跳过非 JSON 行（PowerShell 可能向 stdout 写 CLIXML 进度块）。
  * - 编码：宿主声明 UTF-8 输出（脚本开头设 `[Console]::OutputEncoding`）。某行含
  *   U+FFFD 且原始字节非法时记一条诊断，不改变控制流。
@@ -573,7 +583,7 @@ export class Win32Query implements WindowQueryBackend {
 
   constructor(
     private readonly options: {
-      /** 每次查询的预算；默认 1500 ms。 */
+      /** 每次查询的预算；默认 10 s（`DEFAULT_QUERY_TIMEOUT_MS`），可注入。 */
       timeoutMs?: number;
       /** 宿主等待 `{"ready":true}` 的预算；默认 10 s，测试可注入。 */
       readyTimeoutMs?: number;
@@ -592,7 +602,7 @@ export class Win32Query implements WindowQueryBackend {
     // 非 Windows 是平台不可用，不是宿主故障，保持原有降级语义。
     if (process.platform !== 'win32') return null;
 
-    const timeoutMs = this.options.timeoutMs ?? 1500;
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         await this.ensureHost();
