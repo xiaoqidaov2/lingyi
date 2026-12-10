@@ -16,6 +16,7 @@ export function Button(props: {
   children: ReactNode;
   onClick?: () => void;
   variant?: 'default' | 'primary' | 'danger' | 'stop' | 'quiet';
+  type?: 'button' | 'submit';
   disabled?: boolean;
   title?: string | undefined;
   ariaLabel?: string | undefined;
@@ -23,7 +24,7 @@ export function Button(props: {
 }): ReactNode {
   return (
     <button
-      type="button"
+      type={props.type ?? 'button'}
       className="button"
       data-variant={props.variant ?? 'default'}
       onClick={props.onClick}
