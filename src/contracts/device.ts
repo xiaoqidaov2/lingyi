@@ -99,6 +99,11 @@ export const windowSummarySchema = z.strictObject({
   clientArea: clientAreaSchema,
   dpi: z.number().positive(),
   minimized: z.boolean(),
+  /**
+   * 窗口是否匹配当前游戏档案（窗口类名或进程名）。设备层不知道档案，只有装配了运行
+   * 配置的主进程能判断，因此是可选的补充字段；缺省表示未判断，界面不显示徽标。
+   */
+  matchesProfile: z.boolean().optional(),
 });
 export type WindowSummary = z.infer<typeof windowSummarySchema>;
 

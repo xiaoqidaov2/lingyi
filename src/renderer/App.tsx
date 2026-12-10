@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useMemo, useReducer, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   CandidateView,
   CapabilityEvent,
+  CapabilitySnapshot,
   GoalAcceptance,
   PublishedRef,
   RunSnapshot,
@@ -9,6 +18,7 @@ import type {
   SessionSummary,
   SessionView,
 } from '../contracts/ipc.js';
+import type { WindowSummary } from '../contracts/device.js';
 import type { RunMode } from '../contracts/common.js';
 import { Badge, Button, StatusDot } from './components/ui.js';
 import { Conversation, sessionHeading } from './components/Conversation.js';
@@ -17,10 +27,16 @@ import { EditCandidateDialog, PublishDialog, InterruptDialog } from './component
 import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
 import { Composer } from './components/Composer.js';
 import { RightRail } from './components/RightRail.js';
+import { WindowPicker } from './components/WindowPicker.js';
 import { fill, T } from './i18n/zh-CN.js';
 import { formatClock, formatCost } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
 import { loadInitialState, type Snapshots } from './state/initial-load.js';
+import {
+  bindTargetFor,
+  type WindowPickerError,
+  windowFilter,
+} from './state/window-picker.js';
 import {
   applyAuth,
   applyCandidateEdit,
@@ -130,6 +146,33 @@ function initialSnapshot(): Snapshots {
   return { capability: undefined, budget: undefined, schedules: [], activity: undefined };
 }
 
+/** 探测在后台跑；没有事件时用有界轮询收尾（失败只写 lastError，不发事件）。 */
+const PROBE_POLL_INTERVAL_MS = 1500;
+const PROBE_POLL_LIMIT_MS = 90_000;
+/** 快照里已经有错误且没有别的变化：超过这个时间就停止「探测中」，避免无限转圈。 */
+const PROBE_ERROR_GRACE_MS = 5000;
+
+type WindowPickerState = {
+  open: boolean;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  windows: readonly WindowSummary[];
+  error: WindowPickerError | undefined;
+  busyHwnd: string | undefined;
+  /** 本地选中的窗口事实：快照里的 binding 不带 PID 与句柄。 */
+  bound: { readonly pid: number; readonly hwndHex: string } | undefined;
+  probing: boolean;
+};
+
+const INITIAL_WINDOW_PICKER: WindowPickerState = {
+  open: false,
+  status: 'idle',
+  windows: [],
+  error: undefined,
+  busyHwnd: undefined,
+  bound: undefined,
+  probing: false,
+};
+
 export function App(): ReactNode {
   const [state, dispatch] = useReducer(reduce, undefined, initialAppState);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
@@ -139,6 +182,27 @@ export function App(): ReactNode {
   const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
 
   const bridge = typeof window === 'undefined' ? undefined : window.lingyi;
+  const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
+  const probeBaseline = useRef<string | undefined>(undefined);
+  const probeErrorBaseline = useRef<string | undefined>(undefined);
+
+  const refreshCapability = useCallback(async (): Promise<CapabilitySnapshot | undefined> => {
+    if (bridge === undefined) return undefined;
+    const got = await bridge.invoke('lingyi:capability:get', {});
+    if (!got.ok) return undefined;
+    const next = got.data as CapabilitySnapshot;
+    setSnapshot((previous) => ({ ...previous, capability: next }));
+    return next;
+  }, [bridge]);
+
+  const markProbeBaseline = useCallback((): void => {
+    const capability = snapshot.capability;
+    probeBaseline.current = capability?.probe?.decidedAt;
+    probeErrorBaseline.current =
+      capability?.lastError === undefined
+        ? undefined
+        : `${capability.lastError.code}|${capability.lastError.message}`;
+  }, [snapshot.capability]);
 
   useEffect(() => {
     if (bridge === undefined) return;
@@ -168,14 +232,51 @@ export function App(): ReactNode {
       dispatch({ kind: 'runBatch', batch: payload as Parameters<typeof applyRunBatch>[1] });
     });
     const offCapability = bridge.on('lingyi:capability:event', (payload) => {
-      dispatch({ kind: 'capability', event: payload as CapabilityEvent });
+      const event = payload as CapabilityEvent;
+      dispatch({ kind: 'capability', event });
+      if (event.type === 'probe.completed') {
+        setPicker((previous) => (previous.probing ? { ...previous, probing: false } : previous));
+        void refreshCapability();
+      }
+      if (event.type === 'window.lost') {
+        setPicker((previous) => ({
+          ...previous,
+          probing: false,
+          error: { kind: 'lost', code: event.code },
+        }));
+        void refreshCapability();
+      }
     });
     return () => {
       cancelled = true;
       offRun();
       offCapability();
     };
-  }, [bridge]);
+  }, [bridge, refreshCapability]);
+
+  // 绑定/重新探测后没有事件可等时，用有界轮询收尾；探测结果一出现就停。
+  useEffect(() => {
+    if (bridge === undefined || !picker.probing) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      void (async () => {
+        const next = await refreshCapability();
+        if (next === undefined) return;
+        const decidedAt = next.probe?.decidedAt;
+        const errorKey =
+          next.lastError === undefined
+            ? undefined
+            : `${next.lastError.code}|${next.lastError.message}`;
+        const settled =
+          (decidedAt !== undefined && decidedAt !== probeBaseline.current) ||
+          (errorKey !== undefined && errorKey !== probeErrorBaseline.current) ||
+          (next.lastError !== undefined && Date.now() - startedAt > PROBE_ERROR_GRACE_MS) ||
+          Date.now() - startedAt > PROBE_POLL_LIMIT_MS;
+        if (settled) setPicker((previous) => ({ ...previous, probing: false }));
+      })();
+    }, PROBE_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [bridge, picker.probing, refreshCapability]);
 
   const run = useMemo(() => {
     const first = Object.values(state.gui.run.runs)[0];
@@ -299,6 +400,86 @@ export function App(): ReactNode {
     dispatch({ kind: 'draft', text: '' });
   };
 
+  const refreshWindows = useCallback((): void => {
+    if (bridge === undefined) return;
+    setPicker((previous) => ({ ...previous, status: 'loading', error: undefined }));
+    void (async () => {
+      const listed = await bridge.invoke('lingyi:capability:listWindows', windowFilter());
+      if (!listed.ok) {
+        setPicker((previous) => ({
+          ...previous,
+          status: 'error',
+          windows: [],
+          error: { kind: 'list', code: listed.code },
+        }));
+        return;
+      }
+      setPicker((previous) => ({
+        ...previous,
+        status: 'ready',
+        windows: listed.data as WindowSummary[],
+        error: undefined,
+      }));
+    })();
+  }, [bridge]);
+
+  const openWindowPicker = useCallback((): void => {
+    setPicker((previous) => ({ ...previous, open: true, error: undefined }));
+    refreshWindows();
+    void refreshCapability();
+  }, [refreshCapability, refreshWindows]);
+
+  const closeWindowPicker = useCallback((): void => {
+    // 关闭时结束「探测中」指示，连带有界轮询一起停掉；结果仍由 capability 事件/快照刷新。
+    setPicker((previous) => ({ ...previous, open: false, probing: false }));
+  }, []);
+
+  const bindWindow = useCallback(
+    (window: WindowSummary): void => {
+      if (bridge === undefined) return;
+      markProbeBaseline();
+      setPicker((previous) => ({ ...previous, busyHwnd: window.hwndHex, error: undefined }));
+      void (async () => {
+        const bound = await bridge.invoke('lingyi:capability:bind', bindTargetFor(window));
+        if (!bound.ok) {
+          setPicker((previous) => ({
+            ...previous,
+            busyHwnd: undefined,
+            error: { kind: 'bind', code: bound.code },
+          }));
+          return;
+        }
+        setPicker((previous) => ({
+          ...previous,
+          busyHwnd: undefined,
+          bound: { pid: window.pid, hwndHex: window.hwndHex },
+          probing: true,
+        }));
+        await refreshCapability();
+      })();
+    },
+    [bridge, markProbeBaseline, refreshCapability],
+  );
+
+  const reprobe = useCallback(
+    (reason: 'user_request' | 'input_anomaly'): void => {
+      if (bridge === undefined) return;
+      markProbeBaseline();
+      setPicker((previous) => ({ ...previous, probing: true, error: undefined }));
+      void (async () => {
+        const started = await bridge.invoke('lingyi:capability:reprobe', { reason });
+        if (!started.ok) {
+          setPicker((previous) => ({
+            ...previous,
+            probing: false,
+            error: { kind: 'reprobe', code: started.code },
+          }));
+        }
+      })();
+    },
+    [bridge, markProbeBaseline],
+  );
+
   const refreshSchedules = async (): Promise<void> => {
     if (bridge === undefined) return;
     const listed = await bridge.invoke('lingyi:schedule:list', {});
@@ -362,6 +543,9 @@ export function App(): ReactNode {
       if (intent.kind === 'escape') {
         dispatch({ kind: 'dialog', dialog: undefined });
         setScheduleOpen(false);
+        setPicker((previous) =>
+          previous.open ? { ...previous, open: false, probing: false } : previous,
+        );
       }
     };
     window.addEventListener('keydown', onKey);
@@ -451,14 +635,29 @@ export function App(): ReactNode {
           </span>
           <span className="titlebar-spacer" />
           {snapshot.capability?.binding === undefined ? (
-            <Button variant="primary">{T.titlebar.chooseWindow}</Button>
+            <Button variant="primary" onClick={openWindowPicker}>
+              {T.titlebar.chooseWindow}
+            </Button>
           ) : (
-            <span className="titlebar-meta">
-              {snapshot.capability.binding.windowTitle} ·{' '}
-              {snapshot.capability.binding.clientArea.width}×
-              {snapshot.capability.binding.clientArea.height} · DPI{' '}
-              {snapshot.capability.binding.dpi}
-            </span>
+            <button
+              type="button"
+              className="binding-chip"
+              aria-haspopup="dialog"
+              title={T.titlebar.openPicker}
+              onClick={openWindowPicker}
+            >
+              <span className="binding-chip-title">
+                {snapshot.capability.binding.windowTitle}
+              </span>
+              {picker.bound === undefined ? null : (
+                <span className="titlebar-meta">
+                  {fill(T.titlebar.boundPid, { pid: picker.bound.pid })}
+                </span>
+              )}
+              {picker.probing ? (
+                <span className="titlebar-meta">{T.windowPicker.probing}</span>
+              ) : null}
+            </button>
           )}
           <Button variant="quiet" ariaLabel={T.titlebar.more} title={T.titlebar.more}>
             ⋯
@@ -509,8 +708,12 @@ export function App(): ReactNode {
         budget={snapshot.budget}
         schedules={snapshot.schedules}
         activity={snapshot.activity}
+        probing={picker.probing}
         pendingAuthCount={run?.pendingAuthIds.length ?? 0}
         pendingSideEffectCount={pendingSideEffects}
+        onChooseWindow={openWindowPicker}
+        onReprobe={() => reprobe('user_request')}
+        onMarkAnomaly={() => reprobe('input_anomaly')}
         onJumpToCard={() => {
           if (pendingAuth !== undefined) dispatch({ kind: 'toggle', id: pendingAuth });
         }}
@@ -519,6 +722,25 @@ export function App(): ReactNode {
           setScheduleOpen(true);
         }}
       />
+
+      {picker.open ? (
+        <WindowPicker
+          windows={picker.windows}
+          status={picker.status}
+          error={picker.error}
+          binding={snapshot.capability?.binding}
+          bound={picker.bound}
+          probe={snapshot.capability?.probe}
+          lastError={snapshot.capability?.lastError}
+          probing={picker.probing}
+          busyHwnd={picker.busyHwnd}
+          onRefresh={refreshWindows}
+          onBind={bindWindow}
+          onReprobe={() => reprobe('user_request')}
+          onMarkAnomaly={() => reprobe('input_anomaly')}
+          onClose={closeWindowPicker}
+        />
+      ) : null}
 
       {dialog?.kind === 'publish' && candidate !== undefined ? (
         <PublishDialog

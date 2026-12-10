@@ -13,7 +13,12 @@ import {
 import { candidateSchema, type WorkflowCandidate } from '../../contracts/candidate.js';
 import type { CandidateRecord } from '../../contracts/candidate-record.js';
 import type { TerminalState } from '../../contracts/common.js';
-import type { DevicePort, IntegrityLevel, WindowBinding } from '../../contracts/device.js';
+import type {
+  DevicePort,
+  IntegrityLevel,
+  WindowBinding,
+  WindowSummary,
+} from '../../contracts/device.js';
 import { probePlanSchema } from '../../contracts/device.js';
 import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
 import type { GameProfile, GameProfileRef, ProbeTarget } from '../../contracts/game.js';
@@ -508,6 +513,12 @@ export type GuiRunExecutorResult = {
 
 export type GuiRunExecutor = (args: GuiRunExecutorArgs) => Promise<GuiRunExecutorResult>;
 
+/** 窗口是否属于当前游戏档案：类名优先，其次进程可执行文件名。 */
+function windowMatchesProfile(window: WindowSummary, profile: GameProfile): boolean {
+  if (profile.windowClass !== undefined && window.className === profile.windowClass) return true;
+  return window.processName.toLowerCase() === profile.exeIdentity.pathStem.toLowerCase();
+}
+
 /**
  * 设备调用的兜底观测：停止与决策/守卫的竞态里，循环可能已放弃一个正在进行的
  * 设备调用（`raceAbort` 在信号已中止时直接返回），随后设备取消会让那个 Promise
@@ -664,6 +675,8 @@ export class RealGuiService implements GuiService {
   private binding: InvokeResponseOf<'lingyi:capability:get'>['binding'];
   private lastProbe: InvokeResponseOf<'lingyi:capability:get'>['probe'];
   private lastCapabilityError: InvokeResponseOf<'lingyi:capability:get'>['lastError'];
+  /** 最近错误的来源：设备加载错误在设备恢复后清除，探测错误保留到下一次探测成功。 */
+  private lastCapabilityErrorSource: 'device' | 'probe' | 'config' | undefined;
   private runSequence = 0;
 
   constructor(options: RealGuiServiceOptions) {
@@ -1282,49 +1295,67 @@ export class RealGuiService implements GuiService {
   /* ---------------------------------------------------------------- capability */
 
   async getCapability(): Promise<CapabilitySnapshot> {
-    const snapshot: CapabilitySnapshot = {
-      ...(this.binding === undefined ? {} : { binding: this.binding }),
-      ...(this.lastProbe === undefined ? {} : { probe: this.lastProbe }),
-      ...(this.lastCapabilityError === undefined ? {} : { lastError: this.lastCapabilityError }),
-    };
-
     let probeDevice: DevicePortLike;
     try {
       probeDevice = this.deviceOrThrow();
       probeDevice.capabilities();
-      this.lastCapabilityError = undefined;
+      // 设备恢复只清除设备自身的错误；探测失败要留到下一次探测成功。
+      if (this.lastCapabilityErrorSource === 'device') {
+        this.lastCapabilityError = undefined;
+        this.lastCapabilityErrorSource = undefined;
+      }
     } catch (error) {
       this.lastCapabilityError = {
         code: error instanceof LingyiError ? error.code : ERROR.DEVICE_MAA_LOAD_FAILED,
         message: error instanceof Error ? error.message : String(error),
       };
-      return {
-        ...snapshot,
-        lastError: this.lastCapabilityError,
-      };
+      this.lastCapabilityErrorSource = 'device';
     }
 
+    // 探测失败只写 lastError、不发事件；成功路径也必须带上它，界面才能显示失败原因。
     return {
       ...(this.binding === undefined ? {} : { binding: this.binding }),
       ...(this.lastProbe === undefined ? {} : { probe: this.lastProbe }),
+      ...(this.lastCapabilityError === undefined ? {} : { lastError: this.lastCapabilityError }),
     };
   }
 
+  /**
+   * 窗口列表（TRD §7.10）。渲染层拿不到运行配置里的游戏档案引用，请求里的
+   * `gameProfileRef` 只是契约占位，这里统一换成 `gui-runtime.json` 的真实引用。
+   */
   async listWindows(
     payload: InvokeRequestOf<'lingyi:capability:listWindows'>,
   ): Promise<InvokeResponseOf<'lingyi:capability:listWindows'>> {
+    const config = await this.configOrNull();
+    const filter =
+      config === null ? payload : { ...payload, gameProfileRef: config.gameProfileRef };
+    let windows: WindowSummary[];
     try {
-      return await this.deviceOrThrow().listWindows(payload);
+      windows = await this.deviceOrThrow().listWindows(filter);
     } catch (error) {
       if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND) {
         return [];
       }
       throw error;
     }
+    if (config === null) return windows;
+    const profile = config.profile;
+    const annotated = windows.map((window) => ({
+      ...window,
+      matchesProfile: windowMatchesProfile(window, profile),
+    }));
+    // 档案匹配的窗口排在前面；其余窗口仍可选，用于记事本等真实走查。
+    return annotated.sort(
+      (left, right) => Number(right.matchesProfile) - Number(left.matchesProfile),
+    );
   }
 
   async bindWindow(payload: InvokeRequestOf<'lingyi:capability:bind'>): Promise<{ jobId: string }> {
-    const binding = await this.deviceOrThrow().bind(payload);
+    const config = await this.configOrNull();
+    const target =
+      config === null ? payload : { ...payload, gameProfileRef: config.gameProfileRef };
+    const binding = await this.deviceOrThrow().bind(target);
     this.rawBinding = binding;
     this.binding = {
       windowTitle: binding.title,
@@ -2031,6 +2062,7 @@ export class RealGuiService implements GuiService {
         code: ERROR.CONTRACT_PARAM_INVALID,
         message: '未接线：缺少 gui-runtime.json，无法探测输入方式',
       };
+      this.lastCapabilityErrorSource = 'config';
       return;
     }
     try {
@@ -2062,11 +2094,13 @@ export class RealGuiService implements GuiService {
       this.lastProbe = result;
       this.sink.capabilityEvent({ type: 'probe.completed', jobId, result });
       this.lastCapabilityError = undefined;
+      this.lastCapabilityErrorSource = undefined;
     } catch (error) {
       this.lastCapabilityError = {
         code: error instanceof LingyiError ? error.code : ERROR.DEVICE_PROBE_FAILED,
         message: error instanceof Error ? error.message : String(error),
       };
+      this.lastCapabilityErrorSource = 'probe';
     }
   }
 

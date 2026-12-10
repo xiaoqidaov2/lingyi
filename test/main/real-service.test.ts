@@ -3,7 +3,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { DeviceCapabilities, WindowSummary } from '../../src/contracts/device.js';
+import type {
+  DeviceCapabilities,
+  WindowFilter,
+  WindowSummary,
+} from '../../src/contracts/device.js';
 import { envFingerprintSchema } from '../../src/contracts/device.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import type { RunEventBatch } from '../../src/contracts/ipc.js';
@@ -811,4 +815,71 @@ test('capability:get 在原生依赖加载失败时返回 lastError，而不是�
   const snapshot = await service.getCapability();
   assert.equal(snapshot.lastError?.code, ERROR.DEVICE_MAA_LOAD_FAILED);
   await service.dispose();
+});
+
+test('listWindows 用运行配置的档案标注并优先排序，忽略渲染层的占位引用', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const seenFilters: WindowFilter[] = [];
+    class TwoWindows {
+      capabilities(): DeviceCapabilities {
+        throw new LingyiError(ERROR.DEVICE_MAA_LOAD_FAILED, 'not needed here');
+      }
+      async listWindows(filter: WindowFilter): Promise<WindowSummary[]> {
+        seenFilters.push(filter);
+        return [
+          {
+            hwndHex: '0x2',
+            pid: 22,
+            title: 'notepad',
+            className: 'Notepad',
+            processName: 'notepad.exe',
+            clientArea: { width: 800, height: 600 },
+            dpi: 96,
+            minimized: false,
+          },
+          {
+            hwndHex: '0x1',
+            pid: 11,
+            title: 'game',
+            className: 'Engine',
+            processName: 'SlayTheSpire2.exe',
+            clientArea: { width: 1922, height: 1080 },
+            dpi: 96,
+            minimized: false,
+          },
+        ];
+      }
+      async bind(): Promise<never> {
+        throw new Error('unused');
+      }
+      async probeInput(): Promise<never> {
+        throw new Error('unused');
+      }
+      cancel(): void {}
+      async dispose(): Promise<void> {}
+    }
+
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      device: new TwoWindows(),
+    });
+    const listed = await service.listWindows({
+      gameProfileRef: { id: 'gui-runtime', version: '0.0.0', contentHash: '0'.repeat(64) },
+    });
+    assert.deepEqual(
+      listed.map((window) => [window.title, window.matchesProfile]),
+      [
+        ['game', true],
+        ['notepad', false],
+      ],
+    );
+    assert.equal(seenFilters[0]?.gameProfileRef.contentHash, config.gameProfileRef.contentHash);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
 });
