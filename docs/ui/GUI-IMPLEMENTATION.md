@@ -1,6 +1,6 @@
 # 灵弈 GUI · 首版实现对照（G1 / Issue #14）
 
-- 依据：`docs/ui/DESIGN.md` v0.1、`docs/TRD.md` v1.9 §7、`docs/PRD.md` v2.8 §11.1。
+- 依据：`docs/ui/DESIGN.md` v0.1、`docs/TRD.md` v1.10 §7、`docs/PRD.md` v2.9 §11.1、§14。
 - 范围：三栏壳、三张卡片、IPC 白名单与 preload、令牌落地。示例数据仅用于评审，不接真实设备与模型。
 - 状态：首版实现说明；与设计稿的差异见 §5。
 
@@ -93,15 +93,20 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 ## 5. 与设计稿的差异（实现决定）
 
-| # | 设计稿 | 实现 | 原因 |
+本表同时登记 PRD/TRD 明确要求、但实现尚未落地的项；未在此表出现的差异按缺陷处理。
+
+| # | 设计稿 / 要求 | 实现 | 原因与状态 |
 |---|---|---|---|
-| 1 | 组件映射 shadcn/ui（Radix + Tailwind） | 基础件已接入 shadcn/ui：Button、Badge、ToggleGroup（模式切换）；其余组件仍是手写等价件 | 2026-12-11 起渲染层按真实 require 图注册 Radix/CVA/clsx/tailwind-merge（`prepare-gui.mjs`），Tailwind 只产出 utilities，全局重置进 `@layer base`。未迁 Dialog/DropdownMenu/Tooltip：Radix Portal 在静态渲染测试里不输出内容，需先补 DOM 测试环境。原记录误写「PRD §16 未列」；PRD §14 技术栈表已列 shadcn/ui 为 G4 组件 |
+| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | 基础件已接入 shadcn/ui：Button、Badge、ToggleGroup（模式切换）；Dialog / DropdownMenu / Tooltip 及其余组件仍是手写等价件 | 2026-12-11 起 `prepare-gui.mjs` 按真实 require 图解析第三方 CJS，Radix/CVA/clsx/tailwind-merge 可加载；Tailwind 只产出 utilities，全局重置进 `@layer base`。Portaled 组件需要真实 DOM 测试环境，未迁。旧记录误写「PRD §16 未列」；PRD §14 已列。状态：基础件完成，Portal 组件随 DOM 测试环境迁移 |
 | 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
-| 5 | 资源/版本/日志/设置 Sheet | 只保留入口按钮，不打开 Sheet | TRD §7.10A：入口无完整通道时不得进入首版（定时任务已有 `schedule:list/create/cancel`，走右栏「管理」） |
+| 5 | 资源/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **未实现**：左、右栏都没有这四个入口，也没有 Sheet | TRD §7.10A 要求入口必须同时具备 IPC 通道、失败/取消事件、重连查询与验收，否则删除入口。现状：`asset:list/get/versions`、`settings:get/set` 通道已实现但无界面；日志没有通道。因此入口先删除，缺口如实登记为未实现，而不是「只保留入口按钮」。状态：待 v0.2 补 Sheet |
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
+| 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | 未引入：React `useReducer` + 纯 reducer（`state/stores.ts`、`gui-reducer.ts`） | 现有归并逻辑是可单测的纯函数，G4 收口期不换状态容器；偏差在此登记，随 v0.2 与第 1、9 项同批评估 |
+| 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | `tsc -p tsconfig*.json` → `scripts/build/prepare-gui.mjs` → electron-builder | 当前无打包器构建能通过 G4；第 1 项的基础件已用它接上（按 require 图注册 + Tailwind CLI），electron-vite 整体迁移仍未做 |
+| 10 | 左栏「会话与 Workflow 列表、搜索」；PRD §11.1 明确要求 | **部分实现**：左栏只有会话列表与搜索，没有 Workflow 列表；搜索只过滤会话 | `asset:list({kind:'workflow'})` 已实现，缺的是左栏列表与两侧联合搜索。`T.app.workflowLibrary` 字典键存在但未使用。状态：待 v0.2 补，不写成「已移除即合规」 |
 
 ## 6. 复现
 

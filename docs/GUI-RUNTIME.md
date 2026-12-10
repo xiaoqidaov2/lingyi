@@ -131,12 +131,16 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
 
 ## 已接线 / 未接线
 
-已接线：会话与对话投影、目标提交（`explore`）、运行事件（seq 合批 + 重放）、停止、
-运行中纠正 / 暂停 / 恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作
-逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取
-与原子保存、候选审查
-（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、真实识别引擎
+已接线：会话与对话投影、目标提交（`explore` / `rerun`）、人工录制
+（`record:start/stop/status`）、运行事件（seq 合批 + 重放）、停止、运行中纠正 / 暂停 /
+恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作逐项确认）、窗口能力/列表/
+绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取与原子保存、候选审查
+（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、资产查询与设置
+读写（`asset:list/get/versions`、`settings:get/set`，暂无界面入口）、真实识别引擎
 （`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。
+
+手动复跑（`goal:submit` 的 `rerun`）：按 `workflowRef{id,version,contentHash}` 解析已发布
+Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowReplay`，`modelCalls=0`。
 
 运行控制（TRD §4.3）：
 
@@ -159,15 +163,13 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
   全部确认、无阻塞项且资产版本内容哈希一致时发布，发布审计由资产库写入。
 - 会话重开（`session:open`）返回审查库里的全部候选；运行中还会带上 `activeRun` 快照。
 
-显式「未接线」（返回契约错误 `CONTRACT_PARAM_INVALID`，`detail: "unwired"`，中文说明原样返回到渲染层）：
-
-| 通道 | 原因 |
-|---|---|
-| `goal:submit` 的 `record` / `rerun` | 组合根只装配 `explore`；录制与复跑未接 |
+`goal:submit` 的 `record` 返回明确错误（`detail: "unwired"`），录制改走 `record:start`；
+这条不是缺口，其余通道均已接线。
 
 `schedule:list` 返回 `schedules.json` 中的真实任务；创建/取消写同一文件并更新内存调度，
-空列表就是真实空列表。左栏 Workflow 库与资产/版本/日志/设置入口已移除：没有 IPC 通道，
-按 TRD §7.10A 不进入首版。
+空列表就是真实空列表。左栏 Workflow 库与资产/版本/日志/设置入口已移除：`asset:*` 与
+`settings:*` 通道已实现但还没有 Sheet，日志没有通道；按 TRD §7.10A，入口缺界面/验收时
+删除，缺口登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5 第 5 项。
 
 ## 定时任务（LY-13）
 
@@ -183,7 +185,7 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
   先跑 `findUnattendedViolation`；含 `dangerous` 或 `unattendedAllowed=false` 的步骤直接拒绝
   （`AUTHORIZATION_REQUIRED` / `dangerous_step_unconfirmed`），不写文件。
 - **首版执行范围**：到点运行使用 `goalText` 的探索模式；`workflowRef` 只做资格校验与留档，
-  还没有接复跑执行器（`goal:submit` 的 `rerun` 仍显式未接线）。这是当前事实，不是隐藏回退。
+  定时触发还没有接复跑执行器（手动 `rerun` 已接线）。这是当前事实，不是隐藏回退。
 
 ## 证据帧协议（`lingyi-frame://`）
 
