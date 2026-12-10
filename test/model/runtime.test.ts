@@ -123,6 +123,7 @@ function startStub(
 
 function decisionInput(): DecisionInput {
   return {
+    mode: 'explore',
     package: {
       constraints: {
         systemPolicy: 'stay in the bound window',
@@ -152,6 +153,7 @@ function decisionInput(): DecisionInput {
         capturedAt: '2026-12-09T00:00:00.000Z',
       },
       trajectory: { steps: [], summaries: [] },
+      history: { turns: [], tokens: 0, compressed: false, droppedTurns: 0 },
     },
     tools: ['tap', 'key', 'done'],
     budgetRemaining: {

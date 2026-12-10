@@ -135,12 +135,12 @@ export function deriveCandidateId(
   return `cand_${digest.slice(0, 32)}`;
 }
 
-/** 一条 Trace 步骤的证据引用：traceId + seq + 帧哈希，均为可直接复核的定位点。 */
+/** 一条 Trace 步骤的证据引用：traceId + seq + 帧哈希（work 步骤无帧）。 */
 export function stepEvidence(trace: Trace, step: TraceStep): EvidenceRef {
   return {
     traceId: trace.traceId,
     seq: step.seq,
-    frameSha256: step.beforeFrame.sha256,
+    ...(step.beforeFrame === undefined ? {} : { frameSha256: step.beforeFrame.sha256 }),
   };
 }
 

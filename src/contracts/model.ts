@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { EvidenceRef, FrameRef, Region, RelPoint } from './common.js';
-import { evidenceRefSchema, sideEffectLevelSchema } from './common.js';
+import type { EvidenceRef, FrameRef, Region, RelPoint, RunMode } from './common.js';
+import { evidenceRefSchema, sideEffectLevelSchema, terminalStateSchema } from './common.js';
 import { hostActionSchema } from './host.js';
 import type { BudgetPolicy, BudgetSnapshot, StateLedger, VerifyResult } from './run.js';
 import type { Assertion, AssertionResult } from './workflow.js';
@@ -262,33 +262,84 @@ export type TrajectoryStep = {
 };
 
 /** Full tool output stored under `<dataRoot>/tool-results`, addressable by the model. */
-export type ToolArtifactRef = {
+export const toolArtifactRefSchema = z.strictObject({
   /** Relative to the data root; never absolute. */
-  relPath: string;
-  bytes: number;
-  sha256: string;
-};
+  relPath: z.string().min(1),
+  bytes: z.number().int().nonnegative(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/, 'expected a lowercase hex sha256'),
+});
+
+export type ToolArtifactRef = z.infer<typeof toolArtifactRefSchema>;
 
 /**
  * The latest tool result, shown to the model in full (bounded, tail-preserving)
  * instead of squeezing it into a trajectory brief. `summary` keeps the end of
  * the output — test failures and stack traces live there.
  */
-export type ToolResult = {
-  stepId: string;
-  actionKind: ToolName;
-  ok: boolean;
+export const toolResultSchema = z.strictObject({
+  stepId: z.string().min(1),
+  actionKind: toolNameSchema,
+  ok: z.boolean(),
   /** Tail-preserving excerpt; bounded by the context assembler. */
-  summary: string;
+  summary: z.string(),
   /** The excerpt dropped part of the output; the artifact holds all of it. */
-  truncated: boolean;
-  artifact?: ToolArtifactRef;
+  truncated: z.boolean(),
+  artifact: toolArtifactRefSchema.optional(),
   /** True when an identical read hit the `path+mtime+size` cache. */
-  cached?: boolean;
+  cached: z.boolean().optional(),
   /** The earlier step whose result was reused. */
-  cacheStepId?: string;
+  cacheStepId: z.string().min(1).optional(),
   /** Failure code when `ok` is false. */
-  errorCode?: string;
+  errorCode: z.string().min(1).optional(),
+});
+
+export type ToolResult = z.infer<typeof toolResultSchema>;
+
+/**
+ * One earlier conversation round of the same session (TRD §4.9).
+ * Derived from `StoredSession.items` plus that round's Trace; never model text.
+ */
+export const historyTurnSchema = z.strictObject({
+  /** The round's user goal, verbatim. */
+  goalText: z.string().min(1),
+  taskGoalType: z.string().min(1).optional(),
+  /** The round's recorded conclusion; absent when none was recorded. */
+  conclusion: z
+    .strictObject({
+      terminal: terminalStateSchema,
+      summary: z.string().min(1),
+    })
+    .optional(),
+  /** The `done` reason from that round's Trace, when present. */
+  closingReason: z.string().min(1).optional(),
+  /** Last ≤6 tool-result summaries from the round's Trace, each ≤200 chars. */
+  evidence: z.array(z.string().min(1).max(200)).max(6),
+  runId: z.string().min(1).optional(),
+  at: z.iso.datetime(),
+});
+
+export type HistoryTurn = z.infer<typeof historyTurnSchema>;
+
+/** Session history layer: the seventh layer, 10% of the window when non-empty. */
+export const historyLayerSchema = z.strictObject({
+  /** Retained recent rounds, ascending by time; empty in window modes. */
+  turns: z.array(historyTurnSchema),
+  /** Summary of earlier rounds (≤300 tokens), merged into the first history user message. */
+  summary: z.string().min(1).optional(),
+  /** Estimated tokens, counted in the assembly budget. */
+  tokens: z.number().int().nonnegative(),
+  compressed: z.boolean(),
+  /** Rounds dropped from the prompt; the raw session record still holds them. */
+  droppedTurns: z.number().int().nonnegative(),
+});
+
+export type HistoryLayer = z.infer<typeof historyLayerSchema>;
+
+export const EMPTY_HISTORY_LAYER: HistoryLayer = {
+  turns: [],
+  tokens: 0,
+  compressed: false,
+  droppedTurns: 0,
 };
 
 /** Trajectory layer: recent steps, at most two summaries, and the latest tool result. */
@@ -298,7 +349,7 @@ export type TrajectoryLayer = {
   toolResult?: ToolResult;
 };
 
-/** Six-layer decision package (TRD §4.9). Layers arrive pre-assembled and pre-budgeted. */
+/** Six-layer decision package plus the session history layer (TRD §4.9). */
 export type DecisionPackage = {
   constraints: ConstraintsLayer;
   goal: GoalLayer;
@@ -306,6 +357,7 @@ export type DecisionPackage = {
   ledger: StateLedger;
   observation: ObservationLayer;
   trajectory: TrajectoryLayer;
+  history: HistoryLayer;
 };
 
 /* ------------------------------------------------------------- ModelPort IO */
@@ -318,6 +370,8 @@ export type CallOptions = {
 };
 
 export type DecisionInput = {
+  /** work / explore / …: the system prompt and whitelist branch on this. */
+  mode: RunMode;
   package: DecisionPackage;
   tools: ToolName[];
   budgetRemaining: BudgetSnapshot;

@@ -5,12 +5,14 @@ import type {
   ConstraintsLayer,
   DecisionPackage,
   GoalLayer,
+  HistoryLayer,
   ObservationLayer,
   OcrHit,
   SkillLayer,
   TrajectoryLayer,
   TrajectoryStep,
 } from '../../contracts/model.js';
+import { EMPTY_HISTORY_LAYER } from '../../contracts/model.js';
 import type { LayerTokens, LedgerDiff, StateLedger } from '../../contracts/run.js';
 import type { AssertionResult } from '../../contracts/workflow.js';
 
@@ -40,6 +42,11 @@ const MAX_HISTORY_FRAMES = 4;
 const MAX_OCR_HITS = 20;
 const MAX_ANCHOR_HITS = 20;
 const MAX_ASSERTIONS = 10;
+/** Session history: at most three retained rounds; older rounds live in `summary`. */
+export const MAX_HISTORY_TURNS = 3;
+export const MAX_HISTORY_SUMMARY_TOKENS = 300;
+export const MAX_HISTORY_EVIDENCE = 6;
+export const MAX_HISTORY_EVIDENCE_CHARS = 200;
 
 export type ContextBudget = {
   contextWindowTokens: number;
@@ -66,6 +73,8 @@ export type ContextInput = {
   ledger: StateLedger;
   latest: ObservationLayer;
   history?: readonly ObservationRecord[];
+  /** Earlier rounds of the same session; window modes pass an empty layer. */
+  sessionHistory?: HistoryLayer;
   trajectory: TrajectoryLayer;
   maxHistoryFrames?: number;
 };
@@ -210,6 +219,78 @@ function trimObservation(layer: ObservationLayer, cap: number): ObservationLayer
   return result;
 }
 
+/** Estimated tokens of the whole session-history layer (turns plus summary). */
+export function estimateHistoryTokens(layer: Pick<HistoryLayer, 'turns' | 'summary'>): number {
+  if (layer.turns.length === 0 && layer.summary === undefined) return 0;
+  return (
+    estimateJsonTokens(layer.turns) +
+    (layer.summary === undefined ? 0 : estimateTextTokens(layer.summary))
+  );
+}
+
+/** Normalize one round: at most 6 evidence lines, each at most 200 characters. */
+export function normalizeHistoryLayer(layer: HistoryLayer): HistoryLayer {
+  const turns = layer.turns.map((turn) => ({
+    ...turn,
+    evidence: turn.evidence
+      .slice(-MAX_HISTORY_EVIDENCE)
+      .map((line) => truncateChars(line, MAX_HISTORY_EVIDENCE_CHARS)),
+  }));
+  const summary = layer.summary?.trim();
+  const normalized: Omit<HistoryLayer, 'tokens'> = {
+    turns,
+    ...(summary === undefined || summary.length === 0 ? {} : { summary }),
+    compressed: layer.compressed,
+    droppedTurns: layer.droppedTurns,
+  };
+  return { ...normalized, tokens: estimateHistoryTokens(normalized) };
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+/**
+ * Enforce the 10% history budget (TRD §4.9): keep at most three recent rounds,
+ * truncate the summary to 300 tokens, then drop the oldest rounds (incrementing
+ * `droppedTurns`) until the layer fits. Constraints, goal and the current round
+ * are never touched.
+ */
+function trimHistory(layer: HistoryLayer, cap: number): HistoryLayer {
+  let turns = [...layer.turns];
+  let droppedTurns = layer.droppedTurns;
+  let summary =
+    layer.summary === undefined
+      ? undefined
+      : truncateText(layer.summary, MAX_HISTORY_SUMMARY_TOKENS);
+  let compressed = layer.compressed;
+  if (turns.length > MAX_HISTORY_TURNS) {
+    droppedTurns += turns.length - MAX_HISTORY_TURNS;
+    turns = turns.slice(-MAX_HISTORY_TURNS);
+    compressed = true;
+  }
+  const build = (): HistoryLayer => ({
+    turns,
+    ...(summary === undefined ? {} : { summary }),
+    tokens: estimateHistoryTokens({ turns, ...(summary === undefined ? {} : { summary }) }),
+    compressed,
+    droppedTurns,
+  });
+  let result = build();
+  while (result.tokens > cap && turns.length > 0) {
+    turns = turns.slice(1);
+    droppedTurns += 1;
+    compressed = true;
+    result = build();
+  }
+  if (result.tokens > cap && summary !== undefined) {
+    summary = truncateText(summary, Math.max(1, Math.floor(cap / 2)));
+    compressed = true;
+    result = build();
+  }
+  return result;
+}
+
 function confidenceRank(confidence: 'confirmed' | 'inferred' | 'unknown'): number {
   switch (confidence) {
     case 'confirmed':
@@ -300,17 +381,28 @@ export function assembleDecisionPackage(input: ContextInput): ContextResult {
   }
 
   // TRD §4.9: constraints+goal 15%, skill 20%, ledger 15%, observation 30%,
-  // trajectory 20% (hard cap). The shares sum to 100% of the usable window.
+  // trajectory 20% (hard cap). With session history the trajectory share is split
+  // 10% history + 10% trajectory; the total stays 20%.
+  const sessionHistory = normalizeHistoryLayer(input.sessionHistory ?? EMPTY_HISTORY_LAYER);
+  const hasHistory = sessionHistory.turns.length > 0 || sessionHistory.summary !== undefined;
   const caps = {
     constraintsGoal: Math.floor(available * 0.15),
     skill: Math.floor(available * 0.2),
     ledger: Math.floor(available * 0.15),
     observation: Math.floor(available * 0.3),
-    trajectory: Math.floor(available * 0.2),
+    trajectory: Math.floor(available * (hasHistory ? 0.1 : 0.2)),
+    history: Math.floor(available * (hasHistory ? 0.1 : 0)),
   };
 
   let compressed = false;
   let degraded = false;
+
+  let history = sessionHistory;
+  if (hasHistory && (history.turns.length > MAX_HISTORY_TURNS || history.tokens > caps.history)) {
+    history = trimHistory(history, caps.history);
+    compressed = true;
+    degraded = true;
+  }
 
   let trajectory = input.trajectory;
   if (estimateTrajectoryTokens(trajectory) > caps.trajectory) {
@@ -379,6 +471,7 @@ export function assembleDecisionPackage(input: ContextInput): ContextResult {
     ledger: estimateJsonTokens(ledger),
     observation: estimateObservationTokens(observation),
     trajectory: estimateTrajectoryTokens(trajectory),
+    history: history.tokens,
   };
   const totalTokens = Object.values(layerTokens).reduce((sum, value) => sum + value, 0);
 
@@ -391,7 +484,7 @@ export function assembleDecisionPackage(input: ContextInput): ContextResult {
   }
 
   return {
-    package: { constraints, goal, skill, ledger, observation, trajectory },
+    package: { constraints, goal, skill, ledger, observation, trajectory, history },
     report: { totalTokens, layerTokens, compressed, degraded },
   };
 }

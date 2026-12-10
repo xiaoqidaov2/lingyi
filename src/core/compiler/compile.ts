@@ -245,7 +245,7 @@ function interfaceSignature(step: TraceStep): string {
     .map((result) => `${result.kind}:${String(result.passed)}`)
     .join(',');
   return [
-    step.beforeFrame.sha256,
+    step.beforeFrame?.sha256 ?? '',
     step.afterFrame?.sha256 ?? '',
     step.action.kind,
     ledgerKeys,
@@ -543,6 +543,22 @@ export function compile(trace: Trace, options: CompileOptions): CompileResult {
     if (trace.source === 'replay') {
       reject('TRACE_INSUFFICIENT', 'incomplete', 'replay traces are evidence only, never compiled');
     }
+    if (trace.workspace !== undefined) {
+      reject(
+        'TRACE_INSUFFICIENT',
+        'incomplete',
+        'work traces have no frames or goal assertions; they never compile',
+      );
+    }
+    if (trace.gameProfileRef === undefined || trace.env === undefined) {
+      reject(
+        'TRACE_INSUFFICIENT',
+        'incomplete',
+        'a window trace without gameProfileRef and env cannot compile',
+      );
+    }
+    const gameProfileRef = trace.gameProfileRef;
+    const env = trace.env;
     if (trace.result !== 'success') {
       reject(
         'TRACE_INSUFFICIENT',
@@ -612,18 +628,18 @@ export function compile(trace: Trace, options: CompileOptions): CompileResult {
       name: options.workflowName ?? `${trace.goal.taskGoalType} workflow`,
       compatibility: {
         platform: 'windows',
-        gameProfileRef: trace.gameProfileRef,
-        windowMode: [trace.env.windowMode],
+        gameProfileRef,
+        windowMode: [env.windowMode],
         referenceClientArea: {
-          width: trace.env.clientArea.width,
-          height: trace.env.clientArea.height,
+          width: env.clientArea.width,
+          height: env.clientArea.height,
         },
-        aspectRatio: aspectRatioOf(trace.env.clientArea.width, trace.env.clientArea.height),
-        dpi: Math.round(trace.env.dpi),
+        aspectRatio: aspectRatioOf(env.clientArea.width, env.clientArea.height),
+        dpi: Math.round(env.dpi),
         locale: trace.goal.taskGoalType,
         screenshotSpace: {
-          width: trace.env.screenshotSpace.width,
-          height: trace.env.screenshotSpace.height,
+          width: env.screenshotSpace.width,
+          height: env.screenshotSpace.height,
         },
       },
       params: [],

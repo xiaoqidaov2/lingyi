@@ -167,6 +167,7 @@ test('录制 → 内容寻址落盘 → 离线读回 → 按 seq 重放', async 
   assert.equal(parsed.modelCalls.length, 0);
 
   for (const step of parsed.steps) {
+    assert.ok(step.beforeFrame !== undefined);
     assert.equal(
       step.beforeFrame.relPath,
       `blobs/sha256/${step.beforeFrame.sha256.slice(0, 2)}/${step.beforeFrame.sha256}.png`,

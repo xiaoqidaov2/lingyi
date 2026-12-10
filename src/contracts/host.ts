@@ -65,6 +65,26 @@ export const DESTRUCTIVE_PATTERNS: readonly { readonly pattern: string; readonly
 
 /* ------------------------------------------------------------ action schemas */
 
+/** Every host-level action kind (TRD §5.13); shared by actions and Trace audit. */
+export const HOST_ACTION_KINDS = [
+  'launchApp',
+  'shell',
+  'readFile',
+  'writeFile',
+  'applyPatch',
+  'deletePath',
+  'movePath',
+  'makeDir',
+  'searchFiles',
+  'listDir',
+  'osClick',
+  'osKey',
+  'clipboardRead',
+  'clipboardWrite',
+] as const;
+
+export const hostActionKindSchema = z.enum(HOST_ACTION_KINDS);
+
 const hostActionTail = {
   /** 执行后要验证的断言；通用执行层的验证多为退出码/文件内容，这里可省。 */
   expectedPost: z.array(assertionSchema).optional(),
@@ -368,6 +388,8 @@ export interface HostPort {
 export type HostPolicy = {
   /** 文件动作允许的根目录（绝对路径）。 */
   readonly allowedRoots: readonly string[];
+  /** 相对路径的起点；缺省是进程工作目录（TRD §3.9A：work 用工作区 cwd）。 */
+  readonly cwd?: string;
   /** 允许启动的可执行文件（绝对路径或文件名）。空数组表示一律拒绝。 */
   readonly allowedExecutables: readonly string[];
   /** shell 超时上限，默认 `SHELL_TIMEOUT_CEILING_MS`。 */

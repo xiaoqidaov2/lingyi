@@ -59,6 +59,9 @@ const USAGE = `lingyi — 本地资产生命周期
                             [--goal-assertion <json>]... [--data-root <dir>] [run options]
                            从该 run 的最新 checkpoint 重建（先重新观察；预算续接）
   lingyi run --help        列出 run 的全部旗标
+  lingyi work --workspace <dir> --goal <text> [--session <id>] [--data-root <dir>] [options]
+                           无游戏窗口的工作区 run；同一 session 连续多轮共享历史
+  lingyi work --help       列出 work 的全部旗标
   lingyi record --executable <path> --game-profile <file> [--data-root <dir>] [--out <dir>] [--goal <text>]
                            人工录制：Ctrl+Alt+F12 停止，产出 trace.jsonl + trace.json
   lingyi compile --trace <path> --out <id> [--version <semver>] [--name <text>] [--progress-fields a,b]
@@ -629,7 +632,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
   }
 
   // `run` 的用法由 run.ts 自己维护；`--help` 原样委托，避免两份旗标清单漂移。
-  if (parsed.flags.has('help') && parsed.command !== 'run') {
+  if (parsed.flags.has('help') && parsed.command !== 'run' && parsed.command !== 'work') {
     io.out(USAGE);
     return 0;
   }
@@ -642,6 +645,15 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         const run = deps.run ?? defaultRun;
         if (parsed.flags.has('help')) return await run({ argv: ['--help'] });
         return await run({ argv: forwardRunArgv(parsed.rest, root) });
+      }
+      case 'work': {
+        // Static import would load the model/host composition for every command
+        // (compile, list, ...); like `run`, only this command needs it.
+        const { commandWork } = await import('./work.js');
+        return await commandWork({
+          argv: parsed.flags.has('help') ? ['--help'] : parsed.rest,
+          root,
+        });
       }
       case 'record': {
         // 静态 import 会为每个命令（含 compile/list）加载 Maa 原生模块与设备端口；

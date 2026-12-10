@@ -6,6 +6,7 @@ import type {
   AnchorHit,
   ConstraintsLayer,
   GoalLayer,
+  HistoryLayer,
   OcrHit,
   SkillLayer,
   TrajectoryStep,
@@ -337,4 +338,46 @@ test('token estimates and text truncation are deterministic', () => {
     constraints.systemPolicy,
   );
   assert.equal(HASH_A.length, 64);
+});
+
+function historyLayer(count: number): HistoryLayer {
+  return {
+    turns: Array.from({ length: count }, (_, index) => ({
+      goalText: `round ${index + 1}`,
+      conclusion: { terminal: 'Done' as const, summary: `finished ${index + 1}` },
+      evidence: [`evidence ${index + 1}`],
+      at: new Date(START_MS + index).toISOString(),
+    })),
+    summary: 'older rounds',
+    tokens: 0,
+    compressed: false,
+    droppedTurns: 0,
+  };
+}
+
+test('session history is the seventh layer and is trimmed to the newest three rounds', () => {
+  const { package: decision, report } = assembleDecisionPackage(
+    baseInput({ sessionHistory: historyLayer(5) }),
+  );
+  assert.equal(decision.history.turns.length, 3);
+  assert.equal(decision.history.turns[0]?.goalText, 'round 3');
+  assert.equal(decision.history.droppedTurns, 2);
+  assert.equal(decision.history.compressed, true);
+  assert.ok(report.layerTokens.history > 0);
+  assert.ok(
+    report.layerTokens.trajectory <= Math.floor(0.1 * (100_000 - 2_000 - 1_024)),
+    `trajectory used ${report.layerTokens.trajectory}`,
+  );
+  assert.ok(report.compressed);
+});
+
+test('without session history the trajectory layer keeps its full 20 percent', () => {
+  const { package: decision, report } = assembleDecisionPackage(baseInput());
+  assert.deepEqual(decision.history.turns, []);
+  assert.equal(decision.history.tokens, 0);
+  assert.equal(report.layerTokens.history, 0);
+  assert.ok(
+    report.layerTokens.trajectory <= Math.floor(0.2 * (100_000 - 2_000 - 1_024)) + 1,
+    `trajectory used ${report.layerTokens.trajectory}`,
+  );
 });
