@@ -21,10 +21,10 @@ export type ComposerProps = {
   budget: string | undefined;
 };
 
-const MODES: readonly { mode: RunMode; label: string; hint: string }[] = [
-  { mode: 'explore', label: T.modes.explore, hint: T.modes.exploreHint },
-  { mode: 'record', label: T.modes.record, hint: T.modes.recordHint },
-  { mode: 'rerun', label: T.modes.rerun, hint: T.modes.rerunHint },
+const MODES: readonly { mode: RunMode; label: string; hint: string; available: boolean }[] = [
+  { mode: 'explore', label: T.modes.explore, hint: T.modes.exploreHint, available: true },
+  { mode: 'record', label: T.modes.record, hint: T.modes.recordHint, available: false },
+  { mode: 'rerun', label: T.modes.rerun, hint: T.modes.rerunHint, available: false },
 ];
 
 export function Composer(props: ComposerProps): ReactNode {
@@ -48,18 +48,23 @@ export function Composer(props: ComposerProps): ReactNode {
     >
       <div className="composer-row">
         <div className="segmented" data-locked={props.locked} role="group" aria-label="模式切换">
-          {MODES.map((entry) => (
-            <button
-              key={entry.mode}
-              type="button"
-              aria-pressed={props.mode === entry.mode}
-              disabled={props.locked}
-              title={entry.hint}
-              onClick={() => props.onModeChange(entry.mode)}
-            >
-              {entry.label}
-            </button>
-          ))}
+          {MODES.map((entry) => {
+            const unavailable = !entry.available;
+            return (
+              <button
+                key={entry.mode}
+                type="button"
+                aria-pressed={props.mode === entry.mode}
+                disabled={props.locked || unavailable}
+                data-unwired={unavailable ? 'true' : undefined}
+                title={unavailable ? T.modes.unwiredHint : entry.hint}
+                style={unavailable ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+                onClick={() => props.onModeChange(entry.mode)}
+              >
+                {entry.label}
+              </button>
+            );
+          })}
         </div>
         {props.locked ? (
           <Badge tone="warning">
