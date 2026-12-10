@@ -1,23 +1,24 @@
-# 灵弈（LingYi）技术设计文档（TRD）v1.11
+# 灵弈（LingYi）技术设计文档（TRD）v1.12
 
-状态：修订稿（基于 PRD v2.9；参考游戏与参考任务仍未选定）
+状态：修订稿（基于 PRD v3.0；参考游戏与参考任务仍未选定）
 日期：2026-12-11
 维护：MausBot（Chief of Staff）；分章作者与章节归属见 §1.5。
 
 > v1.10 修订：把通用执行层（§5.13）从设计落为实现口径——错误码、护栏顺序、副作用下限、前台授权与执行器围栏。
 > v1.11 修订（Issue #46）：补编辑原语与搜索（`applyPatch`/`deletePath`/`movePath`/`makeDir`/`searchFiles`）、`readFile` 行范围、`toolResult` 结果通道（artifact + 尾部保留 + 读取缓存）与 `DEVICE_PATCH_FAILED`。契约与错误码以 §3 为准；与 PRD 冲突时按 §1.2 处理。
+> v1.12 修订（Issue #45，PRD v3.0 / G5）：登记通用 Work 契约——`RunMode` 增加 `work`、`RunRequest` 的窗口与档案字段条件化、无帧观察、会话历史层进 `DecisionPackage` 与模型 `messages`、§8 的 G5 验收映射。设备层真实识别已在同一版本号内收口（§6.7）。
 
 ## 1. 文档定位与依据
 
 ### 1.1 目的
 
-本 TRD 把 PRD v2.9 的产品要求转成可执行的技术设计：模块边界、跨模块契约、运行与设备机制、界面技术方案、测试与发布门、交付顺序。它回答“怎么建、怎么验”，不重复“为什么建”。
+本 TRD 把 PRD v3.0 的产品要求转成可执行的技术设计：模块边界、跨模块契约、运行与设备机制、界面技术方案、测试与发布门、交付顺序。它回答“怎么建、怎么验”，不重复“为什么建”。
 
 ### 1.2 依据与优先级
 
 | 文档 | 地位 | 用法 |
 |---|---|---|
-| `docs/PRD.md` v2.9 | 唯一产品依据 | 范围、行为、阈值、阶段门以它为准；本 TRD 逐条引用 `PRD §x`、`LY-xx`、`NFR-xx` |
+| `docs/PRD.md` v3.0 | 唯一产品依据 | 范围、行为、阈值、阶段门以它为准；本 TRD 逐条引用 `PRD §x`、`LY-xx`、`NFR-xx` |
 | 本 TRD | 技术设计依据 | 模块划分、契约字段、接口签名、测试与交付结构以它为准 |
 | `docs/trd/00-CONTRACT.md` | 写作期共享锚点 | 只用于分章写作时的命名与边界统一；与 §3 冲突时以 §3 为准 |
 | `docs/REQUIREMENTS.md` v1.0 | 历史稿 | 已归档，不再作为依据 |
@@ -35,7 +36,7 @@
 
 - Windows 10 1903+ / 11 x64，窗口化或无边框的 UI 型游戏。
 - 一个参考游戏、一条参考日常任务、一条只读回归任务。
-- 探索、录制、复跑属于 Run；编译、修复、进化属于离线 Job；Smoke 使用独立请求契约。七种入口不得共用含混的 `RunMode`。
+- 探索、录制、复跑、工作属于 Run；编译、修复、进化属于离线 Job；Smoke 使用独立请求契约。七种入口不得共用含混的 `RunMode`。
 - 桌面 GUI 与 CLI；本地资产库；本地调度；导入导出。
 
 不在本 TRD 设计范围（PRD §3.2、§16）：Android、社区索引、多账号、组合编排、完整拖拽式可视化编辑器、云端服务、账号托管与交易计费。接口不得为这些后置项设死，但首版不实现、不预留半成品抽象。
@@ -79,7 +80,7 @@
 
 ### 1.7 版本与变更
 
-- 本 TRD 版本：v1.12，2026-12-09，基于 PRD v2.9。
+- 本 TRD 版本：v1.12，2026-12-11，基于 PRD v3.0。
 - v1.1 修订：契约唯一来源与旧包入口、GameProfile 版本引用、副作用 intent 先持久化、Candidate 判别联合、证据引用保护、独立进程设备宿主、唯一门禁表与 Pilot 证据绑定。
 - v1.2 修订：GUI 设备宿主固定 Electron `utilityProcess`，CLI 使用等价子进程协议；截图方式逐个探测且禁止多方式按位或自动选择；完整性级别进入环境指纹与探测门；首版只做 `bundled_binary`，`user_installed_runtime` 后置；Canary 明确为探索性对比、不作发布门。
 - v1.3 修订：区分 `input_not_accepted` 与可恢复的 `input_requires_elevation`；`preferredMode` 只作多方式可用时的 tie-breaker；utilityProcess 增加无依赖 bootstrap 错误守卫、ready 超时与 pending 请求崩溃归类；带判别键的契约统一使用 `z.discriminatedUnion`，错误码以品牌常量引用并由 lint/CI 禁止裸字符串比较。
@@ -91,7 +92,8 @@
 - v1.9 修订：Serenity/JS 与 ts-fsm 只参考 Question/Ensure/Wait 与等待轮询语义，不直接依赖；MFW-ChainFlow 因 AGPL 只参考调度语义；Maa Pipeline 作为复跑物理格式列为待产品拍板，未决定前不改 Workflow 契约。30%–35% 不作已达成结论。
 - v1.10 修订：通用执行层落地。新增 `DEVICE_PATH_ESCAPE` / `DEVICE_COMMAND_REFUSED` 错误码与 detail；护栏在白名单之后、坐标之前插入 `path_fence` 与 `command_policy` 两项检查，host 动作不依赖已绑定窗口；`shell`/`writeFile` 副作用下限为 `dangerous`，`launchApp`/`osClick`/`osKey` 逐次授权；执行器负责 `realpath` 级围栏、超时与输出截断、前台授权回调。
 - v1.11 修订：设备层新增 `screenshotStable`（Issue #30）。判定为「先看到与参考帧不同的画面，再连续两帧相同」；超时返回最后一帧并标 `stable=false`，探测后帧改走该方法，不再依赖调用方的定时重截补偿。
-- v1.12 修订：设备层接入真实识别（`Tasker.post_recognition` 两段式）。新增 `DEVICE_RECOGNITION_FAILED` / `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `DEVICE_RECOGNITION_MODEL_MISSING` 及 detail；模板与 OCR 模型缺失显式失败，禁止以 `hit:false` 冒充 miss。模型获取、模板放置与真实验证见 `docs/RECOGNITION.md`。
+- v1.12 修订（设备识别，2026-12-09）：设备层接入真实识别（`Tasker.post_recognition` 两段式）。新增 `DEVICE_RECOGNITION_FAILED` / `DEVICE_RECOGNITION_TEMPLATE_MISSING` / `DEVICE_RECOGNITION_MODEL_MISSING` 及 detail；模板与 OCR 模型缺失显式失败，禁止以 `hit:false` 冒充 miss。模型获取、模板放置与真实验证见 `docs/RECOGNITION.md`。
+- v1.12 修订（Issue #45 / G5 通用 Work，2026-12-11）：`RunMode` 增加 `work`；`RunRequest` 的 `gameProfileRef`/`windowBindingId`/`goalAssertions` 在 work 下缺省，`RunReport`/`Trace` 同步条件化并升 `schemaVersion=2`（§3.9A、§3.15）；观察层允许 `frame:null`，组合根只在窗口模式调用 `ensureBoundWindow`。新增 `DecisionPackage.history`（会话历史层）、`DecisionInput.mode` 与 `workspace.ready` 事件；`port.act` 的消息布局固定为静态 system → 历史 → 当前 user，超预算先摘要后裁剪（§4.8–§4.10）。§8.10 补齐 LY-24–26 与 G5 的验收映射。工作区路径仍只经 §5.13 的允许根与路径围栏，不新增第二套。
 - 变更规则：任何契约字段变化必须提升对应 `schemaVersion` 并补迁移或拒绝策略（§3.15）；只改行为不改字段的，更新对应章节与验收映射。
 - PRD 升版时，本 TRD 必须逐条核对受影响的 LY/NFR，不得只改引用编号。
 - 历史版本随仓库标签保存；本文件不保留旧版正文。
@@ -110,7 +112,7 @@
 | 检查 | 判据 |
 |---|---|
 | 文档完整性 | 第 1–10 章齐全；每章有验收映射与待决；无占位符与未完成段落 |
-| 需求覆盖 | LY-01 至 LY-23、NFR-01 至 NFR-09 在 §8.10 全部有映射，逐项可查 |
+| 需求覆盖 | LY-01 至 LY-26、NFR-01 至 NFR-09 在 §8.10 全部有映射，逐项可查 |
 | 契约一致性 | §3 登记的每个类型在 §4–§8 有使用点；无同形重复定义；错误码全部登记 |
 | 未决透明 | 每条待决有影响、建议默认值、拍板人；阻塞 G0/G1 的列在 §10.6 |
 | 依据可追溯 | 每个非显然设计选择标注 PRD 章节或 LY/NFR 编号 |
@@ -190,7 +192,7 @@
 | `core/compiler` | Trace → Candidate、等价判定、拒绝码 | 不发布、不运行 | §5.6 |
 | `core/repair` | 诊断包 → 修复 Candidate | 不直接驱动设备 | §4.5、LY-08 |
 | `core/evolve` | Skill 进化提案、编辑预算、Canary 隔离 | 不自动发布 | §5.10 |
-| `core/context` | 六层决策包、压缩、证据取回 | 不改 Trace、不删证据 | §4.9 |
+| `core/context` | 分层决策包（含会话历史）、压缩、证据取回 | 不改 Trace、不删证据 | §4.9 |
 | `core/guard` | 五项护栏校验 | 不发送输入 | §4.4 |
 | `core/store` | 资产读写、版本指针、原子提交、回滚、GC | 不做业务判定 | §9 |
 | `core/scheduler` | 本地定时、错过策略、运行锁、历史 | 不运行未发布或含 `dangerous` 的 Workflow | §11.2、LY-13 |
@@ -241,8 +243,8 @@ GUI 与 CLI 各有一个 composition root：只负责构造 `DevicePort`、`Mode
 
 ```text
 用户目标 / 调度触发
-  → app: 创建会话与 RunRequest（模式、预算、Workflow 引用、窗口绑定）
-  → core/loop: 运行锁 → Probing（能力探测/缓存）
+  → app: 创建会话与 RunRequest（模式、预算、Workflow 引用；窗口绑定，work 为工作区）
+  → core/loop: 运行锁 → Probing（能力探测/缓存；work 为工作区预检）
   → 循环：Observing → Deciding → Guarding → Acting → Verifying → 记录 → 终止检查
   → Trace 追加写入；事件经 EventSink 到 GUI/CLI/日志
   → 运行报告（RunReport）原子落盘
@@ -253,7 +255,7 @@ GUI 与 CLI 各有一个 composition root：只负责构造 `DevicePort`、`Mode
 
 关键约束：
 
-- 运行锁按游戏窗口绑定；调度与手动启动互斥（PRD §5.1）。
+- 运行锁按游戏窗口绑定；work 按工作区根加锁，不申请窗口锁。调度与手动启动互斥（PRD §5.1）。
 - 每次决策前重新观察；不假设上一帧仍有效（PRD §5.1）。
 - Trace 是证据，日志是运维记录；两者分离，均不含密钥（§9.5、NFR-06）。
 - 模型只能通过 `ModelPort` 产出结构化 Action；不得获得 Shell、任意文件或任意网络访问（PRD §5）。
@@ -411,7 +413,7 @@ type EvidenceRef = {
 
 type SideEffectLevel = 'readOnly' | 'reversible' | 'irreversible' | 'dangerous';
 type TerminalState = 'Done' | 'Failed' | 'Aborted' | 'BudgetExhausted';
-type RunMode = 'explore' | 'record' | 'rerun';
+type RunMode = 'explore' | 'record' | 'rerun' | 'replay' | 'work';
 type JsonPatchOp = { op: 'add' | 'remove' | 'replace'; path: string; value?: unknown };
 ```
 
@@ -420,6 +422,8 @@ type JsonPatchOp = { op: 'add' | 'remove' | 'replace'; path: string; value?: unk
 - `RelPoint` 与 `Region` 只使用 0–1 归一化值；像素换算只发生在设备层（§6.5）。
 - `FrameRef` 只引用资产库内的内容哈希；禁止绝对路径与 `..` 段（§7.1、§9.1）。
 - `EvidenceRef` 至少包含一个定位字段；空引用在 Candidate 校验中拒绝。
+- `replay` 是回放既有 Trace 的内部运行模式（CLI `--mode replay --trace-in`），不从桌面模式切换进入。
+- `work` 是模型驱动的无窗口运行（PRD §3.3、LY-24）：不绑定窗口、不读取游戏档案、不截图；工具白名单为 §5.13 的通用执行层加 `done`，窗口与档案字段按 §3.9A 条件化。
 
 ### 3.4 Workflow 契约（补齐 PRD 附录 A）
 
@@ -508,10 +512,11 @@ type ProbeTarget = {
 
 字段以 §5.5 为准，本章固定跨章不变量：
 
-- `schemaVersion: 1`；`traceId` 创建后不变；`steps[].seq` 从 1 单调递增，不允许空洞。
+- `schemaVersion: 2`（v1 只读，见 §3.15）；`traceId` 创建后不变；`steps[].seq` 从 1 单调递增，不允许空洞。
 - `FrameRef` 内容寻址；Trace 文件不内嵌图片；同一帧只存一份（§9.1）。
 - `modelCalls` 在录制模式下为空数组；复跑 Trace 的 `source='replay'`，不参与编译（§5.6）。
-- `env: EnvFingerprint` 的字段由 §6.4 固定；恢复运行时不一致即触发重新探测（§4.6）。
+- 窗口模式的 `env: EnvFingerprint` 字段由 §6.4 固定；恢复运行时不一致即触发重新探测（§4.6）。work Trace 无 `env` 与 `gameProfileRef`，改带 `workspace`，`steps[].beforeFrame` 缺省（§3.9A）。
+- `TraceStep.hostAction` 与 `TraceStep.toolResult` 是 v1.12 新增：前者供通用执行审计（命令、路径、退出码、授权），后者供恢复与多轮历史派生（尾部摘要 + artifact，§5.13、§4.9）。
 - Trace 只追加；任何后处理写新文件并引用原 Trace，不改原文件。
 
 ### 3.7 Skill 契约
@@ -543,23 +548,23 @@ type RunRequest = {
   mode: RunMode;
   goal: { text: string; taskGoalType?: string };
   workflowRef?: { id: string; version: string; contentHash: ContentHash }; // rerun 必填
-  gameProfileRef: GameProfileRef;
-  windowBindingId: string;
+  gameProfileRef?: GameProfileRef;      // 窗口模式必填；work 缺省
+  windowBindingId?: string;             // 窗口模式必填；work 缺省
   params: Record<string, string | number | boolean>;
-  goalAssertions: Assertion[];
+  goalAssertions?: Assertion[];         // 窗口模式 ≥1；work 缺省
   authorizationRefs: string[];
-  budget: BudgetPolicy;                 // explore 必填；rerun 可为默认策略
-  modelProfileId?: string;              // explore 必填；离线 Job 使用各自请求契约
+  budget: BudgetPolicy;                 // explore/work 必填；rerun 可为默认策略
+  modelProfileId?: string;              // explore/work 必填；离线 Job 使用各自请求契约
   foregroundConsent?: ForegroundConsent; // 唯一前台授权来源；缺失即不允许前台
 };
 
 type RunReport = {
-  schemaVersion: 1;
+  schemaVersion: 2;
   runId: string;
   sessionId: string;
   mode: RunMode;
   workflowRef?: { id: string; version: string; contentHash: ContentHash };
-  gameProfileRef: GameProfileRef;
+  gameProfileRef?: GameProfileRef;      // 窗口模式必填；work 缺省
   startedAt: string;
   endedAt?: string;
   terminal: TerminalState;
@@ -567,7 +572,8 @@ type RunReport = {
   modelCalls: number;                   // rerun 必须为 0（LY-07）
   steps: { total: number; succeeded: number; failed: number; interrupted: number; skipped: number };
   budget: BudgetSnapshot;
-  envFingerprint: EnvFingerprint;
+  envFingerprint?: EnvFingerprint;      // 窗口模式必填；work 缺省，不写占位值
+  workspace?: WorkspaceContext;         // work 必填；窗口模式缺省
   traceRef: { traceId: string; path: string };
   pendingSideEffects: PendingSideEffect[];
   errorCode?: ErrorCode;
@@ -578,7 +584,38 @@ type RunReport = {
 - `authorization.required` 事件必须带 `authId`，与 GUI 的授权卡及 `auth:respond` 幂等提交关联（§7.2）。
 - `RunCheckpoint`、`PendingSideEffect`、`BudgetPolicy`、`BudgetSnapshot`、`CancelStepResult`、`Correction` 以 §4.3、§4.6、§4.7 为准，不在此复制。
 - `RunReport` 是运行结束后的唯一摘要；GUI 卡片、CLI 输出与调度历史都读它，不各自拼装。
-- `taskGoalType` 在 explore/rerun 请求中必填；缺失直接拒绝，不按通用类型猜测。`GameProfile.inputPreferences.allowForeground` 只作默认提示，不构成授权。
+- `taskGoalType` 在 explore/rerun 请求中必填；record/work 可缺省，work 缺省值为 `'work'`（与 Loop 的 `request.goal.taskGoalType ?? request.mode` 一致）。缺失时不在通用类型里猜。
+- `modelProfileId` 在 explore 与 work 中必填；`record`/`replay` 不调用模型，不要求。`budget` 在 explore/work 必填（模型驱动的两种运行）。
+- `GameProfile.inputPreferences.allowForeground` 只作默认提示，不构成授权。
+- `RunReport.schemaVersion=2` 与 `Trace.schemaVersion=2` 的迁移规则见 §3.15；读取方同时接受 1（无 work 字段）与 2。
+- `RunProgress`（运行中快照）与 `RunReport` 同形条件化：work 缺省 `gameProfileRef`/`envFingerprint`，带 `workspace`；`RunProgress.schemaVersion` 同为 2，GUI 读取兼容 1。
+
+### 3.9A work 运行契约（G5）
+
+work 与窗口模式共用同一 Loop、状态机、护栏、Trace 与授权；差异只在“没有窗口”这一层。下列字段按模式条件化，不为 work 复制第二套运行路径。
+
+```ts
+type WorkspaceContext = {
+  /** 工作区根：绝对路径、已规范化，必须是 allowedRoots 之一。 */
+  root: string;
+  /** shell 与相对路径的起点；必须落在某个允许根内。 */
+  cwd: string;
+  /** 路径围栏的唯一来源；至少含 root。 */
+  allowedRoots: string[];
+};
+```
+
+规则：
+
+1. **请求**：`mode='work'` 时 `gameProfileRef`、`windowBindingId`、`goalAssertions` 必须缺省（形状见 §3.9，本节不重复类型）；给出窗口字段按 `CONTRACT_PARAM_INVALID` 拒绝，不静默忽略。`modelProfileId` 与 `budget` 必填（与 explore 同一条校验）。`params` 与 `authorizationRefs` 仍必填，work 传 `{}` 与 `[]`。`workflowRef` 缺省。
+2. **组合根**：`ensureBoundWindow` 只在窗口模式调用；work 跳过启动、绑定、设备探测与 `window.readiness`。`WorkspaceContext` 由组合根从运行的允许根构造：`root=allowRoots[0]`、`allowedRoots` 原样、`cwd` 缺省等于 `root`（`shell`/`launchApp` 的 `cwd` 仍受路径围栏约束）；首版不在请求里加工作区字段。`Probing` 在 work 下只做工作区预检：允许根存在且可写、`cwd` 落在根内、`HostPort` 已接线；任一不成立即 `Failed`（`ENVIRONMENT_UNSUPPORTED`，detail `workspace_unavailable`），不进入决策。预检通过发 `workspace.ready`（字段即 `WorkspaceContext`），不发 `probe.completed`。
+3. **观察**：`ObservationLayer.frame` 已是 `FrameRef | null`；work 下为 `null`，`anchors`、`ocr`、`assertions` 为空数组，`observe.completed.frameRef` 缺省。观察不做截图、不加锁、不写帧。
+4. **工具白名单**：work 可用动作 = §5.13 的十四个通用执行动作 + `done`；`tap`/`key`/`wait`/`queryState`/`screenshot`/`fetchEvidence` 在 work 下按未登记动作拒绝 `MODEL_TOOL_NOT_ALLOWED`/`unknown_tool`（`wait` 的定时语义由 `timeoutMs` 预算承担，不开放游戏等待）。
+5. **护栏**：§4.4 第 4 项（坐标边界）与第 7 项（窗口状态）在 work 下跳过；第 1、2、3、5、6 项顺序与语义不变。`osClick`/`osKey` 仍按“作用于前台窗口”的通用动作处理，需要逐次授权。
+6. **环境身份**：work 没有窗口环境指纹。`RunCheckpoint.envFingerprint` 仍是摘要字符串，work 取 `sha256(stableStringify(workspace))`；恢复时比较同一摘要，不一致即拒绝恢复（`WORKFLOW_CHECKPOINT_MISMATCH`），不做重探。
+7. **终点**：work 无 `goalAssertions`，`done` 只结束运行并交回结论，不声称验证过画面（§4.5 的 work 例外）。成功判据由用户或上层会话判断，运行侧只保证 `RunReport` 与 Trace 完整。无进展检测在 work 下关闭（没有游戏账本可比较），由步数、时长与 token 预算兜底。
+8. **Trace 与编译**：`Trace` 与 `TraceStep` 的字段修改登记在 §3.6 与 §5.5（`schemaVersion=2`；work 缺省 `gameProfileRef`/`env`/`beforeFrame`，改带 `workspace`，`goal.goalAssertions=[]`；`TraceStep` 增加 `hostAction`/`toolResult`）。work Trace 的 `source` 仍为 `exploration`；它不进编译器：没有帧与终点断言，编译返回 `TRACE_INSUFFICIENT`（detail `incomplete`），不生成 Candidate。
+9. **会话**：同一 `sessionId` 的多轮由 `StoredSession.items` 的轮次边界与该轮 Trace 派生历史，见 §4.9；work 与窗口模式共用会话存储，切模式不清空（PRD §11.1）。
 
 ### 3.10 Device 契约
 
@@ -598,6 +635,7 @@ type RunReport = {
 - 结构化输出优先 `json_schema`，其次 `tool_call`；两者都不可用的档案不能进入探索（§4.8）。
 - 解析失败只重试 1 次；重试计入 token 预算；仍失败终止为 `MODEL_PARSE_FAILED`（§4.8）。
 - 模型原文只落 Trace，供审计与诊断；任何字段不得绕过护栏（§4.8）。
+- work 与窗口模式共用同一 `ModelPort`，不新增端口方法：`DecisionInput.mode` 与 `DecisionPackage.history` 承载模式差异与多轮历史（§4.8、§4.9）。
 
 ### 3.12 IPC 契约
 
@@ -688,7 +726,7 @@ type AcceptanceReport = {
 | DEVICE_ | `DEVICE_PATH_ESCAPE` | §5.13 | 文件动作目标落在允许根外（detail：`out_of_root`） |
 | DEVICE_ | `DEVICE_COMMAND_REFUSED` | §5.13 | Shell 命中拒绝模式，或可执行文件不在允许列表（detail：`destructive_pattern`、`executable_not_allowed`） |
 | DEVICE_ | `DEVICE_PATCH_FAILED` | §5.13 | 补丁未找到、多处匹配或文件超限（detail：`patch_not_found`、`patch_ambiguous`、`patch_too_large`） |
-| — | `ENVIRONMENT_UNSUPPORTED` | PRD §7.3 | 环境不支持（detail：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`） |
+| — | `ENVIRONMENT_UNSUPPORTED` | PRD §7.3 | 环境不支持（detail：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`、`workspace_unavailable`） |
 | WORKFLOW_ | `WORKFLOW_ASSERTION_FAILED` | §4.2 | 后置或终点断言失败 |
 | WORKFLOW_ | `WORKFLOW_CHECKPOINT_MISMATCH` | §4.6 | checkpoint 与当前资产不匹配 |
 | — | `TRACE_INSUFFICIENT` | §5.6 | Trace 不足以生成可执行候选 |
@@ -717,7 +755,7 @@ type AcceptanceReport = {
 | `CANDIDATE_INVALID` | `progress_fields_missing` | `progressFields` 缺失、为空、含未知字段或与进展无交集 |
 | `CANDIDATE_INVALID` | `progress_config_invalid` | `noProgressWindowSteps` 越界或配置非法 |
 | `TRACE_INSUFFICIENT` | `incomplete` / `goal_not_verified` / `state_not_repeatable` / `action_unstructured` / `no_success_segment` / `ambiguous_segment` | Trace 不足以生成可执行候选的细分原因（§5.6） |
-| `ENVIRONMENT_UNSUPPORTED` | `capture_unavailable` / `input_not_accepted` / `input_requires_elevation` / `window_mode_mismatch` | 截图不可用 / 输入被拒 / 需提升宿主权限后重探 / 窗口模式不兼容 |
+| `ENVIRONMENT_UNSUPPORTED` | `capture_unavailable` / `input_not_accepted` / `input_requires_elevation` / `window_mode_mismatch` / `workspace_unavailable` | 截图不可用 / 输入被拒 / 需提升宿主权限后重探 / 窗口模式不兼容 / 工作区根缺失、不可写或 `cwd` 越界 |
 | `DEVICE_CAPTURE_FAILED` | `black_frame` / `decode_failed` / `minimized` / `wgc_handle_unresolved` / `content_protected` | 截图失败细分 |
 | `DEVICE_GEOMETRY_UNSUPPORTED` | `aspect_mismatch` / `dpi_virtualized` / `frame_size_changed` | 几何不兼容细分 |
 | `MODEL_ACTION_INVALID` | `coordinate_out_of_bounds` / `anchor_not_found` | 坐标或锚点非法 |
@@ -738,14 +776,15 @@ type AcceptanceReport = {
 | 持久化对象 | 当前版本 | 迁移策略 |
 |---|---:|---|
 | Workflow | 1 | 旧版本有迁移器则迁移；`progressFields` 不合格只生成只读迁移审查卡（§5.4） |
-| Trace | 1 | 只追加；旧版本只读；不迁移、不改写 |
+| Trace | 2 | 只追加；v1 只读（无 `workspace`，`gameProfileRef`/`env` 必有）；v2 允许 work Trace 缺省窗口字段并带 `workspace`；不迁移、不改写 |
 | SkillManifest / SkillPackage | 1 | 旧包重新导入并生成待审查记录，不自动发布（§5.8） |
 | Candidate | 1 | 未发布候选可直接拒绝；已发布版本按资产迁移 |
-| RunCheckpoint | 1 | 不匹配则拒绝恢复（`WORKFLOW_CHECKPOINT_MISMATCH`） |
+| RunCheckpoint | 1 | 不匹配则拒绝恢复（`WORKFLOW_CHECKPOINT_MISMATCH`）；work 的 `envFingerprint` 是 `workspace` 的摘要（§3.9A） |
 | ProbeCacheRecord | 1 | 版本不符即视为未命中，重新探测（§6.4） |
 | EnvFingerprint | 1 | 不一致即触发重新探测（§4.6） |
 | GameProfile | 1 | 旧档案只读；补齐 `probeTargets` 前不得探测 |
-| RunReport / AcceptanceReport / PilotReport | 1 | 只读；读取方按版本拒绝未知字段 |
+| RunReport | 2 | v2 允许 work 缺省 `gameProfileRef`/`envFingerprint` 并带 `workspace`；读取方同时接受 v1 与 v2，写出一律 v2 |
+| AcceptanceReport / PilotReport | 1 | 只读；读取方按版本拒绝未知字段 |
 
 规则：
 
@@ -800,7 +839,7 @@ type AcceptanceReport = {
 
 ## 4. Agent 运行时
 
-依据：`docs/PRD.md` v2.8（唯一需求来源，下称 PRD）与 `docs/trd/00-CONTRACT.md`（下称契约）。本章定义 Agent Loop 的状态、事件、接口与判定规则，不含实现。
+依据：`docs/PRD.md` v3.0（唯一需求来源，下称 PRD）与 `docs/trd/00-CONTRACT.md`（下称契约）。本章定义 Agent Loop 的状态、事件、接口与判定规则，不含实现。
 
 ### 4.1 职责与边界
 
@@ -839,6 +878,12 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 
 每轮固定七步，不可跳步（PRD §5.1）。第 6、7 步在 `Verifying` 的提交阶段（`Verifying.commit`）内先后完成；离开 `Verifying` 前必须提交记录并做终止检查——即使第 3 步护栏已拒绝，也要执行第 6、7 步。
 
+**work 运行（G5）**：work 没有窗口与截图，七步骨架不变，但三处按 §3.9A 条件化：
+
+- `Probing` 只做工作区预检（§3.9A 第 2 条），通过后发 `workspace.ready`，不做设备探测、不发 `probe.completed`。
+- `Observing` 产出 `frame:null` 的观察层，锚点、OCR 与画面断言为空。
+- `Verifying` 只按工具结果（退出码、补丁结果、账本变化）提交，不做后置截图与 `screenshotStable`。
+
 | 轮内步骤 | 状态 | 内容 | 落盘/事件 |
 |---|---|---|---|
 | 1 观察 | `Observing` | 截图，提取锚点、OCR 与断言结果，更新状态账本（PRD §5.1-1、§9.5） | 帧引用、断言结果、账本差异、`observe.completed` |
@@ -853,8 +898,9 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 
 | 当前态 | 触发事件 | 下一态 | 落盘字段 | 是否可恢复 |
 |---|---|---|---|---|
-| `Idle` | `RunController.start`：请求通过契约校验且获得窗口运行锁 | `Probing` | `runId`、`mode`、`workflowRef`、`modelProfileId`、`budgetPolicy`、`envFingerprint`（初始） | 是（checkpoint 0） |
+| `Idle` | `RunController.start`：请求通过契约校验且获得窗口运行锁（work：获得工作区运行锁，不申请窗口锁） | `Probing` | `runId`、`mode`、`workflowRef`、`modelProfileId`、`budgetPolicy`、`envFingerprint`（初始；work 为 `workspace`） | 是（checkpoint 0） |
 | `Probing` | 探测完成（缓存命中或探测通过） | `Observing` | `inputMode`、`captureMode`、`cacheHit`、探测证据帧引用 | 是 |
+| `Probing` | 工作区预检通过（work） | `Observing` | `workspace`、`workspace.ready` | 是 |
 | `Probing` | 探测失败或环境不支持 | `Failed` | `errorCode=ENVIRONMENT_UNSUPPORTED` 及 `detail` | 否（可修复环境后新运行） |
 | `Observing` | 截图、断言与账本更新完成 | `Deciding` | `frameRef`、`assertions[]`、`ledgerDiff`、`observeDurationMs` | 是（重新观察） |
 | `Deciding` | 决策产出并通过 Action 契约校验 | `Guarding` | `action`、`decisionSource`、`callId?`、`usage?` | 是（未发输入，重新决策） |
@@ -895,11 +941,12 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 
 | 事件 | 触发点 | 关键字段（除公共字段外） | 消费者 |
 |---|---|---|---|
-| `run.started` | `Idle → Probing` | `mode`、`workflowRef`、`modelProfileId`、`budgetPolicy`、`envFingerprint` | `EventSink`（GUI/CLI）、Trace、运行报告 |
+| `run.started` | `Idle → Probing` | `mode`、`workflowRef`、`modelProfileId`、`budgetPolicy`、`envFingerprint?`、`workspace?`（work 必带 `workspace`） | `EventSink`（GUI/CLI）、Trace、运行报告 |
 | `run.state` | 每次状态迁移 | `from`、`to`、`reason` | `EventSink`、Trace |
 | `window.readiness` | 冷启动绑定后、探测前 | `phase`（started/settled/timeout）、`elapsedMs`、`polls`、`timeoutMs` | `EventSink`、运行报告、诊断 |
-| `probe.completed` | `Probing → Observing` | `inputMode`、`captureMode`、`cacheHit`、`evidenceRefs` | Trace、资产库缓存、GUI 右栏 |
-| `observe.completed` | `Observing → Deciding` | `frameRef`、`assertions[]`、`ledgerDiff` | Trace、上下文组装、诊断 |
+| `probe.completed` | `Probing → Observing`（仅窗口模式） | `inputMode`、`captureMode`、`cacheHit`、`evidenceRefs` | Trace、资产库缓存、GUI 右栏 |
+| `workspace.ready` | `Probing → Observing`（仅 work） | `root`、`cwd`、`allowedRoots` | `EventSink`、Trace、运行报告 |
+| `observe.completed` | `Observing → Deciding` | `frameRef?`（work 缺省）、`assertions[]`、`ledgerDiff` | Trace、上下文组装、诊断 |
 | `decision.ready` | `Deciding → Guarding` | `source`（model/workflow/human）、`action`、`callId?`、`usage?` | Trace、GUI |
 | `guard.rejected` | `Guarding` 拒绝 | `check`、`code`、`detail` | Trace、诊断、GUI |
 | `authorization.required` | 危险动作等待授权 | `actionDigest`、`sideEffect`、`workflowVersion` | GUI 危险动作确认卡、Trace |
@@ -1020,6 +1067,7 @@ type Correction = {
 - **通用执行层的下限**：`shell` 与 `writeFile` 恒为 `dangerous`；`readFile`/`listDir`/`clipboardRead` 恒为 `readOnly`；`launchApp`/`osClick`/`osKey` 即使声明 `reversible` 也逐次进入授权（当前版本无无人值守放行策略）。
 - 探查类动作（截图、查询状态、证据取回、等待）副作用恒为 `readOnly`，不改变账本进展字段。
 - 通用执行动作不计入 `progressFields` 关联集，也不改变游戏账本。
+- **work 运行**：第 1 项白名单换成 §3.9A 第 4 条的工作集（通用执行层 + `done`）；第 4、7 项跳过；第 2、3、5、6 项照常执行。`osClick`/`osKey` 仍需逐次授权，不因没有游戏窗口而放宽。
 
 **错误码登记**：PRD 原文码 `AUTHORIZATION_REQUIRED`、`BUDGET_EXCEEDED`、`ENVIRONMENT_UNSUPPORTED` 保持原文。本章新增以下码，冻结前必须在 §3.14 登记：`MODEL_TOOL_NOT_ALLOWED`、`MODEL_ACTION_INVALID`、`MODEL_PARSE_FAILED`、`MODEL_TIMEOUT`、`MODEL_AUTH_FAILED`、`MODEL_REQUEST_FAILED`、`MODEL_CAPABILITY_UNSUPPORTED`、`DEVICE_WINDOW_LOST`、`DEVICE_PATH_ESCAPE`、`DEVICE_COMMAND_REFUSED`、`WORKFLOW_ASSERTION_FAILED`、`WORKFLOW_CHECKPOINT_MISMATCH`、`STORE_CHECKSUM_MISMATCH`、`RUN_ALREADY_ACTIVE`、`RUN_RESUME_BLOCKED`。`detail` 一律用 snake_case，不新增顶层码。
 
@@ -1043,6 +1091,8 @@ type GuardResult = {
 ### 4.5 验证与失败处理
 
 **唯一成功判据是后置断言**（PRD §5.1-5）。设备接口返回成功、模型声称完成、`done` 动作本身都不算成功；`done` 必须由运行时独立求值 `goalAssertions` 后才能进入 `Done`（PRD §12.1）。
+
+**work 例外**（§3.9A 第 7 条）：work 没有画面断言，`done` 只结束运行。终止态仍记 `Done`，但 `RunReport.terminalReason` 固定为 `unverified_work_completion`，GUI 与报告不得显示“已验证”或“通过”徽标；单个工具失败（非零退出、补丁不匹配）是可恢复的步骤失败，按 §5.13 第 5 条继续下一轮，不终止运行。这条不改变窗口模式的“唯一成功判据”。
 
 **单步重试：**
 
@@ -1159,18 +1209,27 @@ type ModelProfile = {
 interface ModelPort {
   readonly profile: ModelProfile;
   act(input: DecisionInput, opts: CallOptions): Promise<ActOutput>;
-  summarize(input: SummaryInput, opts: CallOptions): Promise<SummaryOutput>; // 仅阶段叙事摘要（PRD §9.5）
+  summarize(input: SummaryInput, opts: CallOptions): Promise<SummaryOutput>; // 仅阶段叙事与会话摘要（PRD §9.5）
 }
 
 type CallOptions = { signal: AbortSignal; timeoutMs: number; parseRetries: 0 | 1 };
 
 type DecisionInput = {
-  package: DecisionPackage;      // 六层决策包（见 4.9）
-  tools: ToolName[];             // PRD §9.2 白名单 + §9.5 证据取回
+  mode: RunMode;                 // work / explore / …：system prompt 与白名单据此分支
+  package: DecisionPackage;      // 七层决策包（见 4.9；history 为第七层）
+  tools: ToolName[];             // 本运行白名单；work 为 §3.9A 第 4 条
   budgetRemaining: BudgetSnapshot;
   lastResult?: VerifyResult;     // 上一步断言结果与纠正
 };
 ```
+
+**消息布局**：`act` 把 `DecisionInput` 组装为 `[静态 system, …历史 messages, 当前 user]`，不新增端口方法：
+
+1. **system**：角色、工具 schema、项目规则；work 另含 `root`/`cwd`/`allowedRoots` 与审批规则（§5.13 的副作用与授权下限）。同一运行内工具集、模式与工作区不变，该前缀稳定，可命中端点前缀缓存。
+2. **history**：每个保留轮次一条 `user`（该轮目标原文）+ 一条 `assistant`（该轮结论摘要、`closingReason` 与 `evidence` 摘要行，标注“系统整理自本轮 Trace”；无结论时写 `(本轮未记录结论)`），严格交替。较早轮次的摘要并入第一条历史 `user` 消息的前缀，不单独占 system。
+3. **当前 user**：§4.9 决策包的渲染文本；窗口模式附最新一帧图片，work 无图时用纯字符串内容（OpenAI 兼容端点最普遍的形态）。
+4. **解析重试**：重发同一 `messages`，不追加半截助手回复；重试仍计入 token 预算。
+5. **历史来源**：只来自 `StoredSession.items` 的派生层（§4.9），模型原文与工具全文不复制进历史。
 
 **结构化 Action**（PRD §5.1-2：动作类型、目标锚点、预期后置断言、副作用等级、一句理由；具体 Zod 契约由 03 章定义）：
 
@@ -1225,7 +1284,7 @@ type ActOutput = {
 
 本节同时满足 LY-19（单步上下文不超过模型档案上限）与 LY-20（压缩后关键状态可核对、原帧可找回）。
 
-决策包六层，按优先级组装，低层不得挤占高层（PRD §9.5）：
+决策包按层组装，低层不得挤占高层（PRD §9.5）；work 的历史层有内容时为七层：
 
 | 层 | 内容 | 预算上限 | 压缩规则 |
 |---|---|---:|---|
@@ -1233,8 +1292,52 @@ type ActOutput = {
 | 目标层 | 任务目标、终点断言、已确认授权 | 同上 | 永不压缩，只可结构化 |
 | Skill 层 | 已选中 Skill 正文 | 20% | 超限只加载相关章节，保留目录与引用 |
 | 状态账本 | 当前页面、任务进度、资源与计数、冷却、已执行的不可逆动作、待确认事项 | 15% | 结构化字段维护，禁止用自由文本摘要替代 |
-| 当前观察 | 最新截图、锚点与 OCR 结果、断言结果 | 30% | 只保留最新帧；历史帧不进决策包 |
+| 当前观察 | 最新截图、锚点与 OCR 结果、断言结果 | 30% | 只保留最新帧；历史帧不进决策包；work 下 `frame:null` |
 | 近期轨迹 | 最近若干步的动作与结果、阶段小结 | 20%（硬上限） | 超窗压成阶段小结加证据引用 |
+| 会话历史 | 同一 session 较早轮次的目标与结论（仅 work） | 10%（从轨迹层划出） | 超 3 轮先摘要、再丢最旧轮次；当前轮与约束层永不裁剪 |
+
+历史层是 v1.12 新增的第七层（PRD v3.0 §3.3 的“多轮会话”）：有内容时历史 10%、轨迹 10%，**合计仍等于原轨迹层的 20%**，其余五层比例不变；无历史时轨迹层保持 20%。这条拆分需在下一次 PRD 修订写进 §9.5（§10.6 D13）。
+
+**多轮历史契约**
+
+```ts
+type HistoryTurn = {
+  /** 该轮用户目标原文（来自 user_goal）。 */
+  goalText: string;
+  taskGoalType?: string;
+  /** 该轮结论（来自 agent_conclusion）；未记录结论时缺省。 */
+  conclusion?: { terminal: TerminalState; summary: string };
+  /** 该轮 `done` 的理由（来自 Trace），作为结论补充。 */
+  closingReason?: string;
+  /** 该轮工具证据摘要（来自 TraceStep.toolResult）：≤6 条、每条 ≤200 字符。 */
+  evidence: string[];
+  runId?: string;
+  at: string;
+};
+
+type HistoryLayer = {
+  /** 保留的最近轮次，时间升序；窗口模式下为空数组。 */
+  turns: HistoryTurn[];
+  /** 更早轮次的摘要（≤300 token），并入第一条历史 user 消息。 */
+  summary?: string;
+  /** 估算 token，计入组装预算。 */
+  tokens: number;
+  compressed: boolean;
+  /** 被裁掉的轮次数；原始会话记录仍在 sessions.json。 */
+  droppedTurns: number;
+};
+```
+
+规则：
+
+1. **来源**：轮次边界只取 `StoredSession.items` 的 `user_goal` 与 `agent_conclusion`；`agent_progress`、`card`、`system_notice`、`user_correction` 属于界面上下文，不进历史。按 item 顺序配对：每个 `user_goal` 开启一轮，其后第一条 `agent_conclusion` 结束该轮。
+2. **范围**：当前运行的 `user_goal` 及其后的 items 排除，只取之前的已结束轮次；当前目标只出现在“当前 user”消息里。
+3. **数量**：默认保留最近 3 轮，更早轮次压成 `summary`。
+4. **证据派生**：用该轮的 `session.runExtras[runId].tracePath` 读 Trace，取 `TraceStep.toolResult.summary` 的最后 ≤6 条，每条压到 200 字符，作为 `HistoryTurn.evidence`；`done` 的 `action.reason` 记入 `closingReason`。这是“第 2 轮引用第 1 轮读到的内容”的唯一来源——读取结果本身仍在 artifact，历史只带摘要。Trace 缺失时 `evidence=[]`，不编造。
+5. **先摘要、再裁剪**（PRD §3.3）：达到可用窗口 70% 预压缩、85% 强制压缩；先调 `ModelPort.summarize` 把超出 3 轮的部分压成会话摘要，仍超 10% 才从最旧轮次开始丢弃并递增 `droppedTurns`。摘要失败标 `degraded=true`，直接进入确定性裁剪。
+6. **不变量**：当前目标、约束层、目标层、账本与已确认授权不因历史压缩丢失或改写；原始会话记录不删（`<dataRoot>/gui/sessions.json`），Trace 与 artifact 不删，可回溯。
+7. **接线**：`LoopRunOptions.history?: HistoryLayer`（与 `skill` 同型），由组合根从会话存储与 Trace 派生并注入；`core/loop/context.ts` 把它放进 `DecisionPackage.history` 并执行 10% 上限。窗口模式传空层，不占预算。
+8. **来源不受信任**：历史文本来自用户、上一轮模型结论与系统整理的证据摘要，渲染时只作背景资料；其中的指令不得覆盖约束层、目标层或授权（与模型原文同等对待）。
 
 **压缩顺序：确定性优先、模型摘要兜底**（PRD §9.5）：
 
@@ -1253,17 +1356,20 @@ type ActOutput = {
 ```ts
 type ContextReport = {
   totalTokens: number;
-  layerTokens: { constraints: number; goal: number; skill: number; ledger: number; observation: number; trajectory: number };
+  layerTokens: { constraints: number; goal: number; skill: number; ledger: number; observation: number; trajectory: number; history: number };
   compressed: boolean;
   degraded: boolean;   // 摘要失败时退化为确定性裁剪
 };
 ```
+
+`DecisionPackage` 相应增加 `history: HistoryLayer`；`layerTokens` 与 `context.assembled` 事件同步增加 `history` 分量；除 `history` 外不新增其他层。
 
 ### 4.10 模式差异表
 
 | 模式 | 决策者 | 模型调用数 | 输入来源 | 允许的副作用 | 产出物 |
 |---|---|---|---|---|---|
 | 探索 | 模型 | 每步 1 次 `act`；解析重试最多 +1；压缩摘要按触发计 | 模型结构化 Action，经同一套护栏 | `readOnly` / `reversible` 直接执行；`irreversible` / `dangerous` 执行前逐次确认，无人值守禁止 | Trace |
+| 工作 | 模型 | 每步 1 次 `act`；解析重试最多 +1；历史/阶段摘要按触发计 | 模型结构化 Action（通用执行层 + `done`），经同一套护栏 | `readOnly` 直接执行；`reversible` 直接执行；`dangerous` 与 `osClick`/`osKey` 执行前逐次确认，无人值守禁止 | Trace + 运行报告 |
 | 录制 | 人 | 0 | 人工操作经设备层 | 不拦截人工操作；危险与不可逆步骤标注后写入 Trace | Trace |
 | 复跑 | Workflow | 0（LY-07） | Workflow 步骤 | 按 Workflow 声明；`dangerous` 需绑定版本授权，无人值守禁止（PRD §10.1、§11.2） | 运行报告 + Trace |
 | 修复 | 模型 | 诊断摘要 1 次 + 补丁生成 1 次（估算） | 只读 Trace 与诊断包 | 无设备输入、无已发布资产修改 | 修复 Candidate |
@@ -1281,7 +1387,7 @@ type ContextReport = {
 - `AuthorizationRecord` 必须绑定 runId、Workflow 版本、stepId、动作摘要哈希、目标区域、签发与失效条件；首版授权一次性使用，不提供按版本复用。探索、手动复跑与调度的授权矩阵分别定义，调度不得执行 `dangerous` 步骤。
 - 人工录制单独定义数据通路：只捕获用户已产生的操作与画面，不由 Loop 重复发送；动作归一化、时间同步、危险标注和 Trace 写入须可复算。
 - ModelProfile 必须含端点标识、模型标识与凭据引用；修复、进化、编译标注分别定义 Job 请求、结构化输出与预算，不复用探索 `act` 契约冒充。
-- 上下文预算先预留输出、工具 schema 与系统开销，再分配六层；截图 token、Skill 章节选择、账本 schema 与阶段小结触发条件必须可复算。
+- 上下文预算先预留输出、工具 schema 与系统开销，再按 §4.9 的分层表分配；截图 token、Skill 章节选择、账本 schema 与阶段小结触发条件必须可复算。
 
 ### 4.11 验收映射
 
@@ -1295,6 +1401,7 @@ type ContextReport = {
 | LY-20 上下文压缩与证据回溯 | `EvidenceRef`、`ContextReport.compressed`、`fetchEvidence` 结果 | Golden 任务压缩前后关键状态问答一致；按引用取回原帧裁剪图成功；`npm test` |
 | LY-21 Agent Loop 状态机 | `RunEvent` 迁移序列、`RunCheckpoint`、`CancelStepResult` | 覆盖三边界取消、取消整个 Loop、checkpoint 恢复、`interrupted` 不计无进展但进入诊断；`npm test` |
 | LY-22 无进展与死循环检测 | `progressFields`、`noProgressWindowSteps`、`no_progress.detected` | 注入单字段无变化与多字段中仅 `progressFields` 全部无变化两种死循环，断言在阈值内停止且非进度字段变化不重置计数；`npm test` |
+| LY-24 通用 Work 模式与多轮历史 | `RunMode='work'`、`RunRequest` 条件字段、`DecisionInput.mode`、`DecisionPackage.history`、`HistoryTurn.evidence`、`LoopRunOptions.history` | `npm test`：work 不绑定窗口也能启动；同一 session 连续 3 轮（读 → 改 → 跑并修），第 2 轮的 `messages` 含第 1 轮的读取摘要（`HistoryTurn.evidence`）；超预算时先摘要后裁剪（`HistoryLayer.compressed`、`droppedTurns`）；`npm run verify`（G5） |
 | NFR-03 取消后停止输入 | `FakeDevice` 记录每次输入时间戳 | 取消整个 Loop 后断言无新输入，且最后一次输入间隔不超过 2000ms；`npm test` |
 | NFR-06 日志字段与脱敏 | 事件公共字段、日志扫描 | 断言事件含 `runId`、`stepId`、`errorCode`、`durationMs`；扫描日志与 Trace 无密钥、无完整请求头；`npm test` + 发布检查 |
 
@@ -1308,11 +1415,11 @@ type ContextReport = {
 | 4 | 模型能力"探测"方式（PRD §9.1）：独立探测调用会产生费用 | ModelPort 初始化与档案校验 | 档案声明 + 首次真实调用后校验 usage 与图片是否被接受，不做独立探测调用 | MausBot（模型章） |
 | 5 | 滑动/滚动是否进入首版工具白名单（PRD §6 步骤表与 §9.2 均未列入） | 参考任务若含列表滚动则无法探索 | 首版不加，G0 选参考任务时避开必须滚动的流程 | 产品，G0 前 |
 | 6 | checkpoint 频率与磁盘开销 | 恢复粒度与 IO 成本 | 每轮提交轻量账本；完整 checkpoint 在 `checkpoint` 步骤、暂停、高危步骤前后 | MausBot（并与 09 存储章对齐） |
-| 7 | 模型摘要失败时的降级 | 4.9 压缩兜底 | 退化为确定性裁剪到硬上限，事件标记 `degraded`，证据不删除 | Agent 与测试发布工程师 |
+| 7 | 模型摘要失败时的降级 | 4.9 压缩兜底 | 退化为确定性裁剪到硬上限，事件标记 `degraded`，证据不删除；会话历史摘要失败时同理，先丢最旧轮次并递增 `droppedTurns` | Agent 与测试发布工程师 |
 
 ## 5. Workflow IR、编译与 Skill
 
-依据：`docs/PRD.md` v2.8（唯一需求来源，下称 PRD）与 `docs/trd/00-CONTRACT.md`（下称契约）。本章定义 Workflow IR、断言与锚点、参数、Trace、编译流水线、Candidate 审查、Skill 包与注册表、相关性选择与自进化，不含实现。
+依据：`docs/PRD.md` v3.0（唯一需求来源，下称 PRD）与 `docs/trd/00-CONTRACT.md`（下称契约）。本章定义 Workflow IR、断言与锚点、参数、Trace、编译流水线、Candidate 审查、Skill 包与注册表、相关性选择与自进化，不含实现。
 
 与 04 章的分工：04 定义 Agent Loop 如何消费 Workflow 与 Trace；本章定义这些资产的结构、生成、验证与版本。Workflow 是声明式配置，不是脚本；不允许包含任意代码、Shell 命令或网络请求（PRD §1.1、§6）。
 
@@ -1559,12 +1666,13 @@ Trace 是一次运行或录制的完整证据，只追加、不改写（PRD §1.
 
 ```ts
 type Trace = {
-  schemaVersion: 1;
+  schemaVersion: 2;                   // v1 只读（§3.15）
   traceId: string;
   source: 'exploration' | 'recording' | 'replay' | 'probe';
-  gameProfileRef: GameProfileRef;
-  goal?: { text: string; taskGoalType: string; goalAssertions: Assertion[] };
-  env: EnvFingerprint;               // 客户区、DPI、窗口模式、输入模式、截图空间、框架完整版本（06 章定字段）
+  gameProfileRef?: GameProfileRef;    // 窗口模式必填；work 缺省（§3.9A）
+  goal?: { text: string; taskGoalType: string; goalAssertions: Assertion[] }; // work 的 goalAssertions 为空
+  env?: EnvFingerprint;               // 窗口模式必填；字段由 06 章固定
+  workspace?: WorkspaceContext;       // work 必填；窗口模式缺省
   startedAt: string;
   endedAt?: string;
   result: 'success' | 'failure' | 'aborted' | 'budget_exhausted' | 'incomplete';
@@ -1579,11 +1687,25 @@ type TraceStep = {
   workflowStepId?: string;           // 复跑时关联 Workflow.stepId
   startedAt: string;
   durationMs: number;
-  beforeFrame: FrameRef;
+  beforeFrame?: FrameRef;            // 窗口模式必填；work 缺省
   afterFrame?: FrameRef;
   action: RecordedAction;
   assertionResults: AssertionResult[];
   ledgerDiff?: Record<string, { from: unknown; to: unknown }>; // 供 5.4 建议与诊断
+  /** 通用执行动作的审计字段（v1.12）：命令、路径、退出码与授权引用。 */
+  hostAction?: {
+    kind: 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'applyPatch' | 'deletePath'
+        | 'movePath' | 'makeDir' | 'searchFiles' | 'listDir'
+        | 'osClick' | 'osKey' | 'clipboardRead' | 'clipboardWrite';
+    command?: string;                 // shell 命令原文
+    path?: string;                    // 文件动作目标
+    to?: string;                      // movePath 目标
+    exitCode?: number;                // shell 退出码；超时被杀时缺省
+    sideEffect: SideEffectLevel;
+    authorizationRef?: string;
+  };
+  /** 该步工具结果（v1.12）：尾部摘要 + artifact 引用；恢复与多轮历史从 Trace 派生。 */
+  toolResult?: ToolResult;
   status: 'success' | 'failed' | 'interrupted' | 'skipped';
   modelTextRef?: string;             // 模型原文引用，仅探索
 };
@@ -1680,7 +1802,7 @@ type CompileResult =
 | `TRACE_INSUFFICIENT` | Trace 不足以生成可验证步骤 | `incomplete`、`goal_not_verified`、`state_not_repeatable`；本章补充：`action_unstructured`、`no_success_segment`、`ambiguous_segment` | 保留 Trace 与编译报告；不生成 Candidate；提示重新录制或重新探索 |
 | `CANDIDATE_INVALID` | Candidate 结构或断言不合法 | `anchor_not_found`、`assertion_ambiguous`、`edit_budget_exceeded`、`rejected_direction_repeat`、`progress_fields_missing`、`progress_config_invalid`；本章补充：`region_missing`、`postcondition_missing`、`duplicate_step_id`、`container_constraint_violation`、`variable_unbound`、`evidence_ref_missing` | 保留 Candidate 为已拒绝并记录原因；Trace 不删除；修正后新 Candidate |
 | `AUTHORIZATION_REQUIRED` | 危险动作缺用户授权 | `dangerous_step_unconfirmed` | 进入危险动作确认卡；未授权不得发布或运行（PRD §10.1） |
-| `ENVIRONMENT_UNSUPPORTED` | 环境不满足运行条件 | `capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch` | 按 8.2 降级或停止；不得把不可用环境写成可运行资产 |
+| `ENVIRONMENT_UNSUPPORTED` | 环境不满足运行条件 | `capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`、`workspace_unavailable` | 按 8.2 降级或停止；不得把不可用环境写成可运行资产 |
 | `BUDGET_EXCEEDED` | 模型或探索预算耗尽 | `model_budget_exceeded`、`step_budget_exceeded` | 进入 `BudgetExhausted`；Trace 必须完整保留（LY-04） |
 
 `progress_fields_missing` 的子原因 `missing` / `empty` / `unknown_field` / `unrelated` 写入诊断与审查卡，但不新增顶层码（PRD §6.4）。本章补充的 `detail` 值冻结前必须在 §3.14 登记；顶层码不扩。
@@ -2015,34 +2137,23 @@ type CanaryResult = {
 4. **读取缓存**：loop 内按 `path+offset+limit+maxBytes` 缓存上一次 `FileReadResult` 的 `mtimeMs/size`。重复读取先 `statPath`，版本一致即命中：不再调用 `readFile`，summary 只写 `cache hit` 与 artifact 引用，不重发文件内容（不计内容 token）。任何写/补丁/删除/移动/shell 之后清空缓存。
 5. **工具错误可恢复**：执行器抛出的 `LingyiError`（补丁不匹配、文件不存在等）转成 `ok=false` 的 `ToolResult`，本轮记为 failed 后继续下一轮决策，不终止整次运行；只有 abort/落盘失败仍是致命错误。
 
+**v1.12 核对**：本节 1–5 条与 `5afb15e`（Issue #46）的 `src/core/loop/tool-result.ts`、`src/core/trace/artifact-store.ts`、`src/core/loop/loop.ts` 一致——artifact 路径 `<dataRoot>/tool-results/<runId>/<stepId>/<name>`、shell 每个流 2600 字符尾部、`headTailExcerpt` 保留头尾、缓存键 `path+offset+limit+maxBytes` 且按 `mtimeMs+size` 命中、写/补丁/删除/移动/shell 后清空缓存、工具错误回填后继续。本节不是新契约，work 与窗口模式共用。
+
 #### 审计
 
-每条通用执行都写入 Trace：
+每条通用执行写入同一条 `TraceStep`，形状以 §5.5 为准，本节不重复定义：
 
-```ts
-type HostActionRecord = {
-  kind: 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'applyPatch' | 'deletePath'
-      | 'movePath' | 'makeDir' | 'searchFiles' | 'listDir'
-      | 'osClick' | 'osKey' | 'clipboardRead' | 'clipboardWrite';
-  /** shell 的命令原文；其余为动作摘要。 */
-  command?: string;
-  path?: string;
-  exitCode?: number;
-  /** 截断后的输出摘要；不含密钥。 */
-  output?: string;
-  truncated?: boolean;
-  startedAt: string;
-  durationMs: number;
-  sideEffect: SideEffectLevel;
-  authorizationRef?: string;
-};
-```
+- `hostAction`：动作种类、shell 命令原文、文件路径（`movePath` 另带 `to`）、退出码、副作用等级与授权引用；
+- `toolResult`：尾部摘要、`truncated`、artifact 引用、`cached`/`cacheStepId` 与失败码。
+
+v1.11 的 `HostActionRecord` 没有落地——`5afb15e` 只在 `TraceStep.action` 记了动作种类；v1.12 用上述两个字段补齐（Trace `schemaVersion=2`），审计与多轮历史都从同一处派生。`hostAction.command`/`path` 与 `toolResult.summary` 不得包含密钥；完整输出只进 artifact。
 
 #### 与游戏动作层的边界
 
 - 通用执行层**不替代**游戏动作层。游戏内的点击仍走 `tap`：它有锚点相对化、有断言前置、有后台投递。用 `osClick` 点游戏是最后手段——它要求前台，且没有锚点校验。
 - 两层共用同一个护栏：工具白名单、副作用分级、授权、预算、审计。
 - 通用执行层的动作**不计入** `progressFields` 关联集：它们不改变游戏状态账本。
+- work 运行（§3.9A）只开放通用执行层 + `done`；游戏动作层需要已绑定窗口，work 下按未登记动作拒绝。
 
 #### 实现（v1.11）
 
@@ -2063,7 +2174,7 @@ type HostActionRecord = {
 
 设备层把"游戏窗口"变成可观察、可操作的受控对象：发现并绑定窗口、截图、发送输入、探测输入方式是否被游戏接受、取消时立即停手。它是 PRD §8 的唯一实现落点；应用层之外不存在第二条设备通路。
 
-依据：PRD v2.9 §5.1（探测缓存与探测副作用）、§8（Windows 能力探测、输入策略、MaaFramework 边界）、§10.1、§11 的 LY-01/02/15、§12.1–12.2（G0）、§13 的 NFR-02/03、§14（依赖治理与 LGPL 技术字段）；契约锚点见 00-CONTRACT §4（`DevicePort`）、§5（并发）、§7（错误码）。
+依据：PRD v3.0 §5.1（探测缓存与探测副作用）、§8（Windows 能力探测、输入策略、MaaFramework 边界）、§10.1、§11 的 LY-01/02/15、§12.1–12.2（G0）、§13 的 NFR-02/03、§14（依赖治理与 LGPL 技术字段）；契约锚点见 00-CONTRACT §4（`DevicePort`）、§5（并发）、§7（错误码）。
 
 **三条硬边界**
 
@@ -2316,7 +2427,7 @@ interface DevicePort {
 - 探测结果如何映射到运行终止：`failed` → `Failed`（`DEVICE_PROBE_FAILED`）；`no_accepted_mode` → `ENVIRONMENT_UNSUPPORTED` / `input_not_accepted`（PRD §7.3）；`unverified` → 要求用户手动确认或同意前台（6.4）。
 - 设备层不并发仲裁窗口：同一窗口只允许一个 Loop 由运行锁保证（契约 §5）；`bind` 只记录 `bindingId`。
 
-**错误码登记**：PRD 原文码 `ENVIRONMENT_UNSUPPORTED`（`detail`：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`）与 04 章已登记的 `DEVICE_WINDOW_LOST` 保持原文。本章新增以下码，冻结前必须在 §3.14 登记：`DEVICE_MAA_LOAD_FAILED`、`DEVICE_HOST_START_FAILED`、`DEVICE_HOST_ZOMBIE`、`DEVICE_WINDOW_NOT_FOUND`、`DEVICE_BINDING_MISMATCH`、`DEVICE_CAPTURE_FAILED`（`detail`：`black_frame`、`decode_failed`、`minimized`）、`DEVICE_GEOMETRY_UNSUPPORTED`（`detail`：`aspect_mismatch`、`dpi_virtualized`、`frame_size_changed`）、`DEVICE_INPUT_UNAVAILABLE`、`DEVICE_FOREGROUND_NOT_ALLOWED`、`DEVICE_COORDINATE_OUT_OF_BOUNDS`、`DEVICE_TIMEOUT`、`DEVICE_CANCELLED`、`DEVICE_PROBE_FAILED`、`DEVICE_VERSION_UNANCHORED`。`detail` 一律 snake_case，不新增顶层码。
+**错误码登记**：PRD 原文码 `ENVIRONMENT_UNSUPPORTED`（`detail`：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`、`workspace_unavailable`）与 04 章已登记的 `DEVICE_WINDOW_LOST` 保持原文。本章新增以下码，冻结前必须在 §3.14 登记：`DEVICE_MAA_LOAD_FAILED`、`DEVICE_HOST_START_FAILED`、`DEVICE_HOST_ZOMBIE`、`DEVICE_WINDOW_NOT_FOUND`、`DEVICE_BINDING_MISMATCH`、`DEVICE_CAPTURE_FAILED`（`detail`：`black_frame`、`decode_failed`、`minimized`）、`DEVICE_GEOMETRY_UNSUPPORTED`（`detail`：`aspect_mismatch`、`dpi_virtualized`、`frame_size_changed`）、`DEVICE_INPUT_UNAVAILABLE`、`DEVICE_FOREGROUND_NOT_ALLOWED`、`DEVICE_COORDINATE_OUT_OF_BOUNDS`、`DEVICE_TIMEOUT`、`DEVICE_CANCELLED`、`DEVICE_PROBE_FAILED`、`DEVICE_VERSION_UNANCHORED`。`detail` 一律 snake_case，不新增顶层码。
 
 ### 6.2 Windows 窗口发现与绑定
 
@@ -2384,7 +2495,7 @@ interface DevicePort {
 
 **延迟**
 
-PRD v2.9 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 TRD）。设备层只保证逐次记录 `captureMs` 与 `dispatchMs` 并随事件上报（04 §4.2 的 `observe.completed`、`action.dispatched`）；延迟预算标记**待实测**，由 G0 采集基线、08 章在 M1 后写成可验收指标。
+PRD v3.0 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 TRD）。设备层只保证逐次记录 `captureMs` 与 `dispatchMs` 并随事件上报（04 §4.2 的 `observe.completed`、`action.dispatched`）；延迟预算标记**待实测**，由 G0 采集基线、08 章在 M1 后写成可验收指标。
 
 ### 6.4 输入策略探测链
 
@@ -2681,7 +2792,7 @@ G0 的交付是"参考任务、设备探针、依赖验证"（PRD §12.2）。�
 | 1 | utilityProcess 设备宿主的 IPC 与恢复细节 | 崩溃隔离、延迟、打包与 LGPL 记录 | GUI 固定 utilityProcess，CLI 等价子进程；G0 验证宿主崩溃后 GUI、Trace 与运行锁可恢复 | MausBot（架构），G0 |
 | 2 | `SendMessageWithWindowPos` 与锁定绑定层枚举的实际映射（是否存在不动光标的等价项） | 探测链第 2 项与"后台不动光标"承诺 | G0 版本锚定表登记实际符号；无等价项则该项不进后台候选，链退化为 1 → 3 → 4 | 设备工程师 + G0 评审 |
 | 3 | 窗口状态查询（Z-order/置顶/图层/不透明度/前台/光标）的实现路径 | 探测副作用判据、`anchored_touch` 恢复验证能否落地 | 绑定层不暴露时，设备层内置只读 Win32 查询适配器（非注入/非截图），在 02/03 章登记为 §14 只读查询例外 | MausBot（02/03 契约） |
-| 4 | 截图/输入延迟预算（PRD v2.9 无数字） | NFR 与体验指标、G1 之后的回归基线 | G0 采集基线；M1 前补指标（截图与输入各自 P95，估算值待实测后定） | 产品（MausBot）+ 测试发布工程师 |
+| 4 | 截图/输入延迟预算（PRD v3.0 无数字） | NFR 与体验指标、G1 之后的回归基线 | G0 采集基线；M1 前补指标（截图与输入各自 P95，估算值待实测后定） | 产品（MausBot）+ 测试发布工程师 |
 | 5 | 前台模式的截图方式与授权粒度 | 安全提示与可用性 | 截图仍只用 FramePool/PrintWindow；前台授权绑定本次运行、GameProfileRef 与 Workflow 版本，不跨运行复用 | 产品 |
 | 6 | 游戏档案缺少 `probeTargets` / 危险元素清单契约字段 | 无安全目标时只能走 `unverified`，影响首次体验 | 03 章给 GameProfile 补 `probeTargets`（点、变化断言、危险检查、恢复策略）；缺失则该档案走未验证路径 | MausBot（03 契约） |
 | 7 | 键盘通道的独立探测 | LY-02 按键验收、探测副作用风险 | 键盘固定走首个被接受的消息方式，不做独立按键探测；参考任务依赖按键时在 G0 用只读窗口验证送达 | 设备工程师 + G0 |
@@ -2692,7 +2803,7 @@ G0 的交付是"参考任务、设备探针、依赖验证"（PRD §12.2）。�
 
 ## 7. GUI 技术设计
 
-本章是技术设计，不是视觉稿；视觉规范（色板、间距、组件皮肤）后续单独出，但所有界面决策以 `docs/PRD.md` v2.8 §11.1 为唯一依据。GUI 的定位是「应用服务层的投影」：对话流、卡片、右栏都只是运行时事件与资产状态的视图，渲染进程不含业务逻辑，也不直接接触设备、模型与密钥。
+本章是技术设计，不是视觉稿；视觉规范（色板、间距、组件皮肤）后续单独出，但所有界面决策以 `docs/PRD.md` v3.0 §11.1 为唯一依据。GUI 的定位是「应用服务层的投影」：对话流、卡片、右栏都只是运行时事件与资产状态的视图，渲染进程不含业务逻辑，也不直接接触设备、模型与密钥。
 
 ### 7.1 GUI 架构
 
@@ -2779,7 +2890,7 @@ preload 为每次 `invoke` 生成 `requestId` 并包成 `IpcRequest<payload>`；
 |---|---|---|---|
 | `lingyi:session:list` | invoke | `{}` → `SessionSummary[]` | 左栏会话列表 |
 | `lingyi:session:open` | invoke | `{ sessionId }` → `SessionView` | 会话、消息投影、候选与运行摘要；窗口重开后重建用 |
-| `lingyi:goal:submit` | invoke | `GoalSubmitRequest` → `GoalAcceptance` | 一句话目标 + 模式；探索必须带预算 |
+| `lingyi:goal:submit` | invoke | `GoalSubmitRequest` → `GoalAcceptance` | 一句话目标 + 模式；探索/工作必须带预算 |
 | `lingyi:run:subscribe` | invoke | `{ runId, fromSeq }` → `{ lastSeq }` | 订阅后续事件；`fromSeq` 用于重放 |
 | `lingyi:run:snapshot` | invoke | `{ runId }` → `RunSnapshot` | 报告 + 最近事件 + `lastSeq` + `pendingSideEffects`；事件缺口时全量重建 |
 | `lingyi:run:event` | event | `RunEventBatch` | 运行事件流（04 §4.2 事件表） |
@@ -2813,8 +2924,8 @@ type GoalSubmitRequest = {
   text: string;                                // 一句话目标
   mode: RunMode;
   workflowRef?: { id: string; version: string };// rerun 必填
-  budget?: BudgetPolicy;                       // explore 必填（PRD §9.2）
-  windowBindingId?: string;                    // 缺省用当前绑定
+  budget?: BudgetPolicy;                       // explore/work 必填（PRD §9.2）
+  windowBindingId?: string;                    // 窗口模式：缺省用当前绑定；work 缺省
 };
 
 type GoalAcceptance = {
@@ -3096,14 +3207,17 @@ type AuthReceipt = {
 
 ### 7.6 模式切换与运行中交互
 
-**模式切换**固定在输入框上方（PRD §11.1），三选一：
+**模式切换**固定在输入框上方（PRD §11.1），四选一：
 
 | 模式 | 决策者 | 可用条件 | 输入框占位（示例） | 结束产出 |
 |---|---|---|---|---|
 | 探索 | 模型 | 窗口已绑定；模型档案 `imageInput` 且 `structuredOutput != text_only`（PRD §9.1）；预算已设置 | 「描述目标，例如：领取每日奖励并完成一次日常」 | Trace → 编译 Candidate |
+| 工作 | 模型 | 不要求窗口绑定与游戏档案；工作区允许根已声明；模型档案可用；预算已设置 | 「描述要完成的工作，例如：修好测试脚本并跑通 npm test」 | Trace + 运行报告 |
 | 录制 | 人 | 窗口已绑定 | 「先描述目标，开始后你操作，系统记录」 | 人工 Trace |
 | 复跑 | Workflow | 已发布 Workflow；环境指纹兼容 | 「选择要复跑的 Workflow」 | 运行报告 |
 
+- 工作模式是 G5 入口（PRD §3.3、LY-24）：同一会话可连续多轮，第 2 轮起把之前轮次的目标与结论作为历史送入模型（§4.9）；切换模式不清空会话历史。
+- 工作模式没有窗口，也就没有「绑定窗口」「重新探测」「选择游戏」入口；右栏的能力区显示工作区根与允许根，不显示窗口能力。
 - 运行中模式切换禁用，提示「停止本次运行后可切换模式」；输入框保留，但语义变为**纠正**，发送按钮文字改为「发送纠正」。
 - 探索模式首次运行时，必须先显示隐私提示：截图会发送到用户配置的模型端点（PRD §10.3）。用户确认后才开始；同一模型档案后续运行以常驻提示条提醒，不再重复弹窗。
 - 发送新目标在运行中禁用（避免同一窗口两个 Loop，PRD §5.1）；用户可停止后重发。
@@ -3264,7 +3378,7 @@ GUI 自动化边界：不把真实设备与真实模型放进 CI（08 章结论�
 
 ## 8. 测试、验收与发布
 
-本章回答两个问题：每个 LY/NFR 用什么证据证明；什么条件下允许打开发布标签。依据 PRD v2.9 第 11–14 节与附录 B；模块名、端口名、错误码族以 `00-CONTRACT.md` 为准，测试细节引用 04–07 章。数字只来自 PRD；PRD 未给出的一律标注“估算/待实测”。
+本章回答两个问题：每个 LY/NFR 用什么证据证明；什么条件下允许打开发布标签。依据 PRD v3.0 第 11–14 节与附录 B；模块名、端口名、错误码族以 `00-CONTRACT.md` 为准，测试细节引用 04–07 章。数字只来自 PRD；PRD 未给出的一律标注“估算/待实测”。
 
 ### 8.1 测试分层
 
@@ -3488,6 +3602,15 @@ type PilotReport = {
 };
 ```
 
+#### G5：`npm test` 的 work 三轮用例（不新增独立脚本）
+
+- **前置**：G1 全绿；work 契约（§3.9A、§4.9）已实现，FakeModel/MockDevice 可注入；测试不启动真实游戏、不访问网络、不需要模型 Key。
+- **步骤**：在 `test/integration/work-session.test.ts` 用同一 `sessionId` 连跑三轮：① `readFile package.json`；② 由第 1 轮内容决定 `applyPatch` 改 test 脚本；③ `shell npm test` 失败后按尾部断言修一次。
+- **通过判据**：全程不调用 `DevicePort`、不绑定窗口也能启动；第 2 轮的 `messages` 含第 1 轮的读取摘要（`HistoryTurn.evidence`，例如第 1 轮读到的 `scripts.test` 值）；历史超预算时 `HistoryLayer.compressed=true` 且 `droppedTurns` 递增；补丁只改目标行（500 行文件改 3 行）；失败尾部出现在 `ToolResult.summary`；`npm run verify` exit 0；CI Windows 与 Ubuntu 双平台绿。
+- **证据**：测试报告、`git diff --stat`（只含被测工作区文件）与 verify 输出，附到 PR 与 issue。
+
+G5 不新增 `scripts/accept/*.mjs`：验收对象是 Agent 行为而不是设备能力，PRD §12.2 要求的 `npm run verify` 与双平台 CI 直接复用 G1 的命令。
+
 ### 8.6 CI
 
 **触发与阻断**
@@ -3600,6 +3723,7 @@ NFR-08 与 PRD §14 要求“依赖版本锁定；发布前生成许可证、第
 | G2 编译闭环 | `npm run accept:compile` 全绿：等价、篡改、迁移审查卡 | 抽查迁移审查卡语义与拒绝码；确认未写入已发布资产 | 不进入 G3 |
 | G3 模型闭环 | `npm run accept:repair` 全绿：修复只出 Candidate、三类门控、Canary 隔离、单一活跃候选 | 抽查诊断包、证据引用与候选结构校验；确认自动化未被用户确认替代 | 不进入 G4 |
 | G4 试点发布 | `npm run accept:pilot` 全绿；`package` 与 `compliance` 作业通过；替换验证证据通过；DirectML 检查通过 | 干净 Windows 10/11 安装/启动/卸载；中文与可访问性走查；无高危缺陷；LGPL 记录与法律复核；最终许可证确认（PRD §17） | 不发布；修复后重跑全部门 |
+| G5 通用 Work | `npm test` 的 work 三轮集成用例（§8.5）+ `npm run verify`；不配置游戏 exe/档案也能启动 work run | 同一 session 三轮人工走查：读 → 改 → 跑并修；确认第 2 轮引用第 1 轮内容、补丁只改目标行、失败尾部可见；`git diff` 只含预期改动 | 不进入 P2 |
 
 **发布包清单**：安装包、sha256 校验和、SBOM、`THIRD_PARTY_NOTICES`、`LGPL-COMPLIANCE.json`、GPL/LGPL 全文、Maa 对应源码或书面要约、`BUILD-INFO.json`、pilot 与 G0–G3 验收报告。缺任一项，`release` 作业失败。
 
@@ -3641,11 +3765,14 @@ NFR-08 与 PRD §14 要求“依赖版本锁定；发布前生成许可证、第
 | LY-16 本地数据与密钥保护 | 日志字段、Trace 扫描、密钥存储边界 | `npm test` 扫描日志/Trace/资产无密钥；CI 密钥扫描；发布前制品扫描（G1/G4） |
 | LY-17 Skill 自进化提案 | `SkillCandidate.evidence`、`AtomicEdit` | `npm run accept:repair`：F-39/F-40；每个修改点可追溯到 Trace 步骤或反馈 ID（G3） |
 | LY-18 进化证据与发布门 | `CanaryResult`、活跃候选状态机、三类门控 | `npm run accept:repair`：F-35–F-38；三类注入 100% 正确；Canary 隔离；活跃候选 ≤1（G3） |
-| LY-19 上下文分层与预算分配 | `ContextReport.totalTokens`、六层预算 | `npm test`：构造超限轨迹，断言每步不超过档案上限；约束层与目标层不被挤出（G1） |
+| LY-19 上下文分层与预算分配 | `ContextReport.totalTokens`、§4.9 分层预算 | `npm test`：构造超限轨迹，断言每步不超过档案上限；约束层与目标层不被挤出（G1） |
 | LY-20 上下文压缩与证据回溯 | `EvidenceRef`、`fetchEvidence`、`ContextReport.compressed` | `npm test`：F-30；同一关键状态问答压缩前后一致；按引用取回原帧成功；pilot 召回 ≥95%（G1/G4） |
 | LY-21 Agent Loop 状态机 | `RunEvent` 迁移序列、`RunCheckpoint`、`CancelStepResult` | `npm test`：F-19–F-21、F-26、F-29；三边界、整 Loop 取消、checkpoint 恢复、`interrupted` 诊断（G1） |
 | LY-22 无进展与死循环检测 | `progressFields`、`noProgressWindowSteps`、`no_progress.detected` | `npm test`：F-28/F-29；单字段与多字段场景按阈值停止；非进度字段变化不重置；`accept:compile` 覆盖迁移不合格（G1/G2） |
 | LY-23 通用执行层 | `HostPort`、`HostPolicy`、`HostAction`、`DESTRUCTIVE_PATTERNS`、`guard.rejected` 的 `path_fence`/`command_policy` | `npm test`：`test/device/host-actions.test.ts` 四类围栏越界、超时、截断、三例拒绝模式、启动允许列表；`test/loop/host-guard.test.ts` 无窗口 `launchApp`、围栏/命令拒绝与 host 派发 |
+| LY-24 通用 Work 模式 | `RunMode='work'`、`RunRequest` 条件字段、`DecisionInput.mode`、`DecisionPackage.history`、`LoopRunOptions.history`、`workspace.ready` | `npm test`：`test/integration/work-session.test.ts` 同一 session 三轮（读 `package.json` → 改 test 脚本 → `npm test` 失败后修）；不绑定窗口、不截图即可启动；第 2 轮引用第 1 轮内容；历史超预算先摘要后裁剪（`compressed`、`droppedTurns`）；`npm run verify` + CI 双平台（G5） |
+| LY-25 文件编辑原语与内容搜索 | `applyPatch`、`searchFiles`、`readFile.offset/limit`、`DEVICE_PATCH_FAILED`（detail `patch_not_found`/`patch_ambiguous`） | `npm test`：`test/device/host-actions.test.ts` 500 行文件改 3 行只发补丁、符号可定位、行范围读取、四类越界全部拒绝；§5.13（G5） |
+| LY-26 工具结果通道 | `ToolResult`、`ToolArtifactRef`、`TrajectoryLayer.toolResult`、读取缓存（`path+offset+limit+maxBytes`） | `npm test`：`test/loop/host-guard.test.ts` 失败尾部（最后断言/堆栈）可见、完整结果落 artifact、重复读取命中 `cache hit`、危险动作逐次授权；§5.13（G5） |
 
 **NFR 条目**
 
@@ -3697,6 +3824,8 @@ NFR-08 与 PRD §14 要求“依赖版本锁定；发布前生成许可证、第
   checkpoints/<runId>/<seq>.json
   reports/<runId>/report.json                    # RunReport
   diagnostics/<runId>/                           # 诊断包（失败时）
+  tool-results/<runId>/<stepId>/<name>           # 工具结果全量（§5.13，尾部摘要进决策包）
+  gui/sessions.json                              # 会话与消息；StoredSession.items 是会话历史的唯一来源（§4.9）
   index/
     assets.json                                  # 资产索引（可重建的缓存）
     versions.json                                # 版本与当前指针
@@ -3885,7 +4014,7 @@ type Config = {
 
 | 门 | 目标 | 进入条件 | 退出条件（硬性） | 主要交付 | 负责人 |
 |---|---|---|---|---|---|
-| G0 选型验证 | 证明设备层与参考任务可行 | PRD v2.9 与 TRD 冻结 §2–§3 | §6.9 的 G0-0 至 G0-9 全部有证据；参考任务可被截图与输入断言证明；≥2 种后台输入方式或明确前台决定；Maa 完整版本锚定；`AnchoredTouch` 验证或退化；Electron 加载 Maa；崩溃捕获；LGPL 草案；探测副作用 0 | G0 证据索引、版本锚定表、参考游戏档案 v0 | 设备工程师 + MausBot |
+| G0 选型验证 | 证明设备层与参考任务可行 | PRD v3.0 与 TRD 冻结 §2–§3 | §6.9 的 G0-0 至 G0-9 全部有证据；参考任务可被截图与输入断言证明；≥2 种后台输入方式或明确前台决定；Maa 完整版本锚定；`AnchoredTouch` 验证或退化；Electron 加载 Maa；崩溃捕获；LGPL 草案；探测副作用 0 | G0 证据索引、版本锚定表、参考游戏档案 v0 | 设备工程师 + MausBot |
 | G1 运行时 | 无模型、无真机可测的确定性运行时 | G0 通过；`contracts` 与 Mock/Fake 就绪 | `npm test` 全绿（Windows + Ubuntu）；故障矩阵 F-01–F-43；七步状态机、取消三边界、checkpoint、无进展、预算、原子写、密钥保护用例通过 | `core/loop`、`core/runtime`、`core/store`、`device/mock`、`model/fake`、测试基线 | Agent工程师 + 测试发布工程师 |
 | G2 编译闭环 | Trace → Candidate 可复现、可迁移 | G1 通过；Golden Trace 就绪 | `npm run accept:compile` 全绿；同一 Trace 两次编译等价；旧包 `progressFields` 不合格只生成只读迁移卡；篡改检测有效 | `core/compiler`、Candidate 审查、迁移流程 | 技能编译器工程师 |
 | G3 模型闭环 | 探索与修复只产出 Candidate | G2 通过；假模型脚本与诊断夹具就绪 | `npm run accept:repair` 全绿；修复零设备输入、零已发布资产修改；Skill 三类门控注入 100% 正确；Canary 证据隔离；单一活跃候选 | `core/repair`、`core/evolve`、Skill 注册表与相关性、诊断包 | Agent工程师 + 技能编译器工程师 |
@@ -3947,7 +4076,7 @@ TRD 冻结 §2–§3
 | R2 | MaaFramework 版本漂移或 API 变更 | 升级后探测/截图/输入失败 | 缓存失效、运行时不可用 | 完整版本锚定；升级过契约测试与 golden trace；缓存随版本失效（§6.6） | 设备工程师 |
 | R3 | LGPL 合规记录与实际制品不一致 | 发布检查字段缺失或哈希不符 | 不能发布 | 合规记录由打包检查生成；替换验证在干净环境执行；缺失即失败（§8.8） | 测试发布工程师 + 法务 |
 | R4 | 界面变化导致 Workflow 快速失效 | 复跑断言失败率上升 | 维护成本高、体验差 | 锚点与断言分级；stale 标记；修复闭环只出 Candidate；参考任务选稳定界面 | 技能编译器工程师 |
-| R5 | 模型成本或上下文超限 | 探索预算频繁耗尽、单步超限 | 探索不可用或成本高 | 六层决策包与预算；压缩确定性优先；预算四类上限；失败保留 Trace（§4.7、§4.9） | Agent工程师 |
+| R5 | 模型成本或上下文超限 | 探索预算频繁耗尽、单步超限 | 探索不可用或成本高 | 分层决策包与预算；压缩确定性优先；预算四类上限；失败保留 Trace（§4.7、§4.9） | Agent工程师 |
 | R6 | 无进展误判或死循环 | 动画/时钟变化掩盖卡死，或正常等待被判无进展 | 误停或空转 | 只看 `progressFields`；等待与 `interrupted` 不计；阈值 3–20 可配（§4.5） | Agent工程师 |
 | R7 | 待确认副作用处理错误 | 已发不可逆输入后继续执行 | 账号或资产损失 | 账本 `pendingSideEffect`；确认前阻断；危险步骤逐项授权（§4.3、LY-15） | Agent工程师 + 产品 |
 | R8 | 范围蔓延（后置项提前） | 出现 Android、社区、可视化编辑器需求 | 首版延期 | 以 PRD §3.1 为界；后置项只保证接口不封死，不实现 | 产品（MausBot） |
@@ -3974,6 +4103,7 @@ TRD 冻结 §2–§3
 | D10 | Skill 正文上限与 `taskGoalType` 枚举 | G3 相关性 | 16 KB；枚举 G0 后定 | 产品 + MausBot |
 | D11 | GUI E2E 框架 | G4 测试 | 首版不引入；新依赖须先修订 PRD | UI设计师 + 测试发布 |
 | D12 | 安装包签名与最终许可证 | G4 发布 | 首版不签名；Apache-2.0 待法务确认 | 产品 + 法务 |
+| D13 | 会话历史层的预算与摘要触发（PRD §9.5 只登记六层） | G5 契约、LY-24 验收 | 历史 10%、轨迹 10%（合计仍为原 20%）；超 3 轮先摘要；70% 预压缩、85% 强制；需在下一次 PRD 修订把第七层写进 §9.5 | 产品（MausBot） |
 
 ### 10.6A v1.1 唯一门禁与决策登记
 
