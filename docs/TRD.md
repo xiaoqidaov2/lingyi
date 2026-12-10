@@ -2269,7 +2269,7 @@ interface DevicePort {
 | `click(point, opts)` | `RelPoint`、`InputOptions` | `InputDispatchResult` | 1000ms（估算） | `DEVICE_INPUT_UNAVAILABLE`、`DEVICE_FOREGROUND_NOT_ALLOWED`、`DEVICE_COORDINATE_OUT_OF_BOUNDS`、`DEVICE_WINDOW_LOST` |
 | `key(keys, opts)` | `string[]`、`InputOptions` | `InputDispatchResult` | 1000ms（估算） | 同 `click` |
 | `wait(ms, signal?)` | 毫秒、`AbortSignal` | `void` | 由调用方给定 | `DEVICE_CANCELLED` |
-| `queryWindowState()` | — | `WindowState` | 500ms（估算） | `DEVICE_WINDOW_LOST`、`DEVICE_TIMEOUT` |
+| `queryWindowState()` | — | `WindowState` | 10s（与 `Win32Query` 单次查询预算一致；冷机首查询需覆盖宿主启动/重启） | `DEVICE_WINDOW_LOST`、`DEVICE_TIMEOUT` |
 | `probeInput(plan)` | `ProbePlan` | `InputProbeResult` | 单方式 ≤10s、总计 ≤60s（估算，待实测） | `DEVICE_PROBE_FAILED`、`DEVICE_CANCELLED` |
 | `cancel(reason)` | `CancelReason` | `void` | 同步 | — |
 

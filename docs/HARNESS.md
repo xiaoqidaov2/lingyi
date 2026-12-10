@@ -126,5 +126,5 @@
 1. 模型层（本轮已写）——让 agent 真的能被模型驱动。
 2. 通用执行层前四个动作：`launchApp`、`shell`、`readFile`、`writeFile`（含路径围栏与命令约束）。**已完成**：九个动作全部实现，护栏两项预检接线，`test/device/host-actions.test.ts` 与 `test/loop/host-guard.test.ts` 覆盖。
 3. 组合根：一个能真正跑起来的入口（模型 + 设备 + 循环 + 授权）。**已完成**：`src/app/bootstrap.ts`、`src/cli/composition.ts` 与 `test/app/bootstrap.test.ts`、`test/cli/composition.test.ts`。
-4. 系统级输入：`osClick` / `osKey`。**执行器已实现**（前台授权回调），但组合根构造 `WindowsHost` 时未注入 `foregroundConsent`，两项仍会拒绝前台输入。
+4. 系统级输入：`osClick` / `osKey`。**执行器已实现**（前台授权回调）；组合根在 `foreground=true` 时向 `WindowsHost` 注入 `foregroundConsent`，缺省/false 仍拒绝前台输入。
 5. 子任务与长期记忆。
