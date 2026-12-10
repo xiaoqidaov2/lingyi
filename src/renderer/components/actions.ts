@@ -23,7 +23,6 @@ export type GuiActions = {
   candidateCard(candidateId: string): CandidateCardView | undefined;
 
   toggleCard(id: string): void;
-  toggleRunMenu(id: string): void;
   stopRun(runId: string): void;
   pauseRun(runId: string): void;
   resumeRun(runId: string): void;

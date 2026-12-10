@@ -15,6 +15,8 @@
 | 三栏壳 | `src/renderer/App.tsx` |
 | 三张卡片 | `components/RunCard.tsx`、`CandidateCard.tsx`、`ConfirmCard.tsx` |
 | 对话流、输入区、右栏、弹窗 | `components/Conversation.tsx`、`Composer.tsx`、`RightRail.tsx`、`Dialogs.tsx` |
+| shadcn 基础件 | `components/ui/{button,badge,toggle-group,dialog,dropdown-menu,tooltip}.tsx` |
+| Portaled DOM 测试 | `test/renderer/{jsdom-env,dom-setup,dom}.ts`、`test/renderer/*-dom.test.ts` |
 | 状态归并（纯函数） | `state/gui-reducer.ts` + 既有 `state/stores.ts`、`state/apply-run-event.ts` |
 | 左栏与联合搜索 | `components/LeftRail.tsx`、`state/rail-filter.ts` |
 | 次级入口 Sheet | `components/Sheet.tsx`、`AssetSheet.tsx`、`SettingsSheet.tsx`、`LogsSheet.tsx` |
@@ -101,7 +103,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 | # | 设计稿 / 要求 | 实现 | 原因与状态 |
 |---|---|---|---|
-| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | 基础件已接入 shadcn/ui：Button、Badge、ToggleGroup（模式切换）；Dialog / DropdownMenu / Tooltip 及其余组件仍是手写等价件 | 2026-12-11 起 `prepare-gui.mjs` 按真实 require 图解析第三方 CJS，Radix/CVA/clsx/tailwind-merge 可加载；Tailwind 只产出 utilities，全局重置进 `@layer base`。Portaled 组件需要真实 DOM 测试环境，未迁。旧记录误写「PRD §16 未列」；PRD §14 已列。状态：基础件完成，Portal 组件随 DOM 测试环境迁移 |
+| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | **已迁移（#43 阶段 B）**：Dialog（发布/中断/编辑、运行配置、定时任务、窗口选择）、DropdownMenu（运行卡「更多」）、Tooltip（标题栏与运行卡图标按钮）改用 Radix 基础件；Button/Badge/ToggleGroup 此前已迁；Sheet 仍是手写侧栏（非模态 Dialog） | `prepare-gui.mjs` 按真实 require 图注册 Radix/CVA/clsx/tailwind-merge；Portaled 内容用 jsdom + react-dom/client 测试（`test/renderer/dom.ts`），覆盖打开、焦点陷阱、Esc、键盘导航与焦点归还。Radix 的 `use-layout-effect` 在模块求值时读取 `document`，DOM 测试必须先 import `dom-setup.ts`。令牌与 v0.2 像素不变 |
 | 2 | 卡片视觉 | 11px 圆角 + 1px 描边 + 极浅外阴影；浮层用深阴影 | 与 DESIGN v0.2 §2.3 一致；卡片阴影只用于把纸面从画布抬起，不替代层级 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |

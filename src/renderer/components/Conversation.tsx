@@ -27,7 +27,6 @@ export type ConversationProps = {
   candidateViews: Readonly<Record<string, CandidateView>>;
   actions: GuiActions;
   expandedCards: Readonly<Record<string, boolean>>;
-  runMenuOpen: string | undefined;
   empty: boolean;
   unbound: boolean;
   streamNotice: string | undefined;
@@ -151,9 +150,7 @@ function CardItem(
         budgetPolicy={run.budgetPolicy}
         stepLabel={run.currentStep === undefined ? undefined : props.actions.stepLabel(run.currentStep.stepId)}
         expanded={props.expandedCards[cardRef.id] === true}
-        menuOpen={props.runMenuOpen === cardRef.id}
         onToggleEvidence={() => props.actions.toggleCard(cardRef.id)}
-        onToggleMenu={() => props.actions.toggleRunMenu(cardRef.id)}
         onStop={() => props.actions.stopRun(cardRef.id)}
         onPause={() => props.actions.pauseRun(cardRef.id)}
         onResume={() => props.actions.resumeRun(cardRef.id)}

@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import type { ScheduleCreateRequest, ScheduleSummary } from '../../contracts/ipc.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { formatClock } from '../format.js';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog.js';
 import { Badge, Button } from './ui.js';
 
 /**
@@ -48,16 +49,15 @@ export function ScheduleDialog(props: ScheduleDialogProps): ReactNode {
   };
 
   return (
-    <div className="modal-backdrop" role="presentation">
-      <div
-        className="modal modal-wide"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="schedule-title"
-        data-dialog="schedule"
-      >
-        <h2 id="schedule-title">{T.scheduleDialog.title}</h2>
-        <p>{T.scheduleDialog.subtitle}</p>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent className="modal-wide" data-dialog="schedule">
+        <DialogTitle>{T.scheduleDialog.title}</DialogTitle>
+        <DialogDescription>{T.scheduleDialog.subtitle}</DialogDescription>
         {props.error === undefined ? null : (
           <div className="blocker" role="alert">
             {props.error}
@@ -149,7 +149,7 @@ export function ScheduleDialog(props: ScheduleDialogProps): ReactNode {
             ))
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,6 +1,7 @@
+import './dom-setup.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { createElement } from 'react';
 import type { WindowSummary } from '../../src/contracts/device.js';
 import type { CapabilitySnapshot } from '../../src/contracts/ipc.js';
 import {
@@ -14,6 +15,7 @@ import {
   WINDOW_FILTER_PROFILE_REF,
   windowFilter,
 } from '../../src/renderer/state/window-picker.js';
+import { renderMarkup } from './dom.js';
 
 /**
  * 窗口选择器（标题栏「选择窗口」）：列表 / 空态 / 绑定失败 / 已绑定四种界面状态，
@@ -72,12 +74,12 @@ function props(overrides: Partial<WindowPickerProps> = {}): WindowPickerProps {
   };
 }
 
-function render(overrides: Partial<WindowPickerProps> = {}): string {
-  return renderToStaticMarkup(WindowPicker(props(overrides)));
+function render(overrides: Partial<WindowPickerProps> = {}): Promise<string> {
+  return renderMarkup(createElement(WindowPicker, props(overrides)));
 }
 
-test('列表：标题、进程、句柄、客户区、档案匹配与当前绑定徽标', () => {
-  const html = render({ binding: BINDING });
+test('列表：标题、进程、句柄、客户区、档案匹配与当前绑定徽标', async () => {
+  const html = await render({ binding: BINDING });
   assert.match(html, /杀戮尖塔 2/);
   assert.match(html, /SlayTheSpire2\.exe/);
   assert.match(html, /0x1a2b3c/);
@@ -89,15 +91,15 @@ test('列表：标题、进程、句柄、客户区、档案匹配与当前绑�
   assert.match(html, new RegExp(fill(T.windowPicker.bindRowLabel, { title: '无标题 - 记事本' })));
 });
 
-test('空态：没有可见窗口时给出明确引导，刷新仍可用', () => {
-  const html = render({ windows: [], status: 'ready' });
+test('空态：没有可见窗口时给出明确引导，刷新仍可用', async () => {
+  const html = await render({ windows: [], status: 'ready' });
   assert.match(html, new RegExp(T.windowPicker.empty));
   assert.match(html, new RegExp(T.windowPicker.refresh));
   assert.doesNotMatch(html, /<ul/);
 });
 
-test('绑定失败：显示错误码与中文说明，窗口消失单独提示', () => {
-  const html = render({
+test('绑定失败：显示错误码与中文说明，窗口消失单独提示', async () => {
+  const html = await render({
     error: { kind: 'bind', code: 'DEVICE_WINDOW_NOT_FOUND' },
   });
   assert.match(html, new RegExp(T.windowPicker.bindFailed));
@@ -106,8 +108,8 @@ test('绑定失败：显示错误码与中文说明，窗口消失单独提示',
   assert.match(html, new RegExp(T.windowPicker.windowLostHint));
 });
 
-test('列表读取失败：不回退演示数据，只显示错误', () => {
-  const html = render({
+test('列表读取失败：不回退演示数据，只显示错误', async () => {
+  const html = await render({
     windows: [],
     status: 'error',
     error: { kind: 'list', code: 'DEVICE_MAA_LOAD_FAILED' },
@@ -117,7 +119,7 @@ test('列表读取失败：不回退演示数据，只显示错误', () => {
   assert.match(html, new RegExp(T.windowPicker.empty));
 });
 
-test('已绑定：标题、PID、探测结果与重新探测入口', () => {
+test('已绑定：标题、PID、探测结果与重新探测入口', async () => {
   const probe: NonNullable<CapabilitySnapshot['probe']> = {
     status: 'verified',
     inputMode: 'anchored_touch',
@@ -129,7 +131,7 @@ test('已绑定：标题、PID、探测结果与重新探测入口', () => {
     attempts: [],
     decidedAt: '2026-12-10T00:00:00.000Z',
   };
-  const html = render({
+  const html = await render({
     binding: BINDING,
     bound: { pid: 4242, hwndHex: '0x1a2b3c' },
     probe,
@@ -142,8 +144,8 @@ test('已绑定：标题、PID、探测结果与重新探测入口', () => {
   assert.match(html, new RegExp(T.windowPicker.markAnomaly));
 });
 
-test('探测失败：最近错误带错误码与中文说明，不显示假结果', () => {
-  const html = render({
+test('探测失败：最近错误带错误码与中文说明，不显示假结果', async () => {
+  const html = await render({
     binding: BINDING,
     bound: { pid: 4242, hwndHex: '0x1a2b3c' },
     lastError: { code: 'DEVICE_PROBE_FAILED', message: 'no accepted input mode' },

@@ -31,6 +31,7 @@ import type {
 import type { WindowSummary } from '../contracts/device.js';
 import type { RunMode } from '../contracts/common.js';
 import { Badge, Button, StatusDot } from './components/ui.js';
+import { Tooltip } from './components/ui/tooltip.js';
 import { Conversation, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
 import { EditCandidateDialog, PublishDialog, InterruptDialog } from './components/Dialogs.js';
@@ -83,7 +84,6 @@ import {
   initialAppState,
   setDialog,
   setDraft,
-  setRunMenu,
   toggleExpanded,
 } from './state/gui-reducer.js';
 import { deriveRunCard, runCardStatus, type RunCardView } from './state/stores.js';
@@ -107,7 +107,6 @@ type AppAction =
   | { kind: 'candidateEdit'; from: string; to: string }
   | { kind: 'snapshot'; runId: string; snapshot: RunSnapshot }
   | { kind: 'toggle'; id: string }
-  | { kind: 'menu'; id: string | undefined }
   | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
   | { kind: 'draft'; text: string }
   | { kind: 'notice'; severity: 'info' | 'warning' | 'error'; text: string };
@@ -139,8 +138,6 @@ function reduce(state: GuiAppState, action: AppAction): GuiAppState {
       return applySnapshot(state, action.runId, action.snapshot);
     case 'toggle':
       return toggleExpanded(state, action.id);
-    case 'menu':
-      return setRunMenu(state, action.id);
     case 'dialog':
       return setDialog(state, action.dialog);
     case 'draft':
@@ -838,7 +835,6 @@ export function App(): ReactNode {
       dangerStepsOf: (candidateId) => dangerStepsOf(state, candidateId),
       candidateCard: (candidateId) => state.gui.candidate.cards[candidateId],
       toggleCard: (id) => dispatch({ kind: 'toggle', id }),
-      toggleRunMenu: (id) => dispatch({ kind: 'menu', id: state.runMenuOpen === id ? undefined : id }),
       stopRun: (runId) => send('lingyi:run:stop', { runId }),
       pauseRun: (runId) => send('lingyi:run:pause', { runId }),
       resumeRun: (runId) => {
@@ -1300,9 +1296,11 @@ export function App(): ReactNode {
           >
             {T.runtimeConfig.entry}
           </Button>
-          <Button variant="quiet" ariaLabel={T.titlebar.more} title={T.titlebar.more}>
-            ⋯
-          </Button>
+          <Tooltip content={T.titlebar.more}>
+            <Button variant="quiet" ariaLabel={T.titlebar.more}>
+              ⋯
+            </Button>
+          </Tooltip>
         </header>
 
         <Conversation
@@ -1312,7 +1310,6 @@ export function App(): ReactNode {
           candidateViews={state.candidateViews}
           actions={actions}
           expandedCards={state.expanded}
-          runMenuOpen={state.runMenuOpen}
           empty={state.gui.session.items.length === 0}
           unbound={snapshot.capability?.binding === undefined}
           streamNotice={state.streamNotice}

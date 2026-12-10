@@ -4,6 +4,13 @@ import { formatCost, formatDuration, ratio, shortHash } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { type RunCardStatus, type RunCardView, SEVEN_PHASES } from '../state/stores.js';
 import { FrameThumb } from './FrameThumb.js';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu.js';
+import { Tooltip } from './ui/tooltip.js';
 import { Badge, Button, StatusDot, type Tone } from './ui.js';
 
 /**
@@ -91,9 +98,7 @@ export type RunCardProps = {
   /** 当前步骤的中文动作摘要（来自 `decision.ready`），缺失时退回动作类型。 */
   stepLabel: string | undefined;
   expanded: boolean;
-  menuOpen: boolean;
   onToggleEvidence: () => void;
-  onToggleMenu: () => void;
   onStop: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -144,9 +149,11 @@ export function RunCard(props: RunCardProps): ReactNode {
           {props.expanded ? T.runCard.collapseEvidence : T.runCard.expandEvidence}
         </Button>
         {view.canStop ? (
-          <Button variant="stop" onClick={props.onStop} title={T.runCard.stopHint}>
-            {T.runCard.stop}
-          </Button>
+          <Tooltip content={T.runCard.stopHint}>
+            <Button variant="stop" onClick={props.onStop} ariaLabel={T.runCard.stopHint}>
+              {T.runCard.stop}
+            </Button>
+          </Tooltip>
         ) : null}
         {view.canPause ? (
           <Button variant="quiet" onClick={props.onPause}>
@@ -158,14 +165,23 @@ export function RunCard(props: RunCardProps): ReactNode {
             {T.runCard.resume}
           </Button>
         ) : null}
-        <Button
-          variant="quiet"
-          onClick={props.onToggleMenu}
-          ariaLabel={T.runCard.more}
-          title={T.runCard.more}
-        >
-          ⋯
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="quiet" ariaLabel={T.runCard.more}>
+              ⋯
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent aria-label="运行卡更多">
+            <DropdownMenuItem
+              variant="danger"
+              disabled={!view.canInterruptStep}
+              onSelect={props.onInterrupt}
+            >
+              {T.runCard.interruptStep}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled>{T.runCard.openTrace}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </header>
 
       {view.stream === 'reconnecting' ? (
@@ -268,15 +284,6 @@ export function RunCard(props: RunCardProps): ReactNode {
           </Button>
         ) : null}
       </div>
-
-      {props.menuOpen && view.canInterruptStep ? (
-        <div className="button-row" role="menu" aria-label="运行卡更多">
-          <Button variant="danger" onClick={props.onInterrupt}>
-            {T.runCard.interruptStep}
-          </Button>
-          <Button variant="quiet">{T.runCard.openTrace}</Button>
-        </div>
-      ) : null}
 
       {props.expanded ? (
         <div className="evidence">

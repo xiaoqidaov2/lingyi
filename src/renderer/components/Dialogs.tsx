@@ -1,13 +1,20 @@
 import { useState, type ReactNode } from 'react';
 import type { JsonPatchOp } from '../../contracts/common.js';
 import { fill, T } from '../i18n/zh-CN.js';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from './ui/dialog.js';
 import { Badge, Button } from './ui.js';
 
 /**
- * 发布确认与中断确认（设计规范 §5.2「发布确认」、§6.4「立即中断」）。
+ * 发布确认、中断确认与候选编辑（设计规范 §5.2「发布确认」、§6.4「立即中断」）。
  *
- * 两者都是危险确认：焦点进入弹窗，Esc 由 App 的全局键盘处理关闭，关闭后焦点归还触发器
- * （浏览器原生行为 + 卡片按钮保持在 Tab 序列里）。
+ * 三者共用 shadcn/ui Dialog（Radix）：焦点进入弹窗并在内部循环，Esc 关闭，关闭后焦点
+ * 回到打开它的控件。危险确认不允许点遮罩误关闭；确认按钮仍是发布时必须显式点击的
+ * 唯一出口。
  */
 export type PublishDialogProps = {
   candidateId: string;
@@ -23,20 +30,30 @@ export type PublishDialogProps = {
 
 export function PublishDialog(props: PublishDialogProps): ReactNode {
   return (
-    <div className="modal-backdrop" role="presentation">
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="publish-title"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onCancel();
+      }}
+    >
+      <DialogContent
         data-dialog="publish"
+        onOpenAutoFocus={(event) => {
+          // v0.2 的焦点默认落在主操作上；Radix 默认会先找第一个可 Tab 元素（取消）。
+          event.preventDefault();
+          const confirm = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(
+            '#publish-confirm',
+          );
+          confirm?.focus();
+        }}
       >
-        <h2 id="publish-title">
+        <DialogTitle>
           {fill(T.dialogs.publishTitle, {
             type: T.candidateCard.workflow,
             version: props.versionTo ?? '—',
           })}
-        </h2>
+        </DialogTitle>
+        <DialogDescription>{T.dialogs.publishBadges}</DialogDescription>
         <div className="button-row">
           {props.badges.map((badge) => (
             <Badge key={badge} tone="warning">
@@ -63,16 +80,16 @@ export function PublishDialog(props: PublishDialogProps): ReactNode {
         <div className="button-row" style={{ justifyContent: 'flex-end' }}>
           <Button onClick={props.onCancel}>{T.dialogs.cancel}</Button>
           <Button
+            id="publish-confirm"
             variant="primary"
             onClick={props.onConfirm}
             disabled={props.blockers.length > 0}
-            autoFocus
           >
             {T.dialogs.confirmPublish}
           </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -85,18 +102,17 @@ export type InterruptDialogProps = {
 
 export function InterruptDialog(props: InterruptDialogProps): ReactNode {
   return (
-    <div className="modal-backdrop" role="presentation">
-      <div
-        className="modal"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="interrupt-title"
-        data-dialog="interrupt"
-      >
-        <h2 id="interrupt-title">{T.dialogs.interruptTitle}</h2>
-        <p>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onCancel();
+      }}
+    >
+      <DialogContent role="alertdialog" data-dialog="interrupt">
+        <DialogTitle>{T.dialogs.interruptTitle}</DialogTitle>
+        <DialogDescription>
           {fill(T.dialogs.interruptSubtitle, { step: props.stepId, n: props.attempt })}
-        </p>
+        </DialogDescription>
         <div className="diff-line" data-op="add">
           <span>A</span>
           <span>{T.dialogs.interruptA}</span>
@@ -115,8 +131,8 @@ export function InterruptDialog(props: InterruptDialogProps): ReactNode {
             {T.dialogs.confirmInterrupt}
           </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -169,17 +185,15 @@ export function EditCandidateDialog(props: EditCandidateDialogProps): ReactNode 
   };
 
   return (
-    <div className="modal-backdrop" role="presentation">
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="edit-candidate-title"
-        data-dialog="edit-candidate"
-        data-candidate-id={props.candidateId}
-      >
-        <h2 id="edit-candidate-title">{T.dialogs.editTitle}</h2>
-        <p>{T.dialogs.editHint}</p>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onCancel();
+      }}
+    >
+      <DialogContent data-dialog="edit-candidate" data-candidate-id={props.candidateId}>
+        <DialogTitle>{T.dialogs.editTitle}</DialogTitle>
+        <DialogDescription>{T.dialogs.editHint}</DialogDescription>
         <textarea
           className="edit-input"
           aria-label={T.dialogs.editTitle}
@@ -203,7 +217,7 @@ export function EditCandidateDialog(props: EditCandidateDialogProps): ReactNode 
             {T.dialogs.confirmEdit}
           </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
