@@ -1,10 +1,13 @@
 import type {
   ActivitySummary,
+  AssetSummary,
+  AssetView,
   CandidateView,
   CapabilitySnapshot,
   ScheduleSummary,
   SessionSummary,
   SessionView,
+  SettingsView,
 } from '../../contracts/ipc.js';
 import type { BudgetPolicy, BudgetSnapshot, RunEvent } from '../../contracts/run.js';
 import type { Workflow } from '../../contracts/workflow.js';
@@ -425,3 +428,43 @@ export function demoRunEvents(): RunEvent[] {
     },
   ];
 }
+
+/* ------------------------------------------------------------- asset/settings */
+
+/** 演示资产：与真实资产库同形，文件清单只有元数据。 */
+export const demoAssetSummary: AssetSummary = {
+  assetId: 'skill.demo-quest',
+  kind: 'skill',
+  currentVersion: '1.0.0',
+  currentStatus: 'published',
+  versions: [
+    {
+      version: '1.0.0',
+      contentHash: HASH_A,
+      createdAt: DEMO_NOW,
+      status: 'published',
+      publishedAt: DEMO_NOW,
+    },
+    { version: '1.1.0', contentHash: HASH_B, createdAt: DEMO_NOW, status: 'candidate' },
+  ],
+  updatedAt: DEMO_NOW,
+};
+
+export const demoAssetView: AssetView = {
+  assetId: demoAssetSummary.assetId,
+  kind: 'skill',
+  version: '1.0.0',
+  contentHash: HASH_A,
+  createdAt: DEMO_NOW,
+  status: 'published',
+  currentVersion: '1.0.0',
+  files: [{ path: 'SKILL.md', sha256: HASH_A, bytes: 42 }],
+  publishBlockers: [],
+};
+
+/** 演示设置：只用于评审界面形状，不读写真实 settings.json。 */
+export const demoSettings: SettingsView = {
+  modelProfileName: '示例模型档案',
+  defaultBudget: { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 },
+  language: 'zh-CN',
+};

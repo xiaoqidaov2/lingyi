@@ -83,6 +83,21 @@ export type GuiService = {
   saveRuntimeConfig(
     payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
   ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:save'>>;
+  listAssets(
+    payload: InvokeRequestOf<'lingyi:asset:list'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:asset:list'>>;
+  getAsset(
+    payload: InvokeRequestOf<'lingyi:asset:get'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:asset:get'>>;
+  assetVersions(
+    payload: InvokeRequestOf<'lingyi:asset:versions'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:asset:versions'>>;
+  getSettings(
+    payload: InvokeRequestOf<'lingyi:settings:get'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:settings:get'>>;
+  setSettings(
+    payload: InvokeRequestOf<'lingyi:settings:set'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:settings:set'>>;
 };
 
 /** 事件推送出口：主进程 → 渲染进程，只走两个白名单事件通道。 */
@@ -119,4 +134,9 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:activity:today': 'todayActivity',
   'lingyi:runtime-config:get': 'getRuntimeConfig',
   'lingyi:runtime-config:save': 'saveRuntimeConfig',
+  'lingyi:asset:list': 'listAssets',
+  'lingyi:asset:get': 'getAsset',
+  'lingyi:asset:versions': 'assetVersions',
+  'lingyi:settings:get': 'getSettings',
+  'lingyi:settings:set': 'setSettings',
 };

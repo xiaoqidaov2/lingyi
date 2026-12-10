@@ -71,8 +71,10 @@ import {
   type ScheduleJob,
   Scheduler,
 } from '../../core/scheduler/scheduler.js';
+import type { AssetSummary as StoredAssetSummary } from '../../core/store/asset-store.js';
 import { AssetStore } from '../../core/store/asset-store.js';
 import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
+import { SettingsStore } from '../../core/store/settings-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
 import { Win32Query } from '../../device/windows/win32-query.js';
@@ -366,6 +368,24 @@ export function runtimeConfigDocumentOf(config: GuiRuntimeConfig): GuiRuntimeCon
     budget: { ...config.budget },
     ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
     foreground: config.foreground,
+  };
+}
+
+/** 资产库摘要 → IPC 视图（`assetId` 字段名与 `asset:get` 请求一致）。 */
+function assetSummaryOf(asset: StoredAssetSummary): InvokeResponseOf<'lingyi:asset:list'>[number] {
+  return {
+    assetId: asset.id,
+    kind: asset.kind,
+    ...(asset.currentVersion === undefined ? {} : { currentVersion: asset.currentVersion }),
+    ...(asset.currentStatus === undefined ? {} : { currentStatus: asset.currentStatus }),
+    versions: asset.versions.map((version) => ({
+      version: version.version,
+      contentHash: version.contentHash,
+      createdAt: version.createdAt,
+      status: version.status,
+      ...(version.publishedAt === undefined ? {} : { publishedAt: version.publishedAt }),
+    })),
+    updatedAt: asset.updatedAt,
   };
 }
 
@@ -760,6 +780,7 @@ export class RealGuiService implements GuiService {
   private readonly sessionsFile: string;
   private readonly assetStore: AssetStore;
   private readonly candidateStore: CandidateStore;
+  private readonly settingsStore: SettingsStore;
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: Scheduler;
   private readonly schedulerController: RunController;
@@ -799,6 +820,7 @@ export class RealGuiService implements GuiService {
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
     this.assetStore = new AssetStore(this.dataRoot);
     this.candidateStore = new CandidateStore(this.dataRoot, { clock: this.clock });
+    this.settingsStore = new SettingsStore(this.dataRoot, { clock: this.clock, actor: 'gui' });
     this.broker = new RunEventBroker({
       sink: options.sink,
       now: () => this.clock.now(),
@@ -1737,6 +1759,66 @@ export class RealGuiService implements GuiService {
     await writeFileAtomic(file, `${JSON.stringify(payload.config, null, 2)}\n`);
     this.configPromise = undefined;
     return { path: file, savedAt: this.nowIso() };
+  }
+
+  /* ------------------------------------------------------------ assets/settings */
+
+  async listAssets(
+    payload: InvokeRequestOf<'lingyi:asset:list'>,
+  ): Promise<InvokeResponseOf<'lingyi:asset:list'>> {
+    const assets = await this.assetStore.list({
+      ...(payload.kind === undefined ? {} : { kind: payload.kind }),
+      ...(payload.query === undefined ? {} : { text: payload.query }),
+    });
+    return assets.map(assetSummaryOf);
+  }
+
+  /**
+   * 资产详情只读元数据：`describe()` 不读取内容文件，因此渲染进程永远拿不到
+   * 文件正文；`files` 是版本清单里的 path/sha256/bytes。
+   */
+  async getAsset(
+    payload: InvokeRequestOf<'lingyi:asset:get'>,
+  ): Promise<InvokeResponseOf<'lingyi:asset:get'>> {
+    const descriptor = await this.assetStore.describe(payload.assetId, payload.version);
+    const pointer = await this.assetStore.readPointer(payload.assetId).catch(() => null);
+    return {
+      assetId: descriptor.assetId,
+      kind: descriptor.kind,
+      version: descriptor.version,
+      contentHash: descriptor.contentHash,
+      createdAt: descriptor.createdAt,
+      status: descriptor.status,
+      ...(pointer === null ? {} : { currentVersion: pointer.currentVersion }),
+      files: descriptor.files.map((file) => ({
+        path: file.path,
+        sha256: file.sha256,
+        bytes: file.bytes,
+      })),
+      publishBlockers: [...descriptor.publishBlockers],
+    };
+  }
+
+  async assetVersions(
+    payload: InvokeRequestOf<'lingyi:asset:versions'>,
+  ): Promise<InvokeResponseOf<'lingyi:asset:versions'>> {
+    return await this.assetStore.versions(payload.assetId);
+  }
+
+  async getSettings(
+    _payload: InvokeRequestOf<'lingyi:settings:get'>,
+  ): Promise<InvokeResponseOf<'lingyi:settings:get'>> {
+    return await this.settingsStore.get();
+  }
+
+  /**
+   * 设置写入口（TRD §3.12）：只在本机主进程内可达（`ipcMain` 路由 + CLI 同进程
+   * store），不接受载荷里的路径或身份。审计的 `who` 由服务端固定为 `gui`。
+   */
+  async setSettings(
+    payload: InvokeRequestOf<'lingyi:settings:set'>,
+  ): Promise<InvokeResponseOf<'lingyi:settings:set'>> {
+    return await this.settingsStore.set(payload);
   }
 
   /* ------------------------------------------------------------------ internals */

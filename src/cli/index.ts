@@ -7,13 +7,14 @@ import { type Trace, traceSchema } from '../contracts/trace.js';
 import { compile } from '../core/compiler/compile.js';
 import { AssetStore } from '../core/store/asset-store.js';
 import { exportPackage, importPackage } from '../core/store/package-io.js';
+import { SettingsStore } from '../core/store/settings-store.js';
 import { type TemplateRegion, TemplateStore } from '../core/store/template-store.js';
 
 /**
  * `lingyi` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
  *
  * 命令：`run`、`compile`、`list`、`publish`、`rollback`、`review`、`export`、`import`、
- * `template`（模板资产的增删查与裁剪）。
+ * `template`（模板资产的增删查与裁剪）、`settings`（非敏感设置读写）。
  * 退出码只有 0（成功）与 1（失败）；失败先打印错误码，再打印可读原因。
  *
  * `run` 需要组合根（Issue #25）把设备、模型、观察与授权接起来。本入口不复制那套
@@ -68,6 +69,11 @@ const USAGE = `lingyi — 本地资产生命周期
   lingyi template crop --id <id> --frame <png> --region x,y,w,h [--root <dir>]
   lingyi template list [--root <dir>]
   lingyi template remove --id <id> [--root <dir>]
+  lingyi settings get [--root <dir>]
+  lingyi settings set [--model-profile <name>]
+                            [--max-steps <n> --max-duration-ms <n> --max-tokens <n>]
+                            [--language zh-CN] [--root <dir>]
+                           非敏感设置；写入追加 settings-audit.jsonl
 
 全局:
   --root <dir>   数据根，默认 $LINGYI_DATA_ROOT 或当前目录
@@ -132,6 +138,20 @@ function requireFlag(flags: Flags, name: string): string {
 function optionalFlag(flags: Flags, name: string): string | undefined {
   const value = flags.get(name);
   return value === undefined || value === 'true' ? undefined : value;
+}
+
+/** 正整数旗标；`settings set` 的三个预算字段与将来同类参数共用。 */
+function positiveIntFlag(flags: Flags, name: string): number | undefined {
+  const raw = optionalFlag(flags, name);
+  if (raw === undefined) return undefined;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new UsageError(`--${name} 必须是正整数，收到 ${raw}`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new UsageError(`--${name} 超出安全整数范围，收到 ${raw}`);
+  }
+  return value;
 }
 
 function resolveRoot(flags: Flags, cwd: string): string {
@@ -523,8 +543,67 @@ async function commandTemplate(
   }
 }
 
-/* ---------------------------------------------------------------------- main */
+/** `lingyi settings …`：与 GUI 共用 `SettingsStore`，审计 who=cli。 */
+async function commandSettings(
+  positionals: string[],
+  flags: Flags,
+  root: string,
+  io: CliIO,
+  now: () => Date,
+): Promise<number> {
+  const store = new SettingsStore(root, { clock: { now: () => now().getTime() }, actor: 'cli' });
+  const [action] = positionals;
+  if (action === 'get') {
+    if (positionals.length > 1) throw new UsageError('用法: lingyi settings get');
+    io.out(JSON.stringify(await store.get(), null, 2));
+    return 0;
+  }
+  if (action !== 'set') {
+    throw new UsageError('用法: lingyi settings get | set [--model-profile <name>] ...');
+  }
 
+  const modelProfileName = optionalFlag(flags, 'model-profile');
+  const maxSteps = positiveIntFlag(flags, 'max-steps');
+  const maxDurationMs = positiveIntFlag(flags, 'max-duration-ms');
+  const maxTokens = positiveIntFlag(flags, 'max-tokens');
+  const rawLanguage = optionalFlag(flags, 'language');
+  if (rawLanguage !== undefined && rawLanguage !== 'zh-CN') {
+    throw new UsageError(`--language 只支持 zh-CN，收到 ${rawLanguage}`);
+  }
+  if (
+    modelProfileName === undefined &&
+    maxSteps === undefined &&
+    maxDurationMs === undefined &&
+    maxTokens === undefined &&
+    rawLanguage === undefined
+  ) {
+    throw new UsageError(
+      'settings set 至少需要一个字段：--model-profile / --max-steps / --max-duration-ms / --max-tokens / --language',
+    );
+  }
+
+  const current = await store.get();
+  const view = await store.set({
+    ...(modelProfileName === undefined ? {} : { modelProfileName }),
+    ...(maxSteps === undefined && maxDurationMs === undefined && maxTokens === undefined
+      ? {}
+      : {
+          defaultBudget: {
+            maxSteps: maxSteps ?? current.defaultBudget.maxSteps,
+            maxDurationMs: maxDurationMs ?? current.defaultBudget.maxDurationMs,
+            maxTokens: maxTokens ?? current.defaultBudget.maxTokens,
+            ...(current.defaultBudget.maxCost === undefined
+              ? {}
+              : { maxCost: current.defaultBudget.maxCost }),
+          },
+        }),
+    ...(rawLanguage === undefined ? {} : { language: 'zh-CN' as const }),
+  });
+  io.out(JSON.stringify(view, null, 2));
+  return 0;
+}
+
+/* ---------------------------------------------------------------------- main */
 export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const io: CliIO = deps.io ?? {
     out: (line) => console.log(line),
@@ -583,6 +662,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         return await commandImport(parsed.positionals, store, io);
       case 'template':
         return await commandTemplate(parsed.positionals, parsed.flags, root, io);
+      case 'settings':
+        return await commandSettings(parsed.positionals, parsed.flags, root, io, now);
       default:
         io.err(`未知命令: ${parsed.command}`);
         io.err(USAGE);

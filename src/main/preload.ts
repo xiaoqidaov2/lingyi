@@ -40,6 +40,11 @@ const INVOKE_CHANNELS = [
   'lingyi:activity:today',
   'lingyi:runtime-config:get',
   'lingyi:runtime-config:save',
+  'lingyi:asset:list',
+  'lingyi:asset:get',
+  'lingyi:asset:versions',
+  'lingyi:settings:get',
+  'lingyi:settings:set',
 ] as const satisfies readonly InvokeChannelName[];
 
 const EVENT_CHANNELS = [
