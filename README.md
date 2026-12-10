@@ -38,7 +38,7 @@ npm run verify   # lint + typecheck + 边界检查 + 故障矩阵 + 测试 + Dir
 | `electron` | 45.6.1 | G4 | 桌面壳（开发依赖） |
 | `electron-builder` | 26.18.0 | G4 | NSIS 打包（开发依赖） |
 
-当前没有 shadcn/ui、zustand、electron-vite：界面样式与状态为手写 React + 本地状态，构建为 `tsc -p tsconfig.json` + `scripts/build/prepare-gui.mjs` + electron-builder。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
+与 PRD §14 的 G4 栈有三项偏差：未引入 shadcn/ui、zustand、electron-vite；界面样式与状态为手写 React + `useReducer`，构建为 `tsc -p tsconfig.json` + `scripts/build/prepare-gui.mjs` + electron-builder。偏差原因、已验证的迁移路径与迁移窗口登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
 
 ## 结构
 
