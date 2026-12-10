@@ -152,3 +152,41 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 - CI：`08b949f`、`15793bf`、`5c76118` 的 `ci` 均为 Windows + Ubuntu 双平台 success（2026-12-10 用 `gh run list` 核实）。
 - 仍余：仅 Windows 11 本机安装走查，Windows 10 干净机/虚拟机未验；LGPL 记录需法务复核；
   GUI 录制入口未接 `record`（CLI 录制已用被动钩子）；拖拽不录；部分动作 replay 报 `TRACE_INSUFFICIENT`。
+
+## 9. 验收报告契约（report.json）
+
+报告是生成物：`artifacts/` 在 `.gitignore` 里，不入库，由脚本或 CI 现场生成。
+
+| 内容 | 位置 |
+|---|---|
+| G2 / G3 报告 | `artifacts/accept/g2/report.json`、`artifacts/accept/g3/report.json` |
+| 报告摘要（人读） | 同目录 `summary.md` |
+| G4 报告 | `artifacts/accept/g4/report.json`、`artifacts/accept/g4/pilot-report.json`、`artifacts/pilot/report.json`（三份同一内容） |
+| G4 原始证据 | `artifacts/accept/g4/{smoke-product.json,live-summary.json,attempts.jsonl,live/}` |
+
+schema 归属：`src/contracts/reports.ts`。
+
+- `acceptanceReportSchema` 对应 TRD §3.13（`schemaVersion`、`gate`、`commit`、
+  `lockfileSha256`、`nodeVersion`、`os`、`startedAt`/`endedAt`、`cases`、`verdict`），
+  G0–G3 通用；用例字段是 `{ id, name, status: 'pass'|'fail'|'skip', detail?, evidence? }`。
+- `pilotReportSchema` 对应 TRD §8.5：在 `acceptanceReportSchema` 的公共字段之外，
+  G4 固定 `gate: 'G4'`，保留 `product`/`installer`/`artifacts` 与三类检查用例；
+  PRD §12.1 的 `rerun`/`generation`/`repair`/`crash`/`resources`/`compression`/`audit`
+  指标组是可选字段——本轮脚本没实测的不写，禁止用推断值占位。
+- 三个脚本写盘前都用对应 schema 自校验，不合法直接退出 2。
+- `verdict` 只能由用例推出：任一 `fail` 或 `skip` → `fail`。因此
+  `accept:pilot --skip-live` 会写出完整报告但 `verdict=fail`、退出码 1；它是
+  本地打包迭代用，不是验收通过。
+
+校验与 CI：
+
+```bash
+npm run check:reports   # 扫描 artifacts/accept/*/report.json 与 artifacts/pilot/report.json
+```
+
+没有报告时打印 `no reports` 并以 0 退出（干净 checkout 的 `verify` 不受影响）；
+有报告但不合法以 1 退出。`verify` 在 `npm test` 之后执行它。`release.yml` 在
+`verify` 之后依次跑 `accept:compile`、`accept:repair`、`check:reports`，再把
+`artifacts/accept/**/report.json`、`summary.md`、G4 报告与 `artifacts/pilot/report.json`
+上传为 `lingyi-reports-<tag>`；G4 真机报告可能不存在，上传用 `if-no-files-found: warn`，
+不因缺单个 gate 失败。G4 真机报告由人工执行 `npm run accept:pilot` 后产出。
