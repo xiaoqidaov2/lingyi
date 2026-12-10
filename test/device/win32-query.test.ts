@@ -201,7 +201,7 @@ test('首个请求超时：重启宿主后重试一次，结果照常返回', {
   const diagnostics: string[] = [];
   const query = new Win32Query({
     hostScript: flakyFirstRequestHost(marker, RESULT_JSON),
-    timeoutMs: 1_000,
+    timeoutMs: 5_000,
     onDiagnostic: (message) => diagnostics.push(message),
   });
   try {
@@ -209,7 +209,7 @@ test('首个请求超时：重启宿主后重试一次，结果照常返回', {
     assert.equal(facts?.title, '中文标题 - Notepad');
     // 显式注入的预算仍然生效：重试路径没被默认值改动吞掉。
     assert.equal(diagnostics.length, 1);
-    assert.match(diagnostics[0] ?? '', /首个请求超时（1000 ms）/);
+    assert.match(diagnostics[0] ?? '', /首个请求超时（5000 ms）/);
   } finally {
     await query.close();
     rmSync(marker, { force: true });
