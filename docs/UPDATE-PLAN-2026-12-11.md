@@ -4,7 +4,9 @@
 
 ## 0. 基线
 
-> 本节是 2026-12-11 早间的历史基线；最新代码/文档基线与 Phase A 状态见 §6。
+> 本节是 2026-12-11 早间的历史基线；最新代码/文档基线与 Phase A 状态见 §6–§7。
+
+当前基线：`main` `056cfda`（PRD v3.0 / TRD v1.12；#40/#41/#42/#43/#45/#46 已合并）。
 
 - 代码基线：`main` `537156c`（含 #36 的文档纠正）。
 - 文档基线：PRD v2.9、TRD v1.10、`docs/HARNESS.md` 2026-12-11 复核（PR #37）。
@@ -27,15 +29,17 @@
 
 | 波次 | Issue | 工作 | 负责人 | 依赖 |
 |---|---|---|---|---|
-| 0 | #45 | PRD v3.0 / TRD v1.11：登记 Work 范围与 G5 判据 | MausBot + Agent工程师 | — |
-| 1 | #41 | LY-09 Skill 运行时注入 | 技能编译器工程师 + Agent工程师 | — |
-| 1 | #40 | LY-21 checkpoint 生产恢复 | Agent工程师 + 测试发布工程师 | — |
-| 2 | #42 | LY-12 次级入口与左栏 Workflow 列表 | UI设计师 + Agent工程师 | UI v0.2 视觉冻结 |
-| 2 | #43 | PRD §14 渲染栈迁移：补完 Radix 组件 → zustand → electron-vite（基础件已在 #38） | UI设计师 + Agent工程师 + 测试发布工程师 | #38 合入；UI v0.2；#42 |
-| 3 | #46 | 工具层：补丁/删除/移动/mkdir/searchFiles + 结果通道 | 设备工程师 + Agent工程师 | —（与 #44 并行） |
+| 0 | #45 | PRD v3.0 / TRD v1.12：登记 Work 范围与 G5 判据 | MausBot + Agent工程师 | —（已完成） |
+| 1 | #41 | LY-09 Skill 运行时注入 | 技能编译器工程师 + Agent工程师 | —（已完成） |
+| 1 | #40 | LY-21 checkpoint 生产恢复 | Agent工程师 + 测试发布工程师 | —（CLI 已完成；GUI 入口 #62） |
+| 2 | #42 | LY-12 次级入口与左栏 Workflow 列表 | UI设计师 + Agent工程师 | UI v0.2 视觉冻结（已完成） |
+| 2 | #43 | PRD §14 渲染栈：Radix 组件 + zustand（electron-vite 拆到 #56） | UI设计师 + Agent工程师 + 测试发布工程师 | #38 合入；UI v0.2；#42（已完成） |
+| 3 | #46 | 工具层：补丁/删除/移动/mkdir/searchFiles + 结果通道 | 设备工程师 + Agent工程师 | —（已完成） |
 | 3 | #44 | work 模式 + 历史进 messages + work prompt | Agent工程师 + 设备工程师 | #45；验收依赖 #46 |
 | 4 | #47 | 摘要接线 + prompt cache + token 校准 + 网络重试 | Agent工程师 | #44、#46 |
 | 5 | #48 | P2：记忆/子代理/计划模式/MCP（只拆分） | Agent工程师 | #44、#46、#47 |
+| 并行 | #62 | GUI 重启后从 checkpoint 重建运行卡 | UI设计师 + Agent工程师 | #40 |
+| 并行 | #56 | electron-vite 构建迁移 | 测试发布工程师 + Agent工程师 | #43 |
 
 ## 3. 执行规则
 
@@ -50,7 +54,9 @@
 - **#41**：两条已发布 Skill，goal 只命中 A；决策包只含 A 正文；审计可复算；CLI 真跑有证据。
 - **#40**：跑到第 2 步杀进程 → 重启恢复；`resumedFrom` 入 Trace；无重复派发；待确认副作用先确认。
 - **#42**：四个入口打开真实数据；失败/重连/空态可见；左栏列出已发布 Workflow 并可搜索；键盘可达。
-- **#43**：三个阶段各自 CI 绿、`package` exit 0；Radix 传递依赖可加载；对比度与视觉无回归。
+- **#43**：Radix 组件与 zustand 两阶段各自 CI 绿；Portaled DOM 测试；对比度与视觉无回归。
+- **#56**：electron-vite 接管构建；`build:gui`/`package`/`--smoke` exit 0；产物清单差异逐项记录。
+- **#62**：GUI 重启后运行卡出现；`fromCheckpoint` 重建；`resumedFrom` 入 Trace、无重复派发。
 - **#46**：500 行文件改 3 行只发补丁；测试失败能看到尾部；重复读取命中缓存；围栏拒绝四类越界。
 - **#44**：同一 session 三轮任务（读 → 改 → 跑并修）；无游戏窗口；第 2 轮引用第 1 轮内容。
 - **#47**：长 run 触发摘要；cache hit 可观测；429 重试成功；token 估算误差 <20%。
@@ -62,15 +68,17 @@
 
 ## 6. 2026-12-11 阶段 A 审计后的修订
 
-基线更新为 `main` @ `d46ad05`（PRD v3.0 / TRD v1.12）。逐条证据、缺口与派工表见 [AUDIT-2026-12-11.md](./AUDIT-2026-12-11.md)。
+基线更新为 `main` @ `056cfda`（PRD v3.0 / TRD v1.12；#43/#45/#46 已合并）。逐条证据、缺口与派工表见 [AUDIT-2026-12-11.md](./AUDIT-2026-12-11.md)。
 
-- 已合并、待补齐证据：#40（CLI 恢复链 + GUI 服务层重建；GUI 重启入口仍缺）、#41（选择器/审计/组合根；CLI 真跑决策包证据仍缺）、#42（通道/Sheet/左栏；真实数据 G4 走查仍缺）、#45、#46。
-- Phase B：#44 未开工；LY-24/G5 等 #44；#47 等 #44/#46；#48 等 #44/#46/#47。
-- 本次新增待办：HARNESS/PRD §9.5/TRD §8.10 文档同步；工具 artifact 回读；左栏 `asset:versions` 失败回退。
-- #43 与 #56 范围重叠：两处都含 electron-vite。建议 #56 独占 electron-vite，#43 只保留 Radix → zustand，由 MausBot 改范围后再派工。
+- 已合并、待补齐证据：#40（CLI 恢复链 + GUI 服务层重建；GUI 重启入口 #62 已派）、#41（选择器/审计/组合根；CLI 真跑决策包证据仍缺）、#42（通道/Sheet/左栏；真实数据 G4 走查仍缺）、#43（Radix + zustand 已收口）、#45、#46。
+- Phase B：#44 已派（后端/CLI，GUI 入口待 #43 后补）；LY-24/G5 等 #44；#47 等 #44/#46；#48 等 #44/#46/#47。
+- 文档同步：HARNESS/PRD §9.5/TRD §8.10/本文件已按 056cfda 更新（见本次 PR）；工具 artifact 回读与左栏 `asset:versions` 失败回退仍待派。
+- #43 与 #56 范围已拆分：#56 独占 electron-vite，#43 只保留 Radix + zustand；#56 已派测试发布工程师。
 
 ## 7. 2026-12-11 收口：#43 阶段 B / C
 
 - 阶段 B（PR #59 / `ba099a4`）：Dialog / DropdownMenu / Tooltip 迁到 Radix，Portaled 内容进 jsdom DOM 测试。
 - 阶段 C（PR #60 / `703f154`）：zustand 接管 `App.tsx` 的 reducer 状态，`useReducer` 容器删除。
+- 文档收口（PR #61 / `056cfda`）：TRD / README / 本计划去掉“未引入 Radix/zustand”的旧说法。
 - 阶段 A 按 §6 建议由 #56 独占；Issue #43 已关闭，不再重复跟踪 electron-vite。
+- 后续已派：#62 GUI checkpoint 重建（UI设计师）、#56 electron-vite（测试发布工程师）。
