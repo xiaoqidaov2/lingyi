@@ -130,7 +130,10 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 - ~~干净克隆缺少 `resources/maa/ocr` 模型~~（已由 `check:ocr` 拦住）：`npm run package`
   构建前校验 `det.onnx`/`rec.onnx`/`keys.txt` 存在且非空，缺失即非零退出并打印
   `node scripts/dev/fetch-ocr-models.mjs`；不再静默产出 OCR 不可用的安装包。
-- `resources/templates/` 仍为空；模板资产入口正在并入，合并后更新本节。
+- ~~模板资产为空~~（已修，`bc1a767`）：模板落在数据根 `<dataRoot>/templates/<id>.png`，
+  `lingyi template add|crop|list|remove` 可创建/查看；`resolveRecognitionDirs` 优先数据根。
+  2026-12-10 实测：从真实帧裁 120×80 模板 → dry-run `templates 1 registered`；
+  模板断言在真实画面 `template:passed@1.00`（`modelCalls=0` 的 replay）。
 - 本轮只在 Windows 11 本机做安装走查，未做 Windows 10 干净机与虚拟机验证。
 - LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。
 - 上游未给出 `onnxruntime_maa.dll` / `opencv_world4_maa.dll` 的逐项构建说明。

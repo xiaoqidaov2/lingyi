@@ -16,7 +16,9 @@
 >
 > 验证：干净构建 `npm run verify` **592/592**；真机 CLI run 终态 `Done`（1 步、1 次真实模型调用、OCR 断言 passed）；`build:gui` 产物含 MaaFramework.dll、无 DirectML，`灵弈.exe --smoke` 退出码 0。
 >
-> **仍余（如实列出）**：`resources/templates` 无真实模板资产（模板命中只在设备层单测与探针验证）；`record` 模式消费 `--trace-in` 动作日志，不是被动捕获真人输入（缺设备输入钩子）；`replay` 对 `launchApp/shell/read*/writeFile/os*/clipboard*/fetchEvidence` 报 `TRACE_INSUFFICIENT`；GUI 窗口选择器未接线；GUI 窗口内点击暂停/编辑未做（由组件测试覆盖）；真实定时触发端到端、干净 Win10/11 安装卸载与 G4 合规产物未做。
+> **仍余（如实列出）**：`record` 模式消费 `--trace-in` 动作日志，不是被动捕获真人输入（缺设备输入钩子）；`replay` 对 `launchApp/shell/read*/writeFile/os*/clipboard*/fetchEvidence` 报 `TRACE_INSUFFICIENT`；GUI 窗口内点击暂停/编辑未做（由组件测试覆盖）；真实定时触发端到端、干净 Win10/11 安装卸载未做。
+>
+> **2026-12-10 后续（G4 收口）**：人工录制改为被动钩子（真实输入 → trace → compile → replay，`modelCalls=0`）；模板资产可创建（`lingyi template add|crop|list|remove`，数据根加载，真实画面 `template:passed@1.00`）；GUI 窗口选择器接线；GUI 运行缺省 `maa`；冷启动就绪门（整版换屏 ≥2 次 + 1.5s 收敛）让 pilot 冷启动单次 `Done`（21/21 PASS）；NSIS 安装包与 LGPL 记录（替换 replace→0 / corrupt→1 / restore→0）、SBOM、BUILD-INFO 落地；`check:ocr` 拦住缺模型的静默缩水包；`npm run package` 显式 `--publish never`。
 
 ## 结论先说
 
