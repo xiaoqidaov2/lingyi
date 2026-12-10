@@ -10,7 +10,7 @@
   - LY-09 Skill 选择器有，运行时注入无生产者。
   - LY-21 checkpoint 每步写，生产链没有读回恢复；`resumeRun` 只在测试调用。
   - PRD §11.1 的资产/版本/日志/设置入口、左栏 Workflow 列表均未实现；`asset:*`/`settings:*` 通道已有，日志没有通道。
-  - PRD §14 的 shadcn/ui、zustand、electron-vite 未引入，偏差已登记。
+  - PRD §14：shadcn 基础件已在 PR #38（未合入 main）迁移 Radix Slot/ToggleGroup + Tailwind utilities；Dialog/DropdownMenu/Tooltip、zustand、electron-vite 仍缺。
   - 工具结果进模型只剩 200 token 前缀；`writeFile` 只能整文件覆盖；无 `searchFiles`/补丁/删除/移动。
 - 审计里两条已过时，不作为工作项：`osClick/osKey` 的前台授权已接线；工具白名单已覆盖全部 16 个动作。
 
@@ -29,7 +29,7 @@
 | 1 | #41 | LY-09 Skill 运行时注入 | 技能编译器工程师 + Agent工程师 | — |
 | 1 | #40 | LY-21 checkpoint 生产恢复 | Agent工程师 + 测试发布工程师 | — |
 | 2 | #42 | LY-12 次级入口与左栏 Workflow 列表 | UI设计师 + Agent工程师 | UI v0.2 视觉冻结 |
-| 2 | #43 | PRD §14 渲染栈迁移（electron-vite → shadcn → zustand） | UI设计师 + Agent工程师 + 测试发布工程师 | UI v0.2；#42 |
+| 2 | #43 | PRD §14 渲染栈迁移：补完 Radix 组件 → zustand → electron-vite（基础件已在 #38） | UI设计师 + Agent工程师 + 测试发布工程师 | #38 合入；UI v0.2；#42 |
 | 3 | #46 | 工具层：补丁/删除/移动/mkdir/searchFiles + 结果通道 | 设备工程师 + Agent工程师 | —（与 #44 并行） |
 | 3 | #44 | work 模式 + 历史进 messages + work prompt | Agent工程师 + 设备工程师 | #45；验收依赖 #46 |
 | 4 | #47 | 摘要接线 + prompt cache + token 校准 + 网络重试 | Agent工程师 | #44、#46 |
