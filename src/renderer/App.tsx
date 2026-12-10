@@ -193,6 +193,8 @@ export function App(): ReactNode {
   const state = useGuiStore((store) => store.app);
   const dispatch = useGuiStore((store) => store.dispatch);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
+  /** 已在途的 checkpoint 重建；按钮禁用之外再加一道去重，绝不重复发 resume。 */
+  const rebuilds = useRef<Set<string>>(new Set());
   const [mode, setMode] = useState<RunMode>('explore');
   const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
   const [workflows, setWorkflows] = useState<WorkflowListState>(INITIAL_WORKFLOWS);
@@ -729,7 +731,10 @@ export function App(): ReactNode {
 
   const runCard: RunCardView | undefined = run === undefined ? undefined : deriveRunCard(run);
   const pendingAuth = run?.pendingAuthIds[0];
-  const pendingSideEffects = run?.pendingSideEffects.length ?? 0;
+  const pendingSideEffects =
+    run === undefined
+      ? 0
+      : run.pendingSideEffects.length + (run.recovery?.pendingSideEffects.length ?? 0);
   const running = runCard !== undefined && runCardStatus(run as never) !== undefined && runCard.canStop;
 
   const actions: GuiActions = useMemo(() => {
@@ -774,6 +779,83 @@ export function App(): ReactNode {
                 ? fill(T.notice.resumeRebuilt, { seq: value.resumedFrom ?? 0 })
                 : T.notice.resumeContinued,
           });
+        })();
+      },
+      rebuildRun: (runId) => {
+        if (bridge === undefined || rebuilds.current.has(runId)) return;
+        rebuilds.current.add(runId);
+        dispatch({ kind: 'rebuildStart', runId });
+        void (async () => {
+          try {
+            const receipt = await bridge.invoke('lingyi:run:resume', {
+              runId,
+              fromCheckpoint: true,
+            });
+            if (!receipt.ok) {
+              const reason =
+                receipt.code === 'RUN_RESUME_BLOCKED'
+                  ? 'pending_side_effect'
+                  : receipt.code === 'WORKFLOW_CHECKPOINT_MISMATCH' ||
+                      receipt.code === 'STORE_CHECKSUM_MISMATCH'
+                    ? 'checkpoint_invalid'
+                    : 'resume_rejected';
+              dispatch({
+                kind: 'rebuildBlocked',
+                runId,
+                reason,
+                detail: receipt.detail ?? receipt.code,
+              });
+              dispatch({
+                kind: 'notice',
+                severity: 'error',
+                text: fill(T.notice.resumeBlocked, { code: receipt.code }),
+              });
+              return;
+            }
+            const value = receipt.data as {
+              kind: 'continued' | 'rebuilt';
+              resumedFrom?: number;
+            };
+            dispatch({
+              kind: 'rebuildReceipt',
+              runId,
+              resumedFrom: value.kind === 'rebuilt' ? value.resumedFrom : undefined,
+            });
+            // 新进程的 broker 从头编号；重建后重新订阅，重放已产生的新分段事件。
+            const subscribed = await bridge.invoke('lingyi:run:subscribe', {
+              runId,
+              fromSeq: 0,
+            });
+            if (!subscribed.ok) {
+              dispatch({
+                kind: 'notice',
+                severity: 'error',
+                text: fill(T.notice.resumeSubscribeFailed, { code: subscribed.code }),
+              });
+            }
+            dispatch({
+              kind: 'notice',
+              severity: 'info',
+              text:
+                value.kind === 'rebuilt'
+                  ? fill(T.notice.resumeRebuilt, { seq: value.resumedFrom ?? 0 })
+                  : T.notice.resumeContinued,
+            });
+          } catch {
+            dispatch({
+              kind: 'rebuildBlocked',
+              runId,
+              reason: 'resume_rejected',
+              detail: 'IPC_INTERNAL_ERROR',
+            });
+            dispatch({
+              kind: 'notice',
+              severity: 'error',
+              text: fill(T.notice.resumeBlocked, { code: 'IPC_INTERNAL_ERROR' }),
+            });
+          } finally {
+            rebuilds.current.delete(runId);
+          }
         })();
       },
       requestInterrupt: (runId) => dispatch({ kind: 'dialog', dialog: { kind: 'interrupt', runId } }),

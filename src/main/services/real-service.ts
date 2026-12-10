@@ -43,6 +43,7 @@ import type {
   GoalSubmitRequest,
   InvokeRequestOf,
   InvokeResponseOf,
+  RunRecovery,
   RunSnapshot,
   ScheduleCreateRequest,
   SessionSummary,
@@ -67,6 +68,7 @@ import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
 import { LocalLogReader } from '../../core/logs/log-reader.js';
 import type { LoopControlChannel } from '../../core/loop/control.js';
 import { RunController, type RunHandle } from '../../core/loop/controller.js';
+import { ledgerDigest } from '../../core/loop/integrity.js';
 import type { LoopResult } from '../../core/loop/loop.js';
 import type {
   AuthorizationDecision,
@@ -892,6 +894,7 @@ export class RealGuiService implements GuiService {
   private readonly broker: RunEventBroker;
   private readonly sessionsFile: string;
   private readonly assetStore: AssetStore;
+  private readonly checkpointStore: FileCheckpointStore;
   private readonly candidateStore: CandidateStore;
   private readonly settingsStore: SettingsStore;
   private readonly logReader: LocalLogReader;
@@ -939,6 +942,7 @@ export class RealGuiService implements GuiService {
     this.recordingSeams = options.recording ?? {};
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
     this.assetStore = new AssetStore(this.dataRoot);
+    this.checkpointStore = new FileCheckpointStore(this.dataRoot);
     this.candidateStore = new CandidateStore(this.dataRoot, { clock: this.clock });
     this.settingsStore = new SettingsStore(this.dataRoot, { clock: this.clock, actor: 'gui' });
     this.logReader = new LocalLogReader(this.dataRoot);
@@ -987,13 +991,71 @@ export class RealGuiService implements GuiService {
       (entry) => entry.sessionId === session.sessionId,
     );
     const activeRun = active === undefined ? undefined : this.liveSnapshotOf(active);
+    const runs = await Promise.all(
+      session.runs.map(async (run) => {
+        // 活跃运行由快照恢复；已结束但摘要未回写的运行也不给重建入口。
+        const terminated = session.runExtras[run.runId]?.terminated !== undefined;
+        if (run.terminal !== undefined || terminated || run.runId === active?.runId) {
+          return { ...run };
+        }
+        return { ...run, recovery: await this.recoveryOf(run.runId, run.mode) };
+      }),
+    );
     return {
       session: this.summaryOf(session),
       items: [...session.items],
-      runs: session.runs.map((run) => ({ ...run })),
+      runs,
       candidates: await this.candidateViews(),
       ...(activeRun === undefined ? {} : { activeRun }),
     };
+  }
+
+  /** 只读 checkpoint，为重启后的运行卡给出可重建状态；损坏不影响会话打开。 */
+  private async recoveryOf(runId: string, mode: SessionRecordRun['mode']): Promise<RunRecovery> {
+    let checkpoint: RunCheckpoint | null;
+    try {
+      checkpoint = await this.checkpointStore.read(runId);
+    } catch {
+      return { available: false, pendingSideEffects: [], blockedReason: 'checkpoint_invalid' };
+    }
+    if (checkpoint === null) {
+      return { available: false, pendingSideEffects: [], blockedReason: 'checkpoint_missing' };
+    }
+    if (
+      checkpoint.schemaVersion !== 1 ||
+      checkpoint.mode !== mode ||
+      ledgerDigest(checkpoint.ledger) !== checkpoint.ledgerHash
+    ) {
+      return {
+        available: false,
+        resumedFrom: checkpoint.traceSeq,
+        pendingSideEffects: [],
+        blockedReason: 'checkpoint_invalid',
+      };
+    }
+    const seen = new Set<string>();
+    const pendingSideEffects = [
+      ...checkpoint.pendingSideEffects,
+      ...checkpoint.ledger.pendingSideEffects,
+    ].filter((effect) => {
+      if (effect.confirmation !== 'pending') return false;
+      const key = `${effect.stepId}\u0000${effect.actionDigest}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const base = {
+      resumedFrom: checkpoint.traceSeq,
+      ...(checkpoint.workflowRef === undefined ? {} : { workflowRef: checkpoint.workflowRef }),
+      pendingSideEffects,
+    };
+    if (pendingSideEffects.length > 0) {
+      return { ...base, available: false, blockedReason: 'pending_side_effect' };
+    }
+    if (checkpoint.mode !== 'explore' && checkpoint.mode !== 'rerun') {
+      return { ...base, available: false, blockedReason: 'mode_unwired' };
+    }
+    return { ...base, available: true };
   }
 
   async submitGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
@@ -1761,7 +1823,7 @@ export class RealGuiService implements GuiService {
     if (extras.terminated !== undefined) {
       throw new LingyiError(ERROR.RUN_TRANSITION_INVALID, '运行已结束，无法恢复');
     }
-    const checkpoint = await new FileCheckpointStore(this.dataRoot).read(payload.runId);
+    const checkpoint = await this.checkpointStore.read(payload.runId);
     if (checkpoint === null) {
       throw new LingyiError(
         ERROR.WORKFLOW_CHECKPOINT_MISMATCH,

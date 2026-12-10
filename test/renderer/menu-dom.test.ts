@@ -45,6 +45,7 @@ test('「更多」用 Portal 菜单：方向键移动、Enter 执行中断、Esc
       onStop: () => undefined,
       onPause: () => undefined,
       onResume: () => undefined,
+      onRebuild: () => undefined,
       onInterrupt: () => {
         interrupts += 1;
       },

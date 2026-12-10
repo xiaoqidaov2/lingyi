@@ -2903,7 +2903,7 @@ preload 为每次 `invoke` 生成 `requestId` 并包成 `IpcRequest<payload>`；
 | `lingyi:run:stop` | invoke | `{ runId }` → `StopReceipt` | 取消整个 Loop |
 | `lingyi:run:interruptStep` | invoke | `{ runId }` → `CancelStepResult` | 「立即中断当前步骤」，返回 04 §4.3 的四种结果 |
 | `lingyi:run:pause` | invoke | `{ runId }` → `void` | 暂停并写 checkpoint |
-| `lingyi:run:resume` | invoke | `{ runId }` → `ResumeReceipt` | 待确认副作用未清除时错误码 `RUN_RESUME_BLOCKED`，`detail` 含待确认步骤 |
+| `lingyi:run:resume` | invoke | `{ runId, fromCheckpoint? }` → `ResumeReceipt` | 缺省 `fromCheckpoint:false` 只解除暂停；`true` 要求从磁盘 checkpoint 重建（活跃运行拒绝）。待确认副作用未清除时错误码 `RUN_RESUME_BLOCKED`，`detail` 含待确认步骤 |
 | `lingyi:candidate:get` | invoke | `{ candidateId }` → `CandidateView` | 候选 + 证据可用性 + `publishBlockers` |
 | `lingyi:candidate:edit` | invoke | `CandidateEditRequest` → `{ candidateId }` | 卡片内改参数/阈值/超时，生成新 Candidate |
 | `lingyi:candidate:publish` | invoke | `{ candidateId, acknowledgedBadges }` → `PublishedRef` | 发布前必须展示「未经 Golden 验证」等徽标并随确认提交 |
@@ -2993,6 +2993,19 @@ type RunSummary = {
   startedAt: string;
   terminal?: TerminalState;
   reportRef?: string;
+  recovery?: RunRecovery;                     // 仅 session:open 的未终止运行
+};
+
+type RunRecovery = {
+  available: boolean;                         // false 时 blockedReason 给出原因
+  resumedFrom?: number;                       // checkpoint.traceSeq
+  workflowRef?: WorkflowRef;                  // rerun 执行对象
+  pendingSideEffects: PendingSideEffect[];    // 未确认副作用；非空即禁止重建
+  blockedReason?:
+    | 'pending_side_effect'
+    | 'checkpoint_missing'
+    | 'checkpoint_invalid'
+    | 'mode_unwired';
 };
 
 type RunSnapshot = {
@@ -3012,6 +3025,8 @@ type SessionView = {
 ```
 
 `RunEvent`、`PendingSideEffect`、`CancelStepResult`、`BudgetPolicy/BudgetSnapshot` 一律引用 04 章定义，不在此复制同形类型（契约 §2）；`TerminalState`、`RunState`、`SideEffectLevel`、`EvidenceRef`、`WorkflowCandidate`、`SkillCandidate` 同理引用 04/05 章。`authId` 为 GUI 关联所需的新增字段，04 的 `authorization.required` 事件需补该字段，列入 §7.12 待决 7。
+
+进程重启后没有 `activeRun` 时，`session:open` 对每个未终止运行附 `recovery`。渲染层据此建立「已中断」运行卡：只有 `available && pendingSideEffects.length === 0` 才启用「从检查点重建」；点击发 `run:resume { fromCheckpoint: true }`，收到 `rebuilt` 后显示 `resumedFrom`，之后只应用新分段事件。待确认副作用、缺失/损坏 checkpoint、未接线的 record/replay 在按钮上直接禁用并给出原因，不能等用户点击后才用 `RUN_RESUME_BLOCKED` 拒绝。
 
 **合稿登记**：本章新增 IPC 族成员 `IPC_CHANNEL_UNKNOWN`、`IPC_PAYLOAD_INVALID`、`IPC_RESPONSE_INVALID`、`IPC_INTERNAL_ERROR`，需在 00-CONTRACT §7 登记；通道 schema 在 03 章契约中落成 Zod。
 
@@ -3315,7 +3330,7 @@ type RunViewState = {
 
 - 事件应用是纯函数：`applyRunEvent(state, event): RunViewState`，按 `(runId, seq)` 幂等；重复事件不重复渲染，乱序事件缓冲到缺口补齐。
 - 缺口无法补齐（缓存已淘汰）时调用 `run:snapshot` 全量重建；重建以运行报告为准，卡片按 `runId` 原位替换。
-- 窗口重开：`session:open` 恢复会话与卡片骨架；若存在活跃运行，先 `run:snapshot` 取报告、最近事件与 `lastSeq`，再从该 `lastSeq` 订阅后续事件；重建期间显示「恢复中」，快照失败则只读显示最后已知状态。
+- 窗口重开：`session:open` 恢复会话与卡片骨架；若存在活跃运行，先 `run:snapshot` 取报告、最近事件与 `lastSeq`，再从该 `lastSeq` 订阅后续事件；重建期间显示「恢复中」，快照失败则只读显示最后已知状态。若没有活跃快照但 `runs[]` 有未终止运行，按 `recovery` 建「已中断」卡：可重建时显示「从检查点重建」，待确认副作用或 checkpoint 不可用时禁用并显示原因；重建成功先收起恢复卡，再由新分段的 `run.started` 接管。
 - 用户操作采用「待确认 + 权威回执」：点击停止/中断/纠正后先显示 pending chip，收到回执或事件后才落定；不在本地伪造终止态。
 - 帧不进 store：只存 `FrameRef`/`frameSha256`；组件通过 `lingyi-frame://` 加载并交给浏览器 HTTP 缓存与渲染进程 LRU。
 - 本地持久化只允许 UI 偏好与会话草稿，不持久化候选、Trace、密钥或模型配置。
