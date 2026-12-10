@@ -263,6 +263,50 @@ export const goalAcceptanceSchema = z.strictObject({
 });
 export type GoalAcceptance = z.infer<typeof goalAcceptanceSchema>;
 
+/* ---------------------------------------------------------------------- record */
+
+/**
+ * 录制控制（FR-2）：被动捕获由主进程装配 `WindowsInputRecorder`，渲染层只拿
+ * recordingId 与 trace 路径；停止后回 trace/步骤数，供编译器与复跑复用。
+ */
+export const recordStartRequestSchema = z.strictObject({
+  /** 目标描述写进 trace.goal.text；缺省 `manual recording`。 */
+  goalText: z.string().min(1).optional(),
+  /** 缺省取 `gui-runtime.json` 的 taskGoalType。 */
+  taskGoalType: z.string().min(1).optional(),
+});
+export type RecordStartRequest = z.infer<typeof recordStartRequestSchema>;
+
+export const recordStartResponseSchema = z.strictObject({
+  recordingId: idSchema,
+  tracePath: z.string().min(1),
+});
+export type RecordStartResponse = z.infer<typeof recordStartResponseSchema>;
+
+export const recordStopRequestSchema = z.strictObject({ recordingId: idSchema });
+export type RecordStopRequest = z.infer<typeof recordStopRequestSchema>;
+
+export const recordStopResponseSchema = z.strictObject({
+  tracePath: z.string().min(1),
+  /** Trace 里的步骤数。 */
+  steps: z.number().int().nonnegative(),
+  /** 人工动作数（点击 + 按键 + 等待）。 */
+  actions: z.number().int().nonnegative(),
+});
+export type RecordStopResponse = z.infer<typeof recordStopResponseSchema>;
+
+export const recordStatusRequestSchema = z.strictObject({
+  recordingId: idSchema.optional(),
+});
+export type RecordStatusRequest = z.infer<typeof recordStatusRequestSchema>;
+
+export const recordStatusResponseSchema = z.strictObject({
+  active: z.boolean(),
+  recordingId: idSchema.optional(),
+  tracePath: z.string().min(1).optional(),
+});
+export type RecordStatusResponse = z.infer<typeof recordStatusResponseSchema>;
+
 /* ---------------------------------------------------- correction / stop / resume */
 
 export const CORRECTION_BOUNDARIES = ['before_input', 'waiting', 'after_input'] as const;
@@ -570,6 +614,12 @@ export const IPC_INVOKE_CHANNELS = {
     response: sessionViewSchema,
   },
   'lingyi:goal:submit': { request: goalSubmitRequestSchema, response: goalAcceptanceSchema },
+  'lingyi:record:start': { request: recordStartRequestSchema, response: recordStartResponseSchema },
+  'lingyi:record:stop': { request: recordStopRequestSchema, response: recordStopResponseSchema },
+  'lingyi:record:status': {
+    request: recordStatusRequestSchema,
+    response: recordStatusResponseSchema,
+  },
   'lingyi:run:subscribe': {
     request: z.strictObject({
       runId: idSchema,
@@ -674,7 +724,7 @@ export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannel
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
 const CHANNEL_NAME_PATTERN =
-  /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity|runtime-config):[a-z][A-Za-z]*$/;
+  /^lingyi:(session|goal|record|run|candidate|auth|capability|budget|schedule|activity|runtime-config):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);

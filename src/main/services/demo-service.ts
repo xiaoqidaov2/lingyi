@@ -81,6 +81,28 @@ export class DemoGuiService implements GuiService {
     };
   }
 
+  /**
+   * 演示数据里没有真实钩子：开始录制显式失败，绝不返回一段假 trace。
+   * 状态如实回答「没有录制」，界面照常轮询不会炸。
+   */
+  startRecording(_payload: InvokeRequestOf<'lingyi:record:start'>): never {
+    throw new LingyiError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      '演示模式不采集真实输入：录制需要真实 Windows 服务',
+      { detail: 'input_hook_unavailable' },
+    );
+  }
+
+  stopRecording(_payload: InvokeRequestOf<'lingyi:record:stop'>): never {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式没有可停止的录制');
+  }
+
+  recordingStatus(
+    _payload: InvokeRequestOf<'lingyi:record:status'>,
+  ): InvokeResponseOf<'lingyi:record:status'> {
+    return { active: false };
+  }
+
   subscribeRun(
     payload: InvokeRequestOf<'lingyi:run:subscribe'>,
   ): InvokeResponseOf<'lingyi:run:subscribe'> {

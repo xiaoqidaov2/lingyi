@@ -1,6 +1,8 @@
 import { access, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { buildProbeCacheKey } from '../../app/probe.js';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { buildEnvFingerprint, buildProbeCacheKey } from '../../app/probe.js';
 import { snapshotFromProgress } from '../../app/run-progress.js';
 import {
   assertRecognitionReady,
@@ -18,7 +20,11 @@ import type { CandidateRecord } from '../../contracts/candidate-record.js';
 import type { TerminalState } from '../../contracts/common.js';
 import type {
   DevicePort,
+  Frame,
   IntegrityLevel,
+  ScreenshotOptions,
+  StableFrame,
+  StableScreenshotOptions,
   WindowBinding,
   WindowSummary,
 } from '../../contracts/device.js';
@@ -73,8 +79,16 @@ import {
 } from '../../core/scheduler/scheduler.js';
 import { AssetStore } from '../../core/store/asset-store.js';
 import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
+import { FileFrameStore } from '../../core/trace/frame-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
+import { FileTraceSink } from '../../core/trace/trace-sink.js';
+import {
+  createPowerShellHookLauncher,
+  type RecordingOptions,
+  type RecordingResult,
+  WindowsInputRecorder,
+} from '../../device/windows/input-recorder.js';
 import { Win32Query } from '../../device/windows/win32-query.js';
 import { WindowsDevice } from '../../device/windows/windows-device.js';
 import type { EventSink, GuiService } from './gui-service.js';
@@ -90,8 +104,8 @@ import { ScheduleStore } from './schedule-store.js';
  * 2. 运行只走 `runComposition`（CLI 同一条组合根）：引导 → 绑定 → 探测 → 七步循环。
  *    事件经 `RunEventBroker` 编号、合批并重放。
  * 3. 运行控制（纠正/暂停/恢复/立即中断）与候选审查（get/edit/reject/publish）走
- *    真实控制通道与审查库；只有录制/复跑模式仍未装配，遇到时显式报「未接线」，
- *    不伪造成功。
+ *    真实控制通道与审查库；录制走录制控制通道（被动钩子 → Trace），只有复跑/回放
+ *    模式仍未装配，遇到时显式报「未接线」，不伪造成功。
  *
  * 运行配置来自 `<dataRoot>/gui-runtime.json`，schema 见 `docs/GUI-RUNTIME.md`。
  */
@@ -733,6 +747,18 @@ type ActiveRun = {
   tracePath: string | undefined;
 };
 
+/**
+ * 录制接缝：真实路径用 `WindowsInputRecorder` + PowerShell 低级钩子；测试注入
+ * 假 recorder/完整性读取，避免在非 Windows CI 上依赖原生模块与真实输入。
+ */
+export type GuiRecordingSeams = {
+  readonly createRecorder?: (options: RecordingOptions) => { record(): Promise<RecordingResult> };
+  readonly hookScript?: string;
+  readonly platform?: NodeJS.Platform;
+  /** 缺省用 `Win32Query` 读目标进程完整性；null 表示读不到（录制会显式失败）。 */
+  readonly gameIntegrity?: (binding: WindowBinding) => Promise<IntegrityLevel | null>;
+};
+
 export type RealGuiServiceOptions = {
   readonly sink: EventSink;
   readonly dataRoot: string;
@@ -744,12 +770,39 @@ export type RealGuiServiceOptions = {
   readonly runtimeConfig?: GuiRuntimeConfig;
   /** 测试注入 Workflow 解析；缺省从本地资产库读取已发布版本。 */
   readonly resolveWorkflow?: (ref: WorkflowRef) => Promise<Workflow>;
+  readonly recording?: GuiRecordingSeams;
 };
 
 type DevicePortLike = Pick<
   DevicePort,
   'capabilities' | 'listWindows' | 'bind' | 'probeInput' | 'cancel'
-> & { dispose(): Promise<void> };
+> & {
+  dispose(): Promise<void>;
+  /** 录制要截初始帧与动作前后帧；真实 `WindowsDevice` 提供，测试替身可以不给。 */
+  screenshot?(options?: ScreenshotOptions): Promise<Frame>;
+  screenshotStable?(options?: StableScreenshotOptions): Promise<StableFrame>;
+};
+
+/** `<repo>/resources/input-hook/hook.ps1`；`dist/src/main/services` 往上四层是仓库根。 */
+const DEFAULT_HOOK_SCRIPT = fileURLToPath(
+  new URL('../../../../resources/input-hook/hook.ps1', import.meta.url),
+);
+
+/** 已结束录制的记忆条数：够界面刷新，又不会随会话永久堆积。 */
+const RECORD_RESULT_LIMIT = 20;
+
+type RecordOutcome =
+  | { readonly ok: true; readonly receipt: InvokeResponseOf<'lingyi:record:stop'> }
+  | { readonly ok: false; readonly error: unknown };
+
+type ActiveRecording = {
+  readonly recordingId: string;
+  readonly tracePath: string;
+  /** `record()` 起来后交回的停止入口；钩子没起来时以 `record()` 的失败兑现。 */
+  readonly stopControl: Promise<{ stop(): Promise<void> }>;
+  readonly done: Promise<RecordingResult>;
+  stopping: Promise<InvokeResponseOf<'lingyi:record:stop'>> | undefined;
+};
 
 export class RealGuiService implements GuiService {
   private readonly sink: EventSink;
@@ -787,6 +840,11 @@ export class RealGuiService implements GuiService {
   /** 最近错误的来源：设备加载错误在设备恢复后清除，探测错误保留到下一次探测成功。 */
   private lastCapabilityErrorSource: 'device' | 'probe' | 'config' | undefined;
   private runSequence = 0;
+  private readonly recordingSeams: GuiRecordingSeams;
+  private readonly activeRecordings = new Map<string, ActiveRecording>();
+  private readonly recordOutcomes = new Map<string, RecordOutcome>();
+  private lastRecording: { recordingId: string; tracePath: string } | undefined;
+  private recordSequence = 0;
 
   constructor(options: RealGuiServiceOptions) {
     this.sink = options.sink;
@@ -796,6 +854,7 @@ export class RealGuiService implements GuiService {
     this.injectedDevice = options.device;
     this.injectedConfig = options.runtimeConfig;
     this.resolveWorkflowOverride = options.resolveWorkflow;
+    this.recordingSeams = options.recording ?? {};
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
     this.assetStore = new AssetStore(this.dataRoot);
     this.candidateStore = new CandidateStore(this.dataRoot, { clock: this.clock });
@@ -854,6 +913,8 @@ export class RealGuiService implements GuiService {
   }
 
   async submitGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
+    // 录制不是运行：走录制控制通道，不占运行锁、不产生 runId。
+    if (payload.mode === 'record') return this.submitRecordGoal(payload);
     const started = await this.startReserved(() =>
       this.beginExploreRun({
         text: payload.text,
@@ -863,6 +924,283 @@ export class RealGuiService implements GuiService {
       }),
     );
     return started.acceptance;
+  }
+
+  /* -------------------------------------------------------------------- record */
+
+  async startRecording(
+    payload: InvokeRequestOf<'lingyi:record:start'>,
+  ): Promise<InvokeResponseOf<'lingyi:record:start'>> {
+    const entry = await this.beginRecording({
+      goalText: payload.goalText ?? 'manual recording',
+      ...(payload.taskGoalType === undefined ? {} : { taskGoalType: payload.taskGoalType }),
+    });
+    return { recordingId: entry.recordingId, tracePath: entry.tracePath };
+  }
+
+  /**
+   * 停止并等 Trace 落盘。同一个 recordingId 重复 stop 返回同一份回执（包括失败时
+   * 同一个错误），界面重试不会产生第二份 trace 或“录制不存在”的假失败。
+   */
+  async stopRecording(
+    payload: InvokeRequestOf<'lingyi:record:stop'>,
+  ): Promise<InvokeResponseOf<'lingyi:record:stop'>> {
+    const entry = this.activeRecordings.get(payload.recordingId);
+    if (entry !== undefined) {
+      entry.stopping ??= this.finishRecording(entry);
+      return entry.stopping;
+    }
+    const outcome = this.recordOutcomes.get(payload.recordingId);
+    if (outcome === undefined) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `录制不存在或已结束：${payload.recordingId}`,
+      );
+    }
+    if (!outcome.ok) throw outcome.error;
+    return outcome.receipt;
+  }
+
+  /** 真实状态：只报主进程记得的录制，不推断磁盘上可能存在的文件。 */
+  async recordingStatus(
+    payload: InvokeRequestOf<'lingyi:record:status'>,
+  ): Promise<InvokeResponseOf<'lingyi:record:status'>> {
+    if (payload.recordingId !== undefined) {
+      const active = this.activeRecordings.get(payload.recordingId);
+      if (active !== undefined) {
+        return {
+          active: true,
+          recordingId: active.recordingId,
+          tracePath: active.tracePath,
+        };
+      }
+      const outcome = this.recordOutcomes.get(payload.recordingId);
+      if (outcome === undefined) return { active: false };
+      return outcome.ok
+        ? {
+            active: false,
+            recordingId: payload.recordingId,
+            tracePath: outcome.receipt.tracePath,
+          }
+        : { active: false, recordingId: payload.recordingId };
+    }
+    const latest = [...this.activeRecordings.values()].at(-1);
+    if (latest !== undefined) {
+      return { active: true, recordingId: latest.recordingId, tracePath: latest.tracePath };
+    }
+    if (this.lastRecording !== undefined) return { active: false, ...this.lastRecording };
+    return { active: false };
+  }
+
+  /**
+   * `mode=record` 的提交：先起录制，再记会话项。录制起不来就不写会话，界面不会出现
+   * 一条“看似开始过”的录制记录。
+   */
+  private async submitRecordGoal(payload: GoalSubmitRequest): Promise<GoalAcceptance> {
+    const config = await this.configOrThrow();
+    const sessions = await this.loadSessions();
+    const sequence = ++this.runSequence;
+    const session =
+      payload.sessionId === undefined
+        ? this.newSession(payload.text, 'record', sequence)
+        : this.mustSessionIn(sessions, payload.sessionId);
+    const messageId = `msg-${this.clock.now().toString(36)}-${sequence}`;
+    const startedAt = this.nowIso();
+
+    const recording = await this.beginRecording({
+      goalText: payload.text,
+      taskGoalType: config.taskGoalType,
+    });
+
+    const item: ConversationItem = {
+      kind: 'user_goal',
+      itemId: messageId,
+      text: payload.text,
+      mode: 'record',
+      at: startedAt,
+    };
+    try {
+      await this.commitSession({
+        ...session,
+        items: [...session.items, item],
+        updatedAt: startedAt,
+      });
+    } catch (error) {
+      // 会话没落盘就别把录制悬在半空：停掉并等它收尾，再原样报错。
+      await this.stopRecording({ recordingId: recording.recordingId }).catch(() => undefined);
+      throw error;
+    }
+
+    return {
+      sessionId: session.sessionId,
+      messageId,
+      accepted: true,
+      warnings: [
+        {
+          severity: 'info',
+          text: '录制已开始：请操作目标窗口，完成后点击停止；Trace 停止后写盘。',
+        },
+      ],
+    };
+  }
+
+  /** 装配一次被动捕获；`onStarted` 之前失败会原样抛出，不留“活跃”条目。 */
+  private async beginRecording(input: {
+    readonly goalText: string;
+    readonly taskGoalType?: string;
+  }): Promise<ActiveRecording> {
+    const config = await this.configOrThrow();
+    const running = [...this.activeRecordings.values()][0];
+    if (running !== undefined) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `已有录制进行中：${running.recordingId}，请先停止再开始新的录制`,
+      );
+    }
+    const binding = this.rawBinding;
+    if (binding === undefined) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        '尚未绑定窗口：请先选择目标窗口并绑定，再开始录制',
+      );
+    }
+    const platform = this.recordingSeams.platform ?? process.platform;
+    if (platform !== 'win32') {
+      throw new LingyiError(
+        ERROR.ENVIRONMENT_UNSUPPORTED,
+        `被动录制需要 Windows 低级钩子；当前平台是 ${platform}`,
+        { detail: 'input_hook_unavailable' },
+      );
+    }
+
+    const device = this.deviceOrThrow();
+    const capture = device.screenshot?.bind(device);
+    if (capture === undefined) {
+      throw new LingyiError(
+        ERROR.ENVIRONMENT_UNSUPPORTED,
+        '未接线：当前设备端口不提供截图，无法录制',
+        { detail: 'unwired' },
+      );
+    }
+    const captureStable = device.screenshotStable?.bind(device);
+    const capabilities = device.capabilities();
+    const readIntegrity =
+      this.recordingSeams.gameIntegrity ??
+      ((target: WindowBinding) => this.readGameIntegrity(target));
+    const gameIntegrity = await readIntegrity(binding);
+    if (gameIntegrity === null) {
+      throw new LingyiError(
+        ERROR.ENVIRONMENT_UNSUPPORTED,
+        '读不到目标进程的完整性级别；录制环境指纹会不完整',
+        { detail: 'integrity_unreadable' },
+      );
+    }
+
+    const recordingId = `rec-${this.clock.now().toString(36)}-${++this.recordSequence}`;
+    const outDir = path.join(this.dataRoot, 'recordings', recordingId);
+    const tracePath = path.join(outDir, 'trace.json');
+    const startedControl = Promise.withResolvers<{ stop(): Promise<void> }>();
+
+    const options: RecordingOptions = {
+      dataRoot: this.dataRoot,
+      outDir,
+      traceId: recordingId,
+      binding,
+      gameProfileRef: config.gameProfileRef,
+      goal: {
+        text: input.goalText,
+        taskGoalType: input.taskGoalType ?? config.taskGoalType,
+      },
+      envFor: ({ screenshotSpace, captureMode }) =>
+        buildEnvFingerprint({
+          binding,
+          gameProfileRef: config.gameProfileRef,
+          capabilities,
+          environment: {
+            hostIntegrity: config.hostIntegrity,
+            gameIntegrity,
+            displayHandleResolution: 'matched',
+            contentProtected: false,
+          },
+          screenshotSpace,
+          captureMode,
+          // 录制不发送输入，因此不声明输入方式已被接受。
+          inputMode: 'unverified',
+          recordedAt: new Date(this.clock.now()).toISOString(),
+        }),
+      device: {
+        screenshot: (options) => capture(options),
+        ...(captureStable === undefined
+          ? {}
+          : { screenshotStable: (options) => captureStable(options) }),
+      },
+      openFrames: (dir) => new FileFrameStore(dir),
+      openStepSink: (filePath) => FileTraceSink.open(filePath),
+      launcher: createPowerShellHookLauncher({
+        scriptPath: this.recordingSeams.hookScript ?? DEFAULT_HOOK_SCRIPT,
+      }),
+      onStarted: (control) => startedControl.resolve(control),
+    };
+
+    const recorder =
+      this.recordingSeams.createRecorder?.(options) ?? new WindowsInputRecorder(options);
+    const done = recorder.record();
+    // 钩子起不来时 `record()` 先失败：让 start 也以同一个错误结束，而不是挂住。
+    done.catch((error: unknown) => startedControl.reject(error));
+
+    const entry: ActiveRecording = {
+      recordingId,
+      tracePath,
+      stopControl: startedControl.promise,
+      done,
+      stopping: undefined,
+    };
+    this.activeRecordings.set(recordingId, entry);
+    try {
+      await entry.stopControl;
+    } catch (error) {
+      this.activeRecordings.delete(recordingId);
+      throw error;
+    }
+    return entry;
+  }
+
+  private finishRecording(entry: ActiveRecording): Promise<InvokeResponseOf<'lingyi:record:stop'>> {
+    const finish = async (): Promise<InvokeResponseOf<'lingyi:record:stop'>> => {
+      try {
+        const control = await entry.stopControl;
+        await control.stop();
+        const result = await entry.done;
+        const receipt = {
+          tracePath: result.tracePath,
+          steps: result.steps,
+          actions: result.stats.taps + result.stats.keys + result.stats.waits,
+        };
+        this.rememberOutcome(entry.recordingId, { ok: true, receipt });
+        this.lastRecording = { recordingId: entry.recordingId, tracePath: result.tracePath };
+        return receipt;
+      } catch (error) {
+        this.rememberOutcome(entry.recordingId, { ok: false, error });
+        throw error;
+      } finally {
+        this.activeRecordings.delete(entry.recordingId);
+      }
+    };
+    return finish();
+  }
+
+  private rememberOutcome(recordingId: string, outcome: RecordOutcome): void {
+    this.recordOutcomes.set(recordingId, outcome);
+    while (this.recordOutcomes.size > RECORD_RESULT_LIMIT) {
+      const oldest = this.recordOutcomes.keys().next();
+      if (oldest.done === true) break;
+      this.recordOutcomes.delete(oldest.value);
+    }
+  }
+
+  private async readGameIntegrity(binding: WindowBinding): Promise<IntegrityLevel | null> {
+    const facts = await this.queryOrCreate().query(binding.hwndHex);
+    return facts?.integrity ?? null;
   }
 
   /**
@@ -879,7 +1217,7 @@ export class RealGuiService implements GuiService {
     if (input.mode !== 'explore') {
       throw new LingyiError(
         ERROR.CONTRACT_PARAM_INVALID,
-        '未接线：录制与复跑模式尚未接入组合根（当前 runLoop 只装配 explore）',
+        '未接线：复跑/回放模式尚未接入组合根（当前 runLoop 只装配 explore；录制走录制控制通道）',
         { detail: 'unwired' },
       );
     }
@@ -2350,6 +2688,10 @@ export class RealGuiService implements GuiService {
 
   async dispose(): Promise<void> {
     this.stopScheduleTicker();
+    // 录制是人手动结束的；退出时先停掉并等 Trace 收尾，别让半条录制悬着。
+    for (const entry of [...this.activeRecordings.values()]) {
+      await this.stopRecording({ recordingId: entry.recordingId }).catch(() => undefined);
+    }
     for (const active of this.activeRuns.values()) {
       active.gate.denyAll();
       active.controller.cancel();

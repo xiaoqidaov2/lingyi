@@ -28,6 +28,15 @@ export type GuiService = {
   listSessions(): Awaitable<InvokeResponseOf<'lingyi:session:list'>>;
   openSession(payload: InvokeRequestOf<'lingyi:session:open'>): Awaitable<SessionView>;
   submitGoal(payload: GoalSubmitRequest): Awaitable<GoalAcceptance>;
+  startRecording(
+    payload: InvokeRequestOf<'lingyi:record:start'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:record:start'>>;
+  stopRecording(
+    payload: InvokeRequestOf<'lingyi:record:stop'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:record:stop'>>;
+  recordingStatus(
+    payload: InvokeRequestOf<'lingyi:record:status'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:record:status'>>;
   subscribeRun(
     payload: InvokeRequestOf<'lingyi:run:subscribe'>,
   ): Awaitable<InvokeResponseOf<'lingyi:run:subscribe'>>;
@@ -96,6 +105,9 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:session:list': 'listSessions',
   'lingyi:session:open': 'openSession',
   'lingyi:goal:submit': 'submitGoal',
+  'lingyi:record:start': 'startRecording',
+  'lingyi:record:stop': 'stopRecording',
+  'lingyi:record:status': 'recordingStatus',
   'lingyi:run:subscribe': 'subscribeRun',
   'lingyi:run:snapshot': 'runSnapshot',
   'lingyi:run:correct': 'correctRun',
