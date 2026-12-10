@@ -102,7 +102,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | # | 设计稿 / 要求 | 实现 | 原因与状态 |
 |---|---|---|---|
 | 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | 基础件已接入 shadcn/ui：Button、Badge、ToggleGroup（模式切换）；Dialog / DropdownMenu / Tooltip 及其余组件仍是手写等价件 | 2026-12-11 起 `prepare-gui.mjs` 按真实 require 图解析第三方 CJS，Radix/CVA/clsx/tailwind-merge 可加载；Tailwind 只产出 utilities，全局重置进 `@layer base`。Portaled 组件需要真实 DOM 测试环境，未迁。旧记录误写「PRD §16 未列」；PRD §14 已列。状态：基础件完成，Portal 组件随 DOM 测试环境迁移 |
-| 2 | 卡片阴影 | 卡片只用 1px 描边，无阴影 | 与设计稿一致（§2.3）；浮层才用阴影 |
+| 2 | 卡片视觉 | 11px 圆角 + 1px 描边 + 极浅外阴影；浮层用深阴影 | 与 DESIGN v0.2 §2.3 一致；卡片阴影只用于把纸面从画布抬起，不替代层级 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
 | 5 | 资产/版本/日志/设置 Sheet；PRD §11.1 要求它们作为次级入口从左栏或右栏进入 | **已实现（#42）**：左栏底部四个入口；资产/版本双栏 Sheet、设置 Sheet、只读日志 Sheet。资产/版本复用 `asset:list/versions`，设置复用 `settings:get/set`，日志新增 `logs:list/read`（路径围栏 + 1 MiB 上限 + 行数上限） | 四态（加载/失败/空/成功）与重试齐备；日志无清空/写入通道。`docs/LOGS.md` 记录围栏与上限 |
