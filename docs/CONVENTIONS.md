@@ -11,7 +11,7 @@
 ## 2. 格式与静态检查
 
 - **Biome**：lint + format 一个工具，替代 ESLint + Prettier 两套配置。
-- CI 与本地同一条命令：`biome check --write`；CI 用 `biome ci`。
+- CI 跑 `npm run lint`（`biome check .`，只检查）；本地格式化跑 `npm run format`（`biome check --write .`）。
 
 ## 3. 测试
 
@@ -35,9 +35,9 @@
 
 ```
 docs/
-  PRD.md REQUIREMENTS.md ARCH.md SKILL.md REFERENCES.md CONVENTIONS.md
-  adr/0001-xxx.md
-src/{model,device,agent,skill,cli,app}
+  PRD.md TRD.md HARNESS.md SKILL.md REFERENCES.md CONVENTIONS.md
+  archive/                历史 REQUIREMENTS.md、ARCH.md 等
+src/{contracts,core,device,model,app,cli,main,renderer}
 test/
 ```
 
@@ -45,7 +45,7 @@ test/
 
 ## 7. 错误与日志
 
-- 错误码常量（已有 `E_OP` 系列），禁止吞异常。
+- 错误码常量（`src/contracts/errors.ts` 导出的 `ERROR`），禁止吞异常。
 - 日志分级 error/warn/info/debug，默认 info；trace 与截图不写日志文件，单独存。
 
 ## 8. 安全与合规

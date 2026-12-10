@@ -3,7 +3,7 @@
 - 依据：`docs/PRD.md` v2.8 §11.1、`docs/TRD.md` v1.9 §7、`docs/CONVENTIONS.md`。
 - 范围：首版中文界面（NFR-09），Chat 为主交互，三栏 + 三种卡片。
 - 状态：首轮视觉评审稿。所有会话名、游戏名、版本号、价格、时间均为示例值。
-- 交付：`docs/ui/lingyi.pen`（Pen 2.0.1，含 3 个画板）；`docs/ui/exports/*.png`（2x）。
+- 交付：`docs/ui/exports/lingyi-interaction@2x.png` 与 `gui-g1-14@1x.png`（当前均为 0 字节占位，需重新导出）；`docs/ui/lingyi.pen` 未入库。
 
 ## 1. 设计决策摘要
 
@@ -284,9 +284,9 @@
 
 ## 12. 文件与复现
 
-- Pen 文档：`docs/ui/lingyi.pen`，两个页面：
+- Pen 文档：`docs/ui/lingyi.pen` 未入库（本仓库无此文件），设计快照以本文与导出图为准；原计划两个页面：
   - `灵弈 GUI`：`灵弈 · 主界面`（1440×900）、`边界状态与关键流程`（1440×900）、`运行中交互 · 菜单与纠正`（1440×620）。
   - `Pen 测试卡（原始）`：保留原有测试卡，未删除。
-- 导出：`docs/ui/exports/lingyi-main@2x.png`（2880×1800）、`lingyi-states@2x.png`（2880×1800）、`lingyi-interaction@2x.png`（2880×1240）。
-- 复现：Pen 2.0.1 打开 `lingyi.pen`；三块画板分别 Export PNG scale 2。
-- 注意：`lingyi.pen` 是保存时的快照；后续在 Pen 中继续编辑后需重新 Save 并复制到 `docs/ui/lingyi.pen`。
+- 导出：仓库现存 `docs/ui/exports/lingyi-interaction@2x.png` 与 `gui-g1-14@1x.png`，两者均为 0 字节占位；`lingyi-main@2x.png`、`lingyi-states@2x.png` 未入仓。
+- 复现：需先用 Pen 2.0.1 打开设计源文件（未入库），再导出 PNG；当前仓库无法从零复现。
+- 注意：Pen 源文件应作为快照随设计更新入库；当前缺失，需补入 `docs/ui/lingyi.pen`。
