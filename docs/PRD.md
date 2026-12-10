@@ -229,12 +229,12 @@ Probing 阶段的输入能力确认直接复用 8.3 的输入方式选择策略�
 
 | 层 | 作用面 | 动作 |
 |---|---|---|
-| 通用执行层 | 整台电脑 | `launchApp` / `shell` / `readFile` / `writeFile` / `listDir` / `osClick` / `osKey` / `clipboardRead` / `clipboardWrite` |
+| 通用执行层 | 整台电脑 | `launchApp` / `shell` / `readFile` / `writeFile` / `applyPatch` / `deletePath` / `movePath` / `makeDir` / `searchFiles` / `listDir` / `osClick` / `osKey` / `clipboardRead` / `clipboardWrite` |
 | 游戏动作层 | 一个已绑定窗口 | `tap` / `key` / `wait` / `queryState` / `screenshot` / `fetchEvidence` / `done` |
 
 两层的区别是**作用面**，不是权限等级：两层都要走护栏与副作用分级，只是通用执行层的副作用更大，约束更严。
 
-**实现状态**：九个通用动作已在 Windows 上实现（`device/windows/host-actions.ts`），护栏在执行前做路径围栏与命令约束的词法预检，执行器再做 `realpath` 级的路径围栏。文件内容搜索（`searchFiles`）不在首版：它需要与读文件相同的围栏与结果上限，后置到通用执行层扩展时按同一授权模型加入。
+**实现状态**：十四个通用动作已在 Windows 上实现（`device/windows/host-actions.ts`），护栏在执行前做路径围栏与命令约束的词法预检，执行器再做 `realpath` 级的路径围栏。`applyPatch` 只发精确补丁，不重写全文件；`readFile` 支持 `offset`/`limit` 行范围；`searchFiles` 支持 glob 与内容正则，跳过二进制与超大文件。工具结果完整落 artifact，模型侧保留尾部（测试失败与堆栈在尾部）。
 
 **边界（不可协商）**
 
@@ -498,7 +498,7 @@ Skill 不是写完就冻结的文档。灵弈须从运行经验中持续改进 S
 
 1. 帧去重：连续无变化或仅动画变化的截图只保留状态变化点；历史帧降级为锚点、OCR 文本、断言结果和帧引用。
 2. 区域裁剪：需要回看历史画面时只送相关区域裁剪图或缩略图，不重送整帧。
-3. 工具结果截断：长列表、长文本只保留与目标相关的条目和总数，原文留在 Trace。
+3. 工具结果截断：长列表、长文本保留尾部（错误、失败断言与堆栈在尾部），完整结果写入本地 artifact 并以引用带回；原文留在 Trace。相同 `path+mtime+size` 的重复读取命中缓存，不重发内容、不计内容 token。
 4. 阶段小结：每完成一个子目标或每 N 步，把轨迹压成“已完成、当前状态、失败与绕行、未决事项”四段小结，并附证据引用。单份小结上限 300 token，决策包中最多保留最近 2 份，更早的小结合并进状态账本与证据引用，不再以文本形式保留。近期轨迹层总量受 20% 预算上限硬约束，超限先合并小结、再截断原始记录。
 5. 模型摘要只处理阶段叙事，不得改写约束层、目标层和状态账本字段；摘要结果须经结构校验和不变量检查（目标、预算、授权、已执行不可逆动作不得丢失或变样）。
 
@@ -514,7 +514,7 @@ Skill 不是写完就冻结的文档。灵弈须从运行经验中持续改进 S
 
 充值、购买、删除、退会、交易、发送公开消息等动作默认归为 `dangerous`。
 
-- 通用执行层的 `shell` 与 `writeFile` 恒为 `dangerous`，每次执行都要授权；`launchApp`、`osClick`、`osKey` 默认需要授权，当前版本没有无人值守放行策略，因此一律逐次确认。
+- 通用执行层的 `shell`、`writeFile`、`applyPatch`、`deletePath`、`movePath` 恒为 `dangerous`，每次执行都要授权；`launchApp`、`osClick`、`osKey` 默认需要授权，当前版本没有无人值守放行策略，因此一律逐次确认。`makeDir` 为 `reversible`，`readFile`、`searchFiles`、`listDir` 为 `readOnly`。
 - 文件动作只能落在运行声明的允许根内；路径越界拒绝，不执行。
 - Shell 命中拒绝模式清单（删根目录、改权限、关机、改启动项/服务、关安全软件等）直接拒绝，不执行。
 - 探索模式执行前必须由用户确认。
@@ -897,9 +897,9 @@ type SkillManifest = {
 | 问题 | v2.9 决策 |
 |---|---|
 | 通用执行层是否首版必需 | 是。没有它 agent 无法自举：启动游戏、查进程、读配置都要靠人把界面喂到手边。§3.1 列为必须交付，新增 LY-23 行为级验收 |
-| 动作数量 | 契约登记九个：`launchApp` / `shell` / `readFile` / `writeFile` / `listDir` / `osClick` / `osKey` / `clipboardRead` / `clipboardWrite`。首版全部实现；文件内容搜索（`searchFiles`）后置，按同一围栏与授权模型加入 |
+| 动作数量 | 契约登记十四个：`launchApp` / `shell` / `readFile` / `writeFile` / `applyPatch` / `deletePath` / `movePath` / `makeDir` / `searchFiles` / `listDir` / `osClick` / `osKey` / `clipboardRead` / `clipboardWrite`。首版全部实现；编辑原语与搜索按同一围栏与授权模型加入 |
 | 路径围栏的边界 | 目标 `realpath` 后必须落在允许根内；不存在时解析最近已存在祖先再拼回；拒绝 `..` 越界、root 外绝对路径、链接逃逸、`\\.\` 与 `\\?\` 设备路径；写文件不跟随符号链接 |
-| 命令约束与授权 | Shell 超时上限 120s、stdout/stderr 各 16 KB、命中拒绝模式即拒绝；`shell` 与 `writeFile` 恒为 `dangerous`；`launchApp`、`osClick`、`osKey` 默认逐次授权 |
+| 命令约束与授权 | Shell 超时上限 120s、stdout/stderr 各 16 KB、命中拒绝模式即拒绝；`shell`、`writeFile`、`applyPatch`、`deletePath`、`movePath` 恒为 `dangerous`；`launchApp`、`osClick`、`osKey` 默认逐次授权 |
 | 与游戏动作层的关系 | 通用层不替代游戏层：游戏内点击仍走 `tap`（锚点、断言、后台投递）；`osClick` 只在没有窗口通路时使用，且要求显式前台授权 |
 
 ### v3.0 处置（G5 通用 Work 范围）

@@ -354,3 +354,222 @@ test('clipboardWrite rejects text above the contract limit', async () => {
     ERROR.CONTRACT_PARAM_INVALID,
   );
 });
+
+/* ------------------------------------------------------- edit primitives */
+
+test('applyPatch changes 3 lines of a 500-line file without touching the rest', async () => {
+  const file = join(root, 'large.ts');
+  const lines = Array.from({ length: 500 }, (_, index) => `export const v${index} = ${index};`);
+  lines[200] = 'export const chosen = 1;';
+  lines[201] = 'export const chosen2 = 2;';
+  lines[202] = 'export const chosen3 = 3;';
+  await writeFile(file, `${lines.join('\n')}\n`, 'utf8');
+
+  const result = await host.applyPatch({
+    path: file,
+    oldText: 'export const chosen = 1;\nexport const chosen2 = 2;\nexport const chosen3 = 3;',
+    newText: 'export const chosen = 10;\nexport const chosen2 = 20;\nexport const chosen3 = 30;',
+  });
+
+  assert.equal(result.replacements, 1);
+  const after = (await readFile(file, 'utf8')).split('\n');
+  assert.equal(after.length, 501, 'the trailing newline is preserved');
+  assert.equal(after[200], 'export const chosen = 10;');
+  assert.equal(after[201], 'export const chosen2 = 20;');
+  assert.equal(after[202], 'export const chosen3 = 30;');
+  assert.equal(after[0], 'export const v0 = 0;');
+  assert.equal(after[499], 'export const v499 = 499;');
+  const leftovers = (await host.listDir({ path: root })).entries.filter((entry) =>
+    entry.name.includes('.tmp'),
+  );
+  assert.deepEqual(leftovers, [], 'atomic write leaves no temp file');
+});
+
+test('applyPatch refuses a missing or ambiguous oldText', async () => {
+  const file = join(root, 'patch-conflict.txt');
+  await writeFile(file, 'alpha\nbeta\nalpha\n', 'utf8');
+  await expectCode(
+    host.applyPatch({ path: file, oldText: 'gamma', newText: 'x' }),
+    ERROR.DEVICE_PATCH_FAILED,
+    'patch_not_found',
+  );
+  await expectCode(
+    host.applyPatch({ path: file, oldText: 'alpha', newText: 'x' }),
+    ERROR.DEVICE_PATCH_FAILED,
+    'patch_ambiguous',
+  );
+  const all = await host.applyPatch({
+    path: file,
+    oldText: 'alpha',
+    newText: 'omega',
+    replaceAll: true,
+  });
+  assert.equal(all.replacements, 2);
+  assert.equal(await readFile(file, 'utf8'), 'omega\nbeta\nomega\n');
+});
+
+test('readFile offset/limit returns 1-based line ranges', async () => {
+  const file = join(root, 'lines.txt');
+  await writeFile(
+    file,
+    Array.from({ length: 10 }, (_, index) => `l${index + 1}`).join('\n'),
+    'utf8',
+  );
+  const range = await host.readFile({ path: file, offset: 3, limit: 3 });
+  assert.equal(range.content, 'l4\nl5\nl6');
+  assert.equal(range.startLine, 4);
+  assert.equal(range.endLine, 6);
+  assert.equal(range.totalLines, 10);
+  assert.equal(range.truncated, true);
+
+  const past = await host.readFile({ path: file, offset: 99, limit: 5 });
+  assert.equal(past.content, '');
+  assert.equal(past.startLine, 100);
+  assert.equal(past.endLine, 99);
+});
+
+test('deletePath removes a file or an empty directory but never a tree', async () => {
+  const file = join(root, 'delete-me.txt');
+  await writeFile(file, 'x', 'utf8');
+  assert.deepEqual(await host.deletePath({ path: file }), { path: file, kind: 'file' });
+  await expectCode(host.readFile({ path: file }), ERROR.CONTRACT_PARAM_INVALID);
+
+  const empty = join(root, 'empty-dir');
+  await mkdir(empty, { recursive: true });
+  assert.deepEqual(await host.deletePath({ path: empty }), { path: empty, kind: 'directory' });
+
+  const full = join(root, 'full-dir');
+  await mkdir(full, { recursive: true });
+  await writeFile(join(full, 'child.txt'), 'x', 'utf8');
+  await expectCode(host.deletePath({ path: full }), ERROR.CONTRACT_PARAM_INVALID);
+  assert.equal(await readFile(join(full, 'child.txt'), 'utf8'), 'x');
+});
+
+test('movePath renames within the roots and refuses an existing destination', async () => {
+  const from = join(root, 'move-from.txt');
+  const to = join(root, 'move-to.txt');
+  await writeFile(from, 'payload', 'utf8');
+  assert.deepEqual(await host.movePath({ from, to }), { from, to });
+  assert.equal(await readFile(to, 'utf8'), 'payload');
+  await expectCode(host.readFile({ path: from }), ERROR.CONTRACT_PARAM_INVALID);
+
+  await writeFile(from, 'other', 'utf8');
+  await expectCode(host.movePath({ from, to }), ERROR.CONTRACT_PARAM_INVALID);
+  assert.equal(await readFile(to, 'utf8'), 'payload');
+  assert.equal(await readFile(from, 'utf8'), 'other');
+});
+
+test('makeDir creates the parent chain and is idempotent', async () => {
+  const nested = join(root, 'a', 'b', 'c');
+  assert.deepEqual(await host.makeDir({ path: nested }), { path: nested, created: true });
+  assert.deepEqual(await host.makeDir({ path: nested }), { path: nested, created: false });
+  assert.equal((await host.listDir({ path: nested })).entries.length, 0);
+
+  const file = join(root, 'not-a-dir');
+  await writeFile(file, 'x', 'utf8');
+  await expectCode(host.makeDir({ path: file }), ERROR.CONTRACT_PARAM_INVALID);
+});
+
+test('searchFiles matches globs and line patterns, skipping binaries', async () => {
+  const tree = join(root, 'search-tree');
+  await mkdir(join(tree, 'src'), { recursive: true });
+  await writeFile(join(tree, 'src', 'a.ts'), 'const a = 1;\n// TODO fix\n', 'utf8');
+  await writeFile(join(tree, 'src', 'b.md'), '// TODO docs\n', 'utf8');
+  await writeFile(join(tree, 'src', 'blob.bin'), Buffer.from([0, 1, 2, 3]));
+
+  const hits = await host.searchFiles({
+    path: tree,
+    glob: '**/*.ts',
+    pattern: 'TODO',
+  });
+  assert.deepEqual(hits.matches, [{ path: 'src/a.ts', line: 2, text: '// TODO fix' }]);
+
+  const allTodo = await host.searchFiles({ path: tree, pattern: 'TODO' });
+  assert.equal(allTodo.matches.length, 2);
+  assert.equal(allTodo.filesSkipped, 1, 'the binary file is skipped');
+
+  const names = await host.searchFiles({ path: tree, glob: '**/*.md' });
+  assert.deepEqual(names.matches, [{ path: 'src/b.md', line: 1, text: '' }]);
+
+  const limited = await host.searchFiles({
+    path: tree,
+    glob: '**/*',
+    pattern: 'TODO',
+    maxResults: 1,
+  });
+  assert.equal(limited.matches.length, 1);
+  assert.equal(limited.truncated, true);
+});
+
+test('new edit primitives reject paths outside the allowed roots', async () => {
+  const outsideFile = join(outside, 'secret.txt');
+  const attempts: (() => Promise<unknown>)[] = [
+    () => host.applyPatch({ path: outsideFile, oldText: 'outside', newText: 'x' }),
+    () => host.deletePath({ path: outsideFile }),
+    () => host.movePath({ from: outsideFile, to: join(root, 'x.txt') }),
+    () => host.movePath({ from: join(root, 'inside.txt'), to: join(outside, 'x.txt') }),
+    () => host.makeDir({ path: join(outside, 'new-dir') }),
+    () => host.searchFiles({ path: outside }),
+  ];
+  for (const attempt of attempts) {
+    await expectCode(attempt(), ERROR.DEVICE_PATH_ESCAPE, 'out_of_root');
+  }
+  assert.equal(await readFile(outsideFile, 'utf8'), 'outside-payload');
+});
+
+test('applyPatch rejects .., device and symlink escapes before writing', async () => {
+  const escapePath = join(root, '..', 'lingyi-patch-escape.txt');
+  await writeFile(escapePath, 'outside', 'utf8');
+  await expectCode(
+    host.applyPatch({ path: escapePath, oldText: 'outside', newText: 'changed' }),
+    ERROR.DEVICE_PATH_ESCAPE,
+    'out_of_root',
+  );
+  assert.equal(await readFile(escapePath, 'utf8'), 'outside');
+  await rm(escapePath, { force: true });
+
+  await expectCode(
+    host.applyPatch({ path: '\\\\.\\PhysicalDrive0', oldText: 'x', newText: 'y' }),
+    ERROR.DEVICE_PATH_ESCAPE,
+    'out_of_root',
+  );
+
+  const target = join(outside, 'linked.txt');
+  await writeFile(target, 'outside', 'utf8');
+  const link = join(root, 'linked-file.txt');
+  try {
+    await symlink(target, link, 'file');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS') return;
+    throw error;
+  }
+  await expectCode(
+    host.applyPatch({ path: link, oldText: 'outside', newText: 'changed' }),
+    ERROR.DEVICE_PATH_ESCAPE,
+    'out_of_root',
+  );
+  assert.equal(await readFile(target, 'utf8'), 'outside');
+  await rm(link, { force: true });
+  await rm(target, { force: true });
+});
+
+test('searchFiles never follows a directory link out of the root', async (t) => {
+  const link = join(root, 'search-link');
+  try {
+    await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS') {
+      t.skip(`directory links unavailable: ${code}`);
+      return;
+    }
+    throw error;
+  }
+  await expectCode(
+    host.searchFiles({ path: link, pattern: 'outside' }),
+    ERROR.DEVICE_PATH_ESCAPE,
+    'out_of_root',
+  );
+  await rm(link, { recursive: true, force: true });
+});

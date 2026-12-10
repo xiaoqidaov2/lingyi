@@ -1,10 +1,11 @@
-# 灵弈（LingYi）技术设计文档（TRD）v1.10
+# 灵弈（LingYi）技术设计文档（TRD）v1.11
 
 状态：修订稿（基于 PRD v2.9；参考游戏与参考任务仍未选定）
-日期：2026-12-09
+日期：2026-12-11
 维护：MausBot（Chief of Staff）；分章作者与章节归属见 §1.5。
 
-> v1.10 修订目标：把通用执行层（§5.13）从设计落为实现口径——错误码、护栏顺序、副作用下限、前台授权与执行器围栏。契约与错误码以 §3 为准；与 PRD 冲突时按 §1.2 处理。
+> v1.10 修订：把通用执行层（§5.13）从设计落为实现口径——错误码、护栏顺序、副作用下限、前台授权与执行器围栏。
+> v1.11 修订（Issue #46）：补编辑原语与搜索（`applyPatch`/`deletePath`/`movePath`/`makeDir`/`searchFiles`）、`readFile` 行范围、`toolResult` 结果通道（artifact + 尾部保留 + 读取缓存）与 `DEVICE_PATCH_FAILED`。契约与错误码以 §3 为准；与 PRD 冲突时按 §1.2 处理。
 
 ## 1. 文档定位与依据
 
@@ -686,6 +687,7 @@ type AcceptanceReport = {
 | DEVICE_ | `DEVICE_RECOGNITION_MODEL_MISSING` | §6.7 | OCR 模型缺失或加载失败（detail：`ocr_model_missing`、`ocr_model_load_failed`） |
 | DEVICE_ | `DEVICE_PATH_ESCAPE` | §5.13 | 文件动作目标落在允许根外（detail：`out_of_root`） |
 | DEVICE_ | `DEVICE_COMMAND_REFUSED` | §5.13 | Shell 命中拒绝模式，或可执行文件不在允许列表（detail：`destructive_pattern`、`executable_not_allowed`） |
+| DEVICE_ | `DEVICE_PATCH_FAILED` | §5.13 | 补丁未找到、多处匹配或文件超限（detail：`patch_not_found`、`patch_ambiguous`、`patch_too_large`） |
 | — | `ENVIRONMENT_UNSUPPORTED` | PRD §7.3 | 环境不支持（detail：`capture_unavailable`、`input_not_accepted`、`input_requires_elevation`、`window_mode_mismatch`） |
 | WORKFLOW_ | `WORKFLOW_ASSERTION_FAILED` | §4.2 | 后置或终点断言失败 |
 | WORKFLOW_ | `WORKFLOW_CHECKPOINT_MISMATCH` | §4.6 | checkpoint 与当前资产不匹配 |
@@ -1002,8 +1004,8 @@ type Correction = {
 
 | 顺序 | 校验项 | 校验内容 | 拒绝码（族） | `detail` |
 |---|---|---|---|---|
-| 1 | 工具白名单 | 动作类型属于已登记的两层工具之一：通用执行层（§5.13：`launchApp`/`shell`/`readFile`/`writeFile`/`listDir`/`osClick`/`osKey`/`clipboardRead`/`clipboardWrite`）或游戏动作层（PRD §9.2 的截图、点击、按键、等待、查询状态、结束任务及 §9.5 证据取回）；未登记的动作一律拒绝。通用动作在运行未注入 `HostPort` 时同样按未登记处理，绝不静默成功 | `MODEL_TOOL_NOT_ALLOWED`（MODEL_） | `unknown_tool` |
-| 2 | 路径围栏 | `readFile`/`writeFile`/`listDir` 的 `path` 经词法规范化后必须落在运行声明的 `allowedRoots` 内；拒绝 `..` 越界、root 外绝对路径、`\\.\` 与 `\\?\` 设备路径。未声明允许根时 fail-closed。本项只做词法判断；`realpath` 级围栏与链接逃逸由执行器负责（§5.13） | `DEVICE_PATH_ESCAPE`（DEVICE_） | `out_of_root` |
+| 1 | 工具白名单 | 动作类型属于已登记的两层工具之一：通用执行层（§5.13：`launchApp`/`shell`/`readFile`/`writeFile`/`applyPatch`/`deletePath`/`movePath`/`makeDir`/`searchFiles`/`listDir`/`osClick`/`osKey`/`clipboardRead`/`clipboardWrite`）或游戏动作层（PRD §9.2 的截图、点击、按键、等待、查询状态、结束任务及 §9.5 证据取回）；未登记的动作一律拒绝。通用动作在运行未注入 `HostPort` 时同样按未登记处理，绝不静默成功 | `MODEL_TOOL_NOT_ALLOWED`（MODEL_） | `unknown_tool` |
+| 2 | 路径围栏 | `readFile`/`writeFile`/`applyPatch`/`deletePath`/`makeDir`/`searchFiles`/`listDir` 的 `path` 与 `movePath` 的 `from`/`to` 经词法规范化后必须落在运行声明的 `allowedRoots` 内；拒绝 `..` 越界、root 外绝对路径、`\\.\` 与 `\\?\` 设备路径。未声明允许根时 fail-closed。本项只做词法判断；`realpath` 级围栏与链接逃逸由执行器负责（§5.13） | `DEVICE_PATH_ESCAPE`（DEVICE_） | `out_of_root` |
 | 3 | 命令约束 | `shell` 的 `command` 不区分大小写匹配拒绝模式清单（`DESTRUCTIVE_PATTERNS`）即拒绝，不执行 | `DEVICE_COMMAND_REFUSED`（DEVICE_） | `destructive_pattern` |
 | 4 | 坐标边界 | 目标锚点可解析且落在客户区内：模板/OCR 锚点 + 相对偏移、0–1 归一化坐标、经审查的固定坐标（PRD §6.1）；超出兼容分辨率或语言时不产生副作用。仅游戏动作层 | `MODEL_ACTION_INVALID`（MODEL_） | `coordinate_out_of_bounds`、`anchor_not_found` |
 | 5 | 危险动作授权 | `dangerous` 动作必须有绑定当前 Workflow 版本的逐项授权；无人值守运行禁止（PRD §10.1、§11.2）；未授权进入等待授权子状态。通用执行层另按 §5.13 的授权下限执行 | `AUTHORIZATION_REQUIRED`（PRD 原文码） | `dangerous_step_unconfirmed` |
@@ -1177,15 +1179,27 @@ type AgentAction = {
   // 游戏动作层：作用于一个已绑定窗口，坐标 0–1 相对截图空间
   kind: 'tap' | 'key' | 'wait' | 'queryState' | 'screenshot' | 'fetchEvidence' | 'done'
       // 通用执行层（§5.13）：作用于整台电脑，受路径围栏与命令约束
-      | 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'listDir'
+      | 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'applyPatch'
+      | 'deletePath' | 'movePath' | 'makeDir' | 'searchFiles' | 'listDir'
       | 'osClick' | 'osKey' | 'clipboardRead' | 'clipboardWrite';
+  path?: string;                  // readFile/writeFile/applyPatch/deletePath/makeDir/searchFiles/listDir
+  offset?: number;                // readFile：0 基行偏移
+  limit?: number;                 // readFile：最多返回行数
+  oldText?: string;               // applyPatch：必须精确出现
+  newText?: string;               // applyPatch：替换文本
+  replaceAll?: boolean;           // applyPatch：多处匹配时才允许
+  from?: string;                  // movePath
+  to?: string;                    // movePath
+  glob?: string;                  // searchFiles：**/*.ts
+  pattern?: string;               // searchFiles：逐行正则
+  maxResults?: number;            // searchFiles
   target?: TargetAnchor;          // tap：模板/OCR 锚点 + 相对偏移，或 0–1 归一化坐标
   keys?: string[];                // key：白名单按键或组合键
   until?: Assertion[];            // wait：等待的断言
   timeoutMs?: number;             // wait
   query?: QuerySpec;              // queryState：账本查询
   refs?: EvidenceRef[];           // fetchEvidence：按引用取回原帧裁剪图或原始结果
-  expectedPost: Assertion[];      // 预期后置断言
+  expectedPost: Assertion[];      // 预期后置断言（通用执行层可省略）
   sideEffect: 'readOnly' | 'reversible' | 'irreversible' | 'dangerous';
   reason: string;                 // 一句理由
 };
@@ -1957,8 +1971,13 @@ type CanaryResult = {
 |---|---|---|---|---|
 | `launchApp` | `executable`、`args[]`、`cwd?` | `reversible` | 默认需要 | 可执行文件须在允许列表；参数数组直接传给 `spawn`，不做 shell 拼接 |
 | `shell` | `command`、`cwd?`、`timeoutMs?` | `dangerous` | 每次 | 超时上限 120s；输出各截断 16 KB；拒绝模式清单见下 |
-| `readFile` | `path`、`maxBytes?` | `readOnly` | 否 | 路径须在允许根内；`maxBytes` 上限 1 MB |
+| `readFile` | `path`、`maxBytes?`、`offset?`、`limit?` | `readOnly` | 否 | 路径须在允许根内；`maxBytes` 上限 1 MB；`offset`/`limit` 是 0 基行偏移与行数 |
 | `writeFile` | `path`、`content`、`encoding` | `dangerous` | 每次 | 路径须在允许根内；不跟随符号链接 |
+| `applyPatch` | `path`、`oldText`、`newText`、`replaceAll?` | `dangerous` | 每次 | 精确匹配；未找到/多处匹配报错；同目录临时文件 + rename 原子写；文件上限 1 MB |
+| `deletePath` | `path` | `dangerous` | 每次 | 不跟随符号链接；目录只删空目录，绝不递归清树 |
+| `movePath` | `from`、`to` | `dangerous` | 每次 | 两端都须在允许根内；不跟随符号链接；目标已存在即拒绝 |
+| `makeDir` | `path` | `reversible` | 否 | 只建父链（`recursive`）；目标存在且是目录则为 no-op |
+| `searchFiles` | `path`、`glob?`、`pattern?`、`maxResults?` | `readOnly` | 否 | glob 支持 `**`/`*`/`?`；跳过符号链接、二进制、>512 KB 文件；默认 100 条、上限 1000 |
 | `listDir` | `path`、`maxEntries?` | `readOnly` | 否 | 路径须在允许根内；条数上限 1000 |
 | `osClick` | `x`、`y`（屏幕绝对像素）、`button?` | `reversible` | 默认需要 | 坐标须落在某个显示器边界内 |
 | `osKey` | `keys[]` | `reversible` | 默认需要 | 与游戏动作层的 `key` 区别：作用于当前前台窗口 |
@@ -1971,6 +1990,7 @@ type CanaryResult = {
 2. 目标路径 `realpath` 后必须落在某个 root 之下；不存在时先规范化父目录再判断。
 3. 拒绝：`..` 越界、绝对路径不在 root 内、符号链接指向 root 外、设备路径（`\\.\`）、UNC 路径不在允许列表。
 4. 拒绝码 `DEVICE_PATH_ESCAPE`（detail `out_of_root`）。
+5. `applyPatch` / `deletePath` / `movePath` / `makeDir` / `searchFiles` 与 `readFile` / `writeFile` / `listDir` 走同一围栏；`deletePath` 与 `movePath` 对目标本身先 `lstat`，是链接就拒绝（删除链接则只 `unlink` 链接本身，不递归目标）；`searchFiles` 不下降进符号链接目录。
 
 #### 命令约束
 
@@ -1985,13 +2005,24 @@ type CanaryResult = {
    - 拒绝码 `DEVICE_COMMAND_REFUSED`（detail `destructive_pattern`）。
 4. **不做 shell 拼接**：`launchApp` 的参数数组直接交给 `spawn`，不经 shell，避免注入。
 
+#### 结果通道（v1.11）
+
+工具结果不再挤进 200 token 的 `TrajectoryStep.brief`：
+
+1. **完整结果落 artifact**：`ArtifactStore.put` 写到 `<dataRoot>/tool-results/<runId>/<stepId>/<kind>.json|txt`，返回 `{relPath, bytes, sha256}`；路径只允许安全段，模型不能自选文件名。
+2. **模型侧尾部保留**：`ToolResult.summary` 由 `core/loop/tool-result.ts` 生成。shell 的 stdout/stderr 各保留最后 2600 字符（前缀标注省略量），文件内容保留头+尾；`truncated=true` 时 artifact 引用一定同时出现。错误与测试失败的最后一个断言/堆栈因此在上下文里。
+3. **进入决策包**：`TrajectoryLayer.toolResult?` 携带 `stepId/actionKind/ok/summary/truncated/artifact/cached/errorCode`；`TrajectoryStep.brief` 只留一行摘要。上下文组装仍按轨迹层 20% 预算裁剪，先丢旧步骤、最后才压缩 toolResult。
+4. **读取缓存**：loop 内按 `path+offset+limit+maxBytes` 缓存上一次 `FileReadResult` 的 `mtimeMs/size`。重复读取先 `statPath`，版本一致即命中：不再调用 `readFile`，summary 只写 `cache hit` 与 artifact 引用，不重发文件内容（不计内容 token）。任何写/补丁/删除/移动/shell 之后清空缓存。
+5. **工具错误可恢复**：执行器抛出的 `LingyiError`（补丁不匹配、文件不存在等）转成 `ok=false` 的 `ToolResult`，本轮记为 failed 后继续下一轮决策，不终止整次运行；只有 abort/落盘失败仍是致命错误。
+
 #### 审计
 
 每条通用执行都写入 Trace：
 
 ```ts
 type HostActionRecord = {
-  kind: 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'listDir'
+  kind: 'launchApp' | 'shell' | 'readFile' | 'writeFile' | 'applyPatch' | 'deletePath'
+      | 'movePath' | 'makeDir' | 'searchFiles' | 'listDir'
       | 'osClick' | 'osKey' | 'clipboardRead' | 'clipboardWrite';
   /** shell 的命令原文；其余为动作摘要。 */
   command?: string;
@@ -2013,19 +2044,20 @@ type HostActionRecord = {
 - 两层共用同一个护栏：工具白名单、副作用分级、授权、预算、审计。
 - 通用执行层的动作**不计入** `progressFields` 关联集：它们不改变游戏状态账本。
 
-#### 实现（v1.10）
+#### 实现（v1.11）
 
 `WindowsHost`（`src/device/windows/host-actions.ts`）实现 `HostPort`；构造参数是 `HostPolicy`、可选的 `foregroundConsent` 回调与可选的 PowerShell 执行器接缝（测试用）。
 
 - **路径围栏**：已有目标 `realpath`；不存在时逐级向上找到最近的已存在祖先、`realpath` 后把剩余段拼回。允许根在构造时 `realpath` 一次并缓存；Windows 比较不区分大小写。拒绝 `..` 越界、root 外绝对路径、链接/联接点逃逸、`\\.\` 与 `\\?\` 设备路径。写文件先 `lstat` 目标，目标是符号链接直接拒绝，不跟随。
 - **Shell**：Windows 用 `cmd.exe /d /s /c` 并给命令补一对外层引号、开启 `windowsVerbatimArguments`，否则 `"C:\Program Files\..."` 会被拆断；其他平台 `/bin/sh -c`。超时截到 `[1, min(policy.shellTimeoutCeilingMs, 120000)]`；超时先 `taskkill /T /F`（POSIX 杀进程组）再给 2s 宽限收尾，`timedOut: true`。stdout/stderr 各截到 `policy.outputLimitBytes`（默认 16 KB），任一截断即 `truncated: true`。执行器内部重复一遍拒绝模式检查。
 - **启动**：`spawn(executable, args, { detached: true, stdio: 'ignore' })`，不经 shell。允许列表项是文件名时匹配裸文件名，是路径时按 `resolve` 后精确匹配；不在列表 → `DEVICE_COMMAND_REFUSED` / `executable_not_allowed`。
-- **读/写/列**：读上限 `[1, 1 MB]`，多读 1 字节判断截断；列目录上限 1000 条、按名称排序；写支持 `utf8` 与 `base64`。
+- **读/写/列**：读上限 `[1, 1 MB]`，多读 1 字节判断截断；给了 `offset`/`limit` 时按 0 基行偏移切片，返回 `totalLines/startLine/endLine`，旧的大小上限仍生效。列目录上限 1000 条、按名称排序；写支持 `utf8` 与 `base64`。
+- **编辑原语**：`applyPatch` 先 `lstat` 目标拒绝链接，1 MB 上限，精确 `indexOf` 计数：0 次 → `DEVICE_PATCH_FAILED/patch_not_found`，多次且未 `replaceAll` → `patch_ambiguous`，替换后写同目录临时文件再 `rename`（失败清临时文件）。`deletePath` 只删文件/空目录/链接本身，非空目录拒绝。`movePath` 两端围栏、目标存在拒绝、不跟随链接。`makeDir` 用 `recursive` 建父链。`searchFiles` 自写 glob→RegExp（`**`/`*`/`?`），逐行跑内容正则，跳过链接/二进制/超大文件，结果与扫描文件数都有上限。
 - **系统级输入**：`osClick` 用 PowerShell + `SendInput`（绝对坐标按虚拟桌面归一化），`osKey` 用 `SendKeys`；没有 `foregroundConsent` 或回调返回 false → `DEVICE_FOREGROUND_NOT_ALLOWED`，不执行任何脚本。坐标在虚拟桌面外 → `DEVICE_COORDINATE_OUT_OF_BOUNDS`。
 - **剪贴板**：`Get-Clipboard -Raw` / `Set-Clipboard`；文本经 stdin 传入，不进命令行；写长度上限 64 K 字符。
-- **Loop 接线**：`LoopDependencies.host` 注入端口，`LoopDependencies.hostPolicy.allowedRoots` 供护栏预检。九个动作在 `dispatchOnce` 走 `HostPort`；执行结果（退出码、stdout/stderr、文件内容、目录列表）摘要进下一步的 `TrajectoryStep.brief`，不新增契约字段。通用动作跳过坐标与窗口检查，其余护栏与游戏动作相同。
+- **Loop 接线**：`LoopDependencies.host` 注入端口，`LoopDependencies.hostPolicy.allowedRoots` 供护栏预检，`LoopDependencies.artifacts` 注入 `FileArtifactStore(config.dataRoot)`。十四个动作在 `dispatchHost` 走 `HostPort`；结果经 `ArtifactStore` 落盘后以 `TrajectoryLayer.toolResult` 进入下一次决策，`TrajectoryStep.brief` 只留一行。通用动作跳过坐标与窗口检查，其余护栏与游戏动作相同；`applyPatch`/`deletePath`/`movePath` 的副作用下限是 `dangerous`（逐次授权），`makeDir` 是 `reversible`，`searchFiles` 是 `readOnly`。
 
-测试：`test/device/host-actions.test.ts`（22 例：四类围栏越界、超时、截断、拒绝模式、启动允许列表、读写上限、列目录上限、前台授权）与 `test/loop/host-guard.test.ts`（6 例：无窗口时 `launchApp`、围栏拒绝、命令拒绝、host 派发、未接线拒绝）。
+测试：`test/device/host-actions.test.ts`（33 例：四类围栏越界、补丁精确/歧义/原子写、500 行文件改 3 行、行范围、删除不递归、移动目标存在、makeDir 父链、搜索跳过二进制、超时/截断/拒绝模式/启动允许列表/前台授权）；`test/loop/host-guard.test.ts`（12 例：无窗口时 `launchApp`、围栏拒绝、命令拒绝、危险动作逐次授权、`makeDir`/`searchFiles` 无授权、读取缓存命中、尾部保留、工具错误回填、未接线拒绝）；`test/model/prompt.test.ts` 与 `test/trace/artifact-store.test.ts` 覆盖提示词与 artifact 路径。
 
 ## 6. 设备层
 

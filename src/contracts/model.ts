@@ -27,6 +27,11 @@ export const TOOL_NAMES = [
   'shell',
   'readFile',
   'writeFile',
+  'applyPatch',
+  'deletePath',
+  'movePath',
+  'makeDir',
+  'searchFiles',
   'listDir',
   'osClick',
   'osKey',
@@ -256,10 +261,41 @@ export type TrajectoryStep = {
   evidence?: EvidenceRef[];
 };
 
-/** Trajectory layer: recent steps plus at most two stage summaries. */
+/** Full tool output stored under `<dataRoot>/tool-results`, addressable by the model. */
+export type ToolArtifactRef = {
+  /** Relative to the data root; never absolute. */
+  relPath: string;
+  bytes: number;
+  sha256: string;
+};
+
+/**
+ * The latest tool result, shown to the model in full (bounded, tail-preserving)
+ * instead of squeezing it into a trajectory brief. `summary` keeps the end of
+ * the output — test failures and stack traces live there.
+ */
+export type ToolResult = {
+  stepId: string;
+  actionKind: ToolName;
+  ok: boolean;
+  /** Tail-preserving excerpt; bounded by the context assembler. */
+  summary: string;
+  /** The excerpt dropped part of the output; the artifact holds all of it. */
+  truncated: boolean;
+  artifact?: ToolArtifactRef;
+  /** True when an identical read hit the `path+mtime+size` cache. */
+  cached?: boolean;
+  /** The earlier step whose result was reused. */
+  cacheStepId?: string;
+  /** Failure code when `ok` is false. */
+  errorCode?: string;
+};
+
+/** Trajectory layer: recent steps, at most two summaries, and the latest tool result. */
 export type TrajectoryLayer = {
   steps: TrajectoryStep[];
   summaries: string[];
+  toolResult?: ToolResult;
 };
 
 /** Six-layer decision package (TRD §4.9). Layers arrive pre-assembled and pre-budgeted. */

@@ -35,6 +35,7 @@ const CROP_FRAME_TOKENS = 300;
 const MAX_TRAJECTORY_SUMMARIES = 2;
 const MAX_SUMMARY_TOKENS = 300;
 const MAX_STEP_BRIEF_TOKENS = 200;
+const MAX_TOOL_RESULT_TOKENS = 2000;
 const MAX_HISTORY_FRAMES = 4;
 const MAX_OCR_HITS = 20;
 const MAX_ANCHOR_HITS = 20;
@@ -143,14 +144,34 @@ function trimTrajectory(layer: TrajectoryLayer, cap: number): TrajectoryLayer {
   let summaries = layer.summaries
     .slice(-MAX_TRAJECTORY_SUMMARIES)
     .map((summary) => truncateText(summary, MAX_SUMMARY_TOKENS));
-  let result: TrajectoryLayer = { steps, summaries };
+  let toolResult = layer.toolResult;
+  if (toolResult !== undefined) {
+    const summary = truncateText(toolResult.summary, MAX_TOOL_RESULT_TOKENS);
+    toolResult = {
+      ...toolResult,
+      summary,
+      truncated: toolResult.truncated || summary !== toolResult.summary,
+    };
+  }
+  const build = (): TrajectoryLayer => ({
+    steps,
+    summaries,
+    ...(toolResult === undefined ? {} : { toolResult }),
+  });
+  let result = build();
+  // The latest tool result is the most useful layer content; drop old steps first.
   while (estimateTrajectoryTokens(result) > cap && steps.length > 0) {
     steps = steps.slice(1);
-    result = { steps, summaries };
+    result = build();
   }
   while (estimateTrajectoryTokens(result) > cap && summaries.length > 0) {
     summaries = summaries.slice(1);
-    result = { steps, summaries };
+    result = build();
+  }
+  if (estimateTrajectoryTokens(result) > cap && toolResult !== undefined) {
+    const summary = truncateText(toolResult.summary, Math.max(1, MAX_TOOL_RESULT_TOKENS / 2));
+    toolResult = { ...toolResult, summary, truncated: true };
+    result = build();
   }
   return result;
 }

@@ -28,6 +28,17 @@ export const READ_FILE_MAX_BYTES = 1024 * 1024;
 export const LIST_DIR_MAX_ENTRIES = 1000;
 /** 剪贴板写入上限（字符）。 */
 export const CLIPBOARD_WRITE_LIMIT = 64 * 1024;
+/** 单个补丁文件上限（字节）；超过则拒绝，不把大文件读进内存。 */
+export const PATCH_MAX_BYTES = 1024 * 1024;
+/** 搜索单条结果的最大字符数。 */
+export const SEARCH_MATCH_MAX_CHARS = 300;
+/** 搜索默认与最大结果条数。 */
+export const SEARCH_DEFAULT_MAX_RESULTS = 100;
+export const SEARCH_MAX_RESULTS = 1000;
+/** 搜索时单个文件的最大读取字节；更大的文件跳过并计入 `skipped`。 */
+export const SEARCH_MAX_FILE_BYTES = 512 * 1024;
+/** 搜索最多扫描的文件数，防止对巨大目录树无限遍历。 */
+export const SEARCH_MAX_FILES_SCANNED = 5000;
 
 /**
  * 拒绝模式（TRD §5.13）。
@@ -84,6 +95,10 @@ export const readFileActionSchema = z.strictObject({
   ...hostActionTail,
   path: z.string().min(1),
   maxBytes: z.number().int().positive().optional(),
+  /** 跳过前 N 行（0 基）；与 `limit` 一起用于大文件分段读取。 */
+  offset: z.number().int().nonnegative().optional(),
+  /** 最多返回多少行；未给 `offset` 时从第 1 行开始。 */
+  limit: z.number().int().positive().optional(),
 });
 
 export const writeFileActionSchema = z.strictObject({
@@ -92,6 +107,51 @@ export const writeFileActionSchema = z.strictObject({
   path: z.string().min(1),
   content: z.string(),
   encoding: z.enum(['utf8', 'base64']).optional(),
+});
+
+/**
+ * 精确文本替换。`oldText` 必须在目标文件中出现：默认只允许出现一次，
+ * 多处匹配必须显式 `replaceAll: true`；未找到即报错，绝不模糊匹配。
+ */
+export const applyPatchActionSchema = z.strictObject({
+  kind: z.literal('applyPatch'),
+  ...hostActionTail,
+  path: z.string().min(1),
+  oldText: z.string().min(1),
+  newText: z.string(),
+  replaceAll: z.boolean().optional(),
+});
+
+export const deletePathActionSchema = z.strictObject({
+  kind: z.literal('deletePath'),
+  ...hostActionTail,
+  path: z.string().min(1),
+});
+
+export const movePathActionSchema = z.strictObject({
+  kind: z.literal('movePath'),
+  ...hostActionTail,
+  from: z.string().min(1),
+  to: z.string().min(1),
+});
+
+export const makeDirActionSchema = z.strictObject({
+  kind: z.literal('makeDir'),
+  ...hostActionTail,
+  path: z.string().min(1),
+});
+
+/**
+ * 搜索：`glob` 匹配相对路径（`**`、`*`、`?`），`pattern` 是逐行匹配的 JS 正则。
+ * 两者都可省略；只给 `glob` 就是按文件名找，只给 `pattern` 就是全文搜。
+ */
+export const searchFilesActionSchema = z.strictObject({
+  kind: z.literal('searchFiles'),
+  ...hostActionTail,
+  path: z.string().min(1),
+  glob: z.string().min(1).optional(),
+  pattern: z.string().min(1).optional(),
+  maxResults: z.number().int().positive().optional(),
 });
 
 export const listDirActionSchema = z.strictObject({
@@ -131,6 +191,11 @@ export const hostActionSchema = z.discriminatedUnion('kind', [
   shellActionSchema,
   readFileActionSchema,
   writeFileActionSchema,
+  applyPatchActionSchema,
+  deletePathActionSchema,
+  movePathActionSchema,
+  makeDirActionSchema,
+  searchFilesActionSchema,
   listDirActionSchema,
   osClickActionSchema,
   osKeyActionSchema,
@@ -144,6 +209,11 @@ export type LaunchAppAction = z.infer<typeof launchAppActionSchema>;
 export type ShellAction = z.infer<typeof shellActionSchema>;
 export type ReadFileAction = z.infer<typeof readFileActionSchema>;
 export type WriteFileAction = z.infer<typeof writeFileActionSchema>;
+export type ApplyPatchAction = z.infer<typeof applyPatchActionSchema>;
+export type DeletePathAction = z.infer<typeof deletePathActionSchema>;
+export type MovePathAction = z.infer<typeof movePathActionSchema>;
+export type MakeDirAction = z.infer<typeof makeDirActionSchema>;
+export type SearchFilesAction = z.infer<typeof searchFilesActionSchema>;
 export type ListDirAction = z.infer<typeof listDirActionSchema>;
 export type OsClickAction = z.infer<typeof osClickActionSchema>;
 export type OsKeyAction = z.infer<typeof osKeyActionSchema>;
@@ -161,10 +231,74 @@ export type ShellResult = {
   readonly timedOut: boolean;
 };
 
+export type FileStatResult = {
+  /** 经围栏解析后的真实路径。 */
+  readonly path: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly isFile: boolean;
+  readonly isDirectory: boolean;
+};
+
 export type FileReadResult = {
+  /** 请求范围的内容（`offset`/`limit` 有值时是行切片，否则是字节前缀）。 */
   readonly content: string;
+  /** 返回内容的字节数。 */
   readonly bytes: number;
+  /** 返回内容不是文件的全部。 */
   readonly truncated: boolean;
+  /** 围栏解析后的真实路径，供读取缓存命中判断。 */
+  readonly realPath: string;
+  /** 文件总字节数。 */
+  readonly size: number;
+  /** 读取时看到的修改时间。 */
+  readonly mtimeMs: number;
+  /** 文件总行数（按 `\n` 计数；无结尾换行也计最后一行）。 */
+  readonly totalLines: number;
+  /** 返回内容的第一行（1 基）；空结果等于 `offset + 1`。 */
+  readonly startLine: number;
+  /** 返回内容的最后一行（1 基）；空结果为 `startLine - 1`。 */
+  readonly endLine: number;
+};
+
+export type PatchResult = {
+  readonly path: string;
+  readonly replacements: number;
+  /** 替换后文件的字节数。 */
+  readonly bytes: number;
+  readonly mtimeMs: number;
+};
+
+export type DeleteResult = {
+  readonly path: string;
+  readonly kind: 'file' | 'directory' | 'link';
+};
+
+export type MoveResult = {
+  readonly from: string;
+  readonly to: string;
+};
+
+export type MakeDirResult = {
+  readonly path: string;
+  /** false 表示目录原本就存在。 */
+  readonly created: boolean;
+};
+
+export type SearchMatch = {
+  /** 相对搜索根的路径，统一用 `/`。 */
+  readonly path: string;
+  /** 1 基行号。 */
+  readonly line: number;
+  /** 命中行，去掉首尾空白并压到上限。 */
+  readonly text: string;
+};
+
+export type SearchFilesResult = {
+  readonly matches: SearchMatch[];
+  readonly truncated: boolean;
+  readonly filesScanned: number;
+  readonly filesSkipped: number;
 };
 
 export type DirEntry = {
@@ -199,8 +333,30 @@ export interface HostPort {
     cwd?: string;
   }): Promise<LaunchResult>;
   runShell(args: { command: string; cwd?: string; timeoutMs?: number }): Promise<ShellResult>;
-  readFile(args: { path: string; maxBytes?: number }): Promise<FileReadResult>;
+  /** 只读 stat，用于读取缓存的版本判断（路径围栏与 `readFile` 相同）。 */
+  statPath(args: { path: string }): Promise<FileStatResult>;
+  readFile(args: {
+    path: string;
+    maxBytes?: number;
+    offset?: number;
+    limit?: number;
+  }): Promise<FileReadResult>;
   writeFile(args: { path: string; content: string; encoding?: 'utf8' | 'base64' }): Promise<void>;
+  applyPatch(args: {
+    path: string;
+    oldText: string;
+    newText: string;
+    replaceAll?: boolean;
+  }): Promise<PatchResult>;
+  deletePath(args: { path: string }): Promise<DeleteResult>;
+  movePath(args: { from: string; to: string }): Promise<MoveResult>;
+  makeDir(args: { path: string }): Promise<MakeDirResult>;
+  searchFiles(args: {
+    path: string;
+    glob?: string;
+    pattern?: string;
+    maxResults?: number;
+  }): Promise<SearchFilesResult>;
   listDir(args: { path: string; maxEntries?: number }): Promise<ListDirResult>;
   osClick(args: { x: number; y: number; button?: 'left' | 'right' | 'middle' }): Promise<void>;
   osKey(args: { keys: readonly string[] }): Promise<void>;

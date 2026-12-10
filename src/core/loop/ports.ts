@@ -7,6 +7,7 @@ import type {
   InputMode,
   WindowState,
 } from '../../contracts/device.js';
+import type { ToolArtifactRef } from '../../contracts/model.js';
 import type { RunCheckpoint, RunEvent, RunRequest } from '../../contracts/run.js';
 import type { ModelCallRecord, TraceStep } from '../../contracts/trace.js';
 import type { Assertion, AssertionResult } from '../../contracts/workflow.js';
@@ -44,6 +45,16 @@ export interface TraceSink {
 /** Atomic checkpoint writer (TRD §4.6, §9.3). */
 export interface CheckpointStore {
   write(checkpoint: RunCheckpoint): Promise<void>;
+}
+
+/** Full tool-output store; the model gets a bounded excerpt plus this reference. */
+export interface ArtifactStore {
+  put(args: {
+    runId: string;
+    stepId: string;
+    name: string;
+    content: string;
+  }): Promise<ToolArtifactRef>;
 }
 
 /** Assertion evaluation (TRD §4.5, §5.2); owned by the assertion engine. */

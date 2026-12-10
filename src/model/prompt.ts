@@ -15,14 +15,15 @@ import type { DecisionInput, SummaryInput } from '../contracts/model.js';
 /** 系统提示：角色、可用工具、输出格式。 */
 export function buildSystemPrompt(tools: readonly string[]): string {
   return [
-    'You drive a game UI through a fixed set of actions. You never write code and never explain.',
+    'You drive a game window and the local computer through a fixed set of structured actions.',
+    'You never explain in prose.',
     '',
     'Reply with ONE JSON object and nothing else. No markdown, no prose.',
     '',
     'Available action kinds:',
     ...tools.map((tool) => `  - ${tool}`),
     '',
-    'Action shapes (every one needs expectedPost, sideEffect and reason):',
+    'Game action shapes (every one needs expectedPost, sideEffect and reason):',
     '  {"kind":"tap","target":{"strategy":"normalized","x":0.5,"y":0.5},"expectedPost":[],"sideEffect":"reversible","reason":"why"}',
     '  {"kind":"key","keys":["Escape"],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
     '  {"kind":"wait","until":[{...assertion...}],"timeoutMs":3000,"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
@@ -30,6 +31,24 @@ export function buildSystemPrompt(tools: readonly string[]): string {
     '  {"kind":"screenshot","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
     '  {"kind":"fetchEvidence","refs":[],"expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
     '  {"kind":"done","expectedPost":[],"sideEffect":"readOnly","reason":"why"}',
+    '',
+    'Host action shapes (expectedPost is optional; sideEffect and reason are required):',
+    '  {"kind":"readFile","path":"…","offset":120,"limit":80,"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"searchFiles","path":"…","glob":"**/*.ts","pattern":"TODO","maxResults":50,"sideEffect":"readOnly","reason":"why"}',
+    '  {"kind":"applyPatch","path":"…","oldText":"exact existing text","newText":"replacement","sideEffect":"dangerous","reason":"why"}',
+    '  {"kind":"writeFile","path":"…","content":"…","sideEffect":"dangerous","reason":"why"}',
+    '  {"kind":"deletePath","path":"…","sideEffect":"dangerous","reason":"why"}',
+    '  {"kind":"movePath","from":"…","to":"…","sideEffect":"dangerous","reason":"why"}',
+    '  {"kind":"makeDir","path":"…","sideEffect":"reversible","reason":"why"}',
+    '  {"kind":"shell","command":"npm test","cwd":"…","sideEffect":"dangerous","reason":"why"}',
+    '  {"kind":"listDir","path":"…","sideEffect":"readOnly","reason":"why"}',
+    '',
+    'Editing rules:',
+    '  - Change an existing file with applyPatch. Copy oldText exactly from the current file;',
+    '    include enough surrounding lines to match once. Never rewrite a whole file to change a few lines.',
+    '  - Read large files with offset/limit line ranges instead of the whole file.',
+    '  - Tool output is truncated to keep the END (test failures and stack traces).',
+    '    The full result is saved in an artifact named in the result; read it back by path if needed.',
     '',
     'Assertion shapes used by expectedPost / until:',
     '  {"kind":"pixel","mode":"ratio","color":"#rrggbb","region":{"x":0,"y":0,"width":1,"height":1},"ratio":0.05}',
@@ -42,11 +61,31 @@ export function buildSystemPrompt(tools: readonly string[]): string {
 }
 
 function describeTrajectory(input: DecisionInput): string {
-  const steps = input.package.trajectory.steps;
-  if (steps.length === 0) return '  (no steps yet)';
-  return steps
-    .map((step) => `  #${step.seq} ${step.actionKind} -> ${step.result}: ${step.brief}`)
-    .join('\n');
+  const trajectory = input.package.trajectory;
+  const steps = trajectory.steps;
+  const lines: string[] = [];
+  lines.push(
+    steps.length === 0
+      ? '  (no steps yet)'
+      : steps
+          .map((step) => `  #${step.seq} ${step.actionKind} -> ${step.result}: ${step.brief}`)
+          .join('\n'),
+  );
+  const toolResult = trajectory.toolResult;
+  if (toolResult !== undefined) {
+    const flags = [
+      toolResult.ok ? 'ok' : 'failed',
+      toolResult.cached ? `cache hit from ${toolResult.cacheStepId ?? 'earlier step'}` : undefined,
+      toolResult.truncated ? 'truncated' : undefined,
+      toolResult.artifact === undefined ? undefined : `artifact ${toolResult.artifact.relPath}`,
+    ].filter((value): value is string => value !== undefined);
+    lines.push(
+      '',
+      `  last tool result #${toolResult.stepId} ${toolResult.actionKind} (${flags.join(', ')}):`,
+      ...toolResult.summary.split('\n').map((line) => `    ${line}`),
+    );
+  }
+  return lines.join('\n');
 }
 
 function describeLedger(input: DecisionInput): string {

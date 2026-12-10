@@ -193,11 +193,35 @@ class LaunchingHost implements HostPort {
     throw new Error('not used');
   }
 
+  async statPath(): Promise<never> {
+    throw new Error('not used');
+  }
+
   async readFile(): Promise<never> {
     throw new Error('not used');
   }
 
   async writeFile(): Promise<void> {
+    throw new Error('not used');
+  }
+
+  async applyPatch(): Promise<never> {
+    throw new Error('not used');
+  }
+
+  async deletePath(): Promise<never> {
+    throw new Error('not used');
+  }
+
+  async movePath(): Promise<never> {
+    throw new Error('not used');
+  }
+
+  async makeDir(): Promise<never> {
+    throw new Error('not used');
+  }
+
+  async searchFiles(): Promise<never> {
     throw new Error('not used');
   }
 
