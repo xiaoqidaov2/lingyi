@@ -155,6 +155,8 @@ test('录制控制条：录制中显示停止按钮与 Trace 路径', () => {
   assert.match(html, /D:\/data\/recordings\/rec-1\/trace\.json/);
   assert.match(html, /停止录制/);
   assert.doesNotMatch(html, /disabled/);
+  assert.match(html, /请先切到目标窗口/);
+  assert.match(html, /首帧落盘前的操作可能不会被记录/);
 });
 
 test('录制控制条：停止中禁用按钮，停止后显示步骤数', () => {

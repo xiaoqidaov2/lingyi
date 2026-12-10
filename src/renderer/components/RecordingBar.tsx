@@ -95,6 +95,7 @@ export function RecordingBar(props: RecordingBarProps): ReactNode {
       <Button variant="danger" disabled={state.stopping} onClick={props.onStop}>
         {state.stopping ? T.recording.stopping : T.recording.stop}
       </Button>
+      <span className="recording-hint">{T.recording.startingHint}</span>
     </div>
   );
 }
