@@ -1,5 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { TextDecoder } from 'node:util';
+import { deflateRawSync } from 'node:zlib';
 import type { IntegrityLevel, WindowState } from '../../contracts/device.js';
 import { integrityLevelSchema } from '../../contracts/device.js';
 
@@ -139,9 +141,17 @@ export class NullWindowQuery implements WindowQueryBackend {
  * 常驻 PowerShell 宿主的内联 C#。全部为只读 Win32 调用。
  * 输出一行 JSON（`{"ready":true}` 作为就绪信号），之后按行收发。
  */
-const HOST_SCRIPT = String.raw`
+/** 宿主脚本原文；导出供真机冒烟脚本检查原始输出字节（测试也可注入假宿主）。 */
+export const HOST_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Windows PowerShell 5.1 用 -EncodedCommand 启动时，[Console]::Out 默认走 OEM/ANSI
+# 代码页（中文系统 936/GBK），Node 侧按 UTF-8 解码会把中文标题解成 U+FFFD。
+# 编码由宿主声明，客户端只按 UTF-8 解；输入同此，请求串里出现非 ASCII 也一致。
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8
+[Console]::InputEncoding = $utf8
+$OutputEncoding = $utf8
 $cs = @'
 using System;
 using System.IO;
@@ -213,7 +223,9 @@ public static class LYQuery
         foreach (char ch in s)
         {
             if (ch == '\"' || ch == '\\') b.Append('\\').Append(ch);
-            else if (ch < 0x20) b.Append("\\u").Append(((int)ch).ToString("x4"));
+            // 非 ASCII 一律转 \uXXXX：输出保持纯 ASCII，与控制台代码页彻底无关，
+            // 客户端 JSON.parse 后仍是真实字符。
+            else if (ch < 0x20 || ch > 0x7e) b.Append("\\u").Append(((int)ch).ToString("x4"));
             else b.Append(ch);
         }
         b.Append('\"');
@@ -406,6 +418,29 @@ while ($true) {
 
 const READY_TIMEOUT_MS = 20_000;
 
+/**
+ * 宿主的 `-EncodedCommand` 参数。
+ *
+ * 脚本 base64(UTF-16LE) 后约 33 KB，超过 Windows 命令行 32767 字符上限，
+ * `spawn` 直接 ENAMETOOLONG（Node 22.19 与 25 均复现），宿主根本起不来。
+ * 因此命令行只放 deflate+base64 的引导脚本（约 14 KB），真脚本在宿主内解压。
+ */
+function encodedHostCommand(script: string): string {
+  const payload = deflateRawSync(Buffer.from(script, 'utf8')).toString('base64');
+  const bootstrap = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression | Out-Null
+$b = [Convert]::FromBase64String('${payload}')
+$ms = New-Object System.IO.MemoryStream
+$ms.Write($b, 0, $b.Length)
+$ms.Position = 0
+$ds = New-Object System.IO.Compression.DeflateStream($ms, [System.IO.Compression.CompressionMode]::Decompress)
+$sr = New-Object System.IO.StreamReader($ds, [System.Text.Encoding]::UTF8, $false)
+$text = $sr.ReadToEnd()
+$sr.Dispose(); $ds.Dispose(); $ms.Dispose()
+& ([scriptblock]::Create($text))`;
+  return Buffer.from(bootstrap, 'utf16le').toString('base64');
+}
+
 type PendingRequest = {
   resolve: (value: Record<string, unknown>) => void;
   reject: (error: Error) => void;
@@ -488,12 +523,18 @@ function toFacts(raw: Record<string, unknown>): WindowFacts | null {
  * - 懒启动：首次 `query` 才 `spawn`，等待 `{"ready":true}`（含一次 `Add-Type` 编译）。
  * - 请求串行：一个 in-flight 请求；超时即销毁宿主并返回 `null`（下次重新拉起）。
  * - 输出按行解析，跳过非 JSON 行（PowerShell 可能向 stdout 写 CLIXML 进度块）。
+ * - 编码：宿主声明 UTF-8 输出（脚本开头设 `[Console]::OutputEncoding`）。某行含
+ *   U+FFFD 且原始字节非法时记一条诊断，不改变控制流。
  */
 export class Win32Query implements WindowQueryBackend {
   private host: ChildProcessWithoutNullStreams | undefined;
   private starting: Promise<boolean> | undefined;
   private decoder = new StringDecoder('utf8');
   private buffer = '';
+  /** 与 `buffer` 对齐的原始字节，只用于判定某行是否真是合法 UTF-8。 */
+  private raw: Buffer = Buffer.alloc(0);
+  private decodeIssues = 0;
+  private readonly utf8Validator = new TextDecoder('utf-8', { fatal: true });
   private readonly pending = new Map<string, PendingRequest>();
   private readyResolve: ((ok: boolean) => void) | undefined;
   private seq = 0;
@@ -506,6 +547,10 @@ export class Win32Query implements WindowQueryBackend {
       powershellPath?: string;
       /** 宿主启动失败时是否允许重试；默认 true。 */
       retryOnFailure?: boolean;
+      /** 替换内联宿主脚本（测试注入假宿主用），默认 `HOST_SCRIPT`。 */
+      hostScript?: string;
+      /** 接收宿主输出解码诊断；默认写 stderr。不影响控制流。 */
+      onDiagnostic?: (message: string) => void;
     } = {},
   ) {}
 
@@ -574,7 +619,7 @@ export class Win32Query implements WindowQueryBackend {
           '-ExecutionPolicy',
           'Bypass',
           '-EncodedCommand',
-          Buffer.from(HOST_SCRIPT, 'utf16le').toString('base64'),
+          encodedHostCommand(this.options.hostScript ?? HOST_SCRIPT),
         ],
         { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
       );
@@ -593,6 +638,8 @@ export class Win32Query implements WindowQueryBackend {
     this.readyResolve = settle;
     this.decoder = new StringDecoder('utf8');
     this.buffer = '';
+    this.raw = Buffer.alloc(0);
+    this.decodeIssues = 0;
 
     child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
     child.stderr.on('data', () => {
@@ -610,14 +657,47 @@ export class Win32Query implements WindowQueryBackend {
   }
 
   private onData(chunk: Buffer): void {
+    this.raw = this.raw.length === 0 ? chunk : Buffer.concat([this.raw, chunk]);
     this.buffer += this.decoder.write(chunk);
     let index = this.buffer.indexOf('\n');
     while (index !== -1) {
       const line = this.buffer.slice(0, index).trim();
       this.buffer = this.buffer.slice(index + 1);
+
+      // '\n' 不会出现在多字节 UTF-8 序列内部，按字节切行与按文本切行始终对齐。
+      const newlineAt = this.raw.indexOf(0x0a);
+      const rawLine = newlineAt === -1 ? this.raw : this.raw.subarray(0, newlineAt);
+      this.raw = newlineAt === -1 ? Buffer.alloc(0) : this.raw.subarray(newlineAt + 1);
+
+      // 替换字符 + 原始字节非法 = 宿主没按 UTF-8 输出（多半是代码页不匹配）。
+      // 只记诊断，不改变控制流：该行照旧尝试解析，后续行照旧处理。
+      if (line.includes('\uFFFD') && !this.isValidUtf8(rawLine)) this.reportDecodeIssue(rawLine);
       if (line.startsWith('{')) this.onLine(line);
+
       index = this.buffer.indexOf('\n');
     }
+  }
+
+  private isValidUtf8(bytes: Buffer): boolean {
+    try {
+      this.utf8Validator.decode(bytes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private reportDecodeIssue(rawLine: Buffer): void {
+    if (this.decodeIssues >= 5) return;
+    this.decodeIssues += 1;
+    const preview = rawLine.subarray(0, 120).toString('hex');
+    const message =
+      `win32-query: 宿主输出含非法 UTF-8 字节（第 ${this.decodeIssues} 次），` + `raw=${preview}`;
+    if (this.options.onDiagnostic !== undefined) {
+      this.options.onDiagnostic(message);
+      return;
+    }
+    process.stderr.write(`${message}\n`);
   }
 
   private onLine(line: string): void {
