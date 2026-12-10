@@ -45,6 +45,7 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
   "gameProfilePath": "../../../game/game-profile.json",
   "allowRoots": ["../../../game"],
   "hostIntegrity": "medium",
+  "recognizer": "maa",
   "taskGoalType": "custom",
   "goalAssertions": [
     {
@@ -71,6 +72,13 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 必填：`executable`、`gameProfilePath`、`goalAssertions`（至少一条；探索运行必须有目标
 断言）。`hostIntegrity` 缺省 `medium`；`budget` 缺省 12 步 / 600 秒 / 200k token。
 
+识别：`recognizer` 可选 `maa`（缺省）或 `none`。GUI 与 CLI `run` 走同一套识别引擎
+（Maa OCR/模板/特征/颜色）；`none` 只用于显式关闭识别，此时像素断言仍可用。缺省
+`maa` 时 OCR 模型必须就绪：模型目录缺文件会让运行在开始时失败，错误码
+`DEVICE_RECOGNITION_MODEL_MISSING`，错误 message 写明「OCR 模型缺失：<目录>」，
+不会静默降级成 `none`，也不会出现「运行成功但什么都没识别」。识别运行时的
+Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
+
 模型配置与 CLI 相同：`apiKeyFile` 是单行密钥文件；也可以走 `LINGYI_API_KEY` /
 `DEEPSEEK_API_KEY` / `.secrets/`。密钥只在主进程模型适配层读取，永不进入 IPC。
 
@@ -79,7 +87,8 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
 已接线：会话与对话投影、目标提交（`explore`）、运行事件（seq 合批 + 重放）、停止、
 运行中纠正 / 暂停 / 恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作
 逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/取消、候选审查
-（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）。
+（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、真实识别引擎
+（`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。
 
 运行控制（TRD §4.3）：
 
@@ -177,7 +186,6 @@ LINGYI_SMOKE_OUT=./smoke.json "dist-gui/win-unpacked/灵弈.exe" --smoke
 
 ## 已知缺口（不属 #27 范围）
 
-- 识别引擎仍是 `none`（`NoRecognition`）：OCR/模板/元素断言必然失败，像素断言可用。
 - 窗口选择器未接线：`capability:bind` 通道存在，但标题栏「选择窗口」没有交互；在新窗口里
   提交目标前必须已有绑定（或用调度/CLI 先绑）。真实服务的绑定与启动由组合根完成，因此
   「从零开始」的 GUI 运行需要先有 `capability.binding`。
