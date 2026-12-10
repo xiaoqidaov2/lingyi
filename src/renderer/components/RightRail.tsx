@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import type { ActivitySummary, CapabilitySnapshot, ScheduleSummary } from '../../contracts/ipc.js';
+import type { ErrorCode } from '../../contracts/errors.js';
 import type { BudgetPolicy, BudgetSnapshot } from '../../contracts/run.js';
-import { fill, T } from '../i18n/zh-CN.js';
+import { errorText, fill, T } from '../i18n/zh-CN.js';
 import { formatClock, formatCost, formatDuration } from '../format.js';
 import type { RunCardView } from '../state/stores.js';
 import { Badge, Button } from './ui.js';
@@ -18,8 +19,12 @@ export type RightRailProps = {
   budget: { policy: BudgetPolicy; snapshot: BudgetSnapshot } | undefined;
   schedules: readonly ScheduleSummary[];
   activity: ActivitySummary | undefined;
+  probing: boolean;
   pendingAuthCount: number;
   pendingSideEffectCount: number;
+  onChooseWindow: () => void;
+  onReprobe: () => void;
+  onMarkAnomaly: () => void;
   onJumpToCard: () => void;
   onManageSchedules: () => void;
 };
@@ -54,12 +59,14 @@ export function RightRail(props: RightRailProps): ReactNode {
           {props.capability?.binding === undefined ? (
             <Badge tone="warning">{T.rightRail.unbound}</Badge>
           ) : (
-            <Badge tone="accent">已绑定</Badge>
+            <Badge tone="accent">{T.rightRail.bound}</Badge>
           )}
         </div>
         <div className="section-body">
           {props.capability?.binding === undefined ? (
-            <Button variant="primary">{T.titlebar.chooseWindow}</Button>
+            <Button variant="primary" onClick={props.onChooseWindow}>
+              {T.titlebar.chooseWindow}
+            </Button>
           ) : (
             <>
               <div className="kv">
@@ -67,11 +74,21 @@ export function RightRail(props: RightRailProps): ReactNode {
                 <span>{props.capability.binding.windowTitle}</span>
               </div>
               <div className="kv">
-                <span>客户区</span>
+                <span>{T.windowPicker.clientArea}</span>
                 <span>
                   {props.capability.binding.clientArea.width}×
-                  {props.capability.binding.clientArea.height} · DPI{' '}
+                  {props.capability.binding.clientArea.height} · {T.windowPicker.dpi}{' '}
                   {props.capability.binding.dpi}
+                </span>
+              </div>
+              <div className="kv">
+                <span>{T.rightRail.probe}</span>
+                <span>
+                  {props.probing
+                    ? T.windowPicker.probing
+                    : props.capability.probe === undefined
+                      ? T.windowPicker.probeStatus.unverified
+                      : T.windowPicker.probeStatus[props.capability.probe.status]}
                 </span>
               </div>
               {props.capability.probe === undefined ? null : (
@@ -94,14 +111,31 @@ export function RightRail(props: RightRailProps): ReactNode {
                 <div className="kv">
                   <span>{T.rightRail.cache}</span>
                   <span>
-                    {props.capability.cache.hit ? '命中' : '未命中'} ·{' '}
-                    {props.capability.cache.keyHash.slice(0, 8)}
+                    {props.capability.cache.hit
+                      ? T.windowPicker.cacheHit
+                      : T.windowPicker.cacheMiss}{' '}
+                    · {props.capability.cache.keyHash.slice(0, 8)}
                   </span>
                 </div>
               )}
+              {props.capability.lastError === undefined ? null : (
+                <>
+                  <div className="kv">
+                    <span>{T.rightRail.lastError}</span>
+                    <span>{props.capability.lastError.code}</span>
+                  </div>
+                  <div className="blocker" role="alert">
+                    {errorText(props.capability.lastError.code as ErrorCode)}
+                  </div>
+                </>
+              )}
               <div className="button-row">
-                <Button>{T.rightRail.reprobe}</Button>
-                <Button variant="quiet">{T.rightRail.markAnomaly}</Button>
+                <Button onClick={props.onReprobe} disabled={props.probing}>
+                  {T.rightRail.reprobe}
+                </Button>
+                <Button variant="quiet" onClick={props.onMarkAnomaly} disabled={props.probing}>
+                  {T.rightRail.markAnomaly}
+                </Button>
               </div>
             </>
           )}
