@@ -8,11 +8,15 @@ import {
   type ReactNode,
 } from 'react';
 import type {
+  AssetSummary,
+  AssetVersionSummary,
   CandidateView,
   CapabilityEvent,
   CapabilitySnapshot,
   GoalAcceptance,
   PublishedRef,
+  RecordStatusResponse,
+  RecordStopResponse,
   RunSnapshot,
   RuntimeConfigGetResponse,
   RuntimeConfigSaveResponse,
@@ -29,12 +33,27 @@ import { EditCandidateDialog, PublishDialog, InterruptDialog } from './component
 import { RuntimeConfigDialog } from './components/RuntimeConfigDialog.js';
 import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
 import { Composer } from './components/Composer.js';
+import { RecordingBar } from './components/RecordingBar.js';
 import { RightRail } from './components/RightRail.js';
+import { WorkflowPicker } from './components/WorkflowPicker.js';
 import { WindowPicker } from './components/WindowPicker.js';
 import { errorText, fill, T } from './i18n/zh-CN.js';
 import { formatClock, formatCost } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
 import { loadInitialState, type Snapshots } from './state/initial-load.js';
+import {
+  IDLE_RECORDING,
+  recordingAfterAcceptance,
+  recordingFailure,
+  recordingFromStatus,
+  recordingStopped,
+  type RecordingState,
+} from './state/recording.js';
+import {
+  buildGoalSubmitRequest,
+  selectPublishedWorkflows,
+  type WorkflowChoice,
+} from './state/rerun-workflows.js';
 import {
   bindTargetFor,
   type WindowPickerError,
@@ -176,10 +195,26 @@ const INITIAL_WINDOW_PICKER: WindowPickerState = {
   probing: false,
 };
 
+/** 复跑选择器：列表、选中项与读取失败原因都留在界面，提交前可刷新。 */
+type WorkflowListState = {
+  readonly status: 'idle' | 'loading' | 'ready' | 'error';
+  readonly choices: readonly WorkflowChoice[];
+  readonly error: { readonly code: string; readonly message: string } | undefined;
+};
+
+const INITIAL_WORKFLOWS: WorkflowListState = {
+  status: 'idle',
+  choices: [],
+  error: undefined,
+};
+
 export function App(): ReactNode {
   const [state, dispatch] = useReducer(reduce, undefined, initialAppState);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
   const [mode, setMode] = useState<RunMode>('explore');
+  const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
+  const [workflows, setWorkflows] = useState<WorkflowListState>(INITIAL_WORKFLOWS);
+  const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowChoice | undefined>(undefined);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
@@ -221,6 +256,67 @@ export function App(): ReactNode {
   useEffect(() => {
     void refreshRuntimeConfig();
   }, [refreshRuntimeConfig]);
+
+  /** 复跑候选：先列 workflow，再用 `asset:versions` 补齐每个候选的权威哈希与状态。 */
+  const loadWorkflows = useCallback((): void => {
+    if (bridge === undefined) return;
+    setWorkflows({ status: 'loading', choices: [], error: undefined });
+    setSelectedWorkflow(undefined);
+    void (async () => {
+      const listed = await bridge.invoke('lingyi:asset:list', { kind: 'workflow' });
+      if (!listed.ok) {
+        setWorkflows({
+          status: 'error',
+          choices: [],
+          error: { code: listed.code, message: listed.message },
+        });
+        return;
+      }
+      const assets = listed.data as AssetSummary[];
+      const published = assets.filter(
+        (asset) => asset.currentVersion !== undefined && asset.currentStatus === 'published',
+      );
+      const versions: Record<string, readonly AssetVersionSummary[]> = {};
+      await Promise.all(
+        published.map(async (asset) => {
+          const rows = await bridge.invoke('lingyi:asset:versions', {
+            assetId: asset.assetId,
+          });
+          if (rows.ok) versions[asset.assetId] = rows.data as AssetVersionSummary[];
+        }),
+      );
+      setWorkflows({
+        status: 'ready',
+        choices: selectPublishedWorkflows(assets, versions),
+        error: undefined,
+      });
+    })();
+  }, [bridge]);
+
+  const changeMode = useCallback(
+    (next: RunMode): void => {
+      setMode(next);
+      if (next === 'rerun') loadWorkflows();
+    },
+    [loadWorkflows],
+  );
+
+  // 页面重开/刷新：主进程还记着的活跃录制要恢复成可停止的控制条。
+  useEffect(() => {
+    if (bridge === undefined) return;
+    let cancelled = false;
+    void (async () => {
+      const status = await bridge.invoke('lingyi:record:status', {});
+      if (cancelled || !status.ok) return;
+      const next = recordingFromStatus(status.data as RecordStatusResponse);
+      if (next.status !== 'active') return;
+      setRecording(next);
+      setMode('record');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge]);
 
   const openRuntimeConfig = useCallback((): void => {
     setRuntimeConfigOpen(true);
@@ -426,28 +522,63 @@ export function App(): ReactNode {
     (entry) => entry.sessionId === state.gui.session.currentSessionId,
   );
 
+  const rerunBlockedHint =
+    mode !== 'rerun' || selectedWorkflow !== undefined
+      ? undefined
+      : workflows.status === 'ready' && workflows.choices.length === 0
+        ? T.workflowPicker.empty
+        : T.workflowPicker.selectFirst;
+
   const submit = (text: string): void => {
-    if (bridge === undefined || text.trim().length === 0) return;
+    if (bridge === undefined) return;
+    let goalText = text.trim();
+    let workflowRef: WorkflowChoice | undefined;
+    if (mode === 'rerun') {
+      if (selectedWorkflow === undefined) return;
+      workflowRef = selectedWorkflow;
+      if (goalText.length === 0) {
+        goalText = fill(T.composer.rerunDefaultGoal, {
+          id: selectedWorkflow.assetId,
+          version: selectedWorkflow.version,
+        });
+      }
+    }
+    if (goalText.length === 0) return;
     dispatch({ kind: 'draft', text: '' });
     void (async () => {
-      const submitted = await bridge.invoke('lingyi:goal:submit', {
-        text,
-        mode,
-        ...(mode === 'explore' && snapshot.budget !== undefined
-          ? { budget: snapshot.budget.policy }
-          : {}),
-      });
+      const submitted = await bridge.invoke(
+        'lingyi:goal:submit',
+        buildGoalSubmitRequest({
+          text: goalText,
+          mode,
+          ...(mode === 'explore' && snapshot.budget !== undefined
+            ? { budget: snapshot.budget.policy }
+            : {}),
+          ...(workflowRef === undefined ? {} : { workflowRef }),
+        }),
+      );
       if (!submitted.ok) {
-        const configField =
-          submitted.code === 'CONTRACT_PARAM_INVALID' ? submitted.detail : undefined;
-        dispatch({
-          kind: 'notice',
-          severity: 'error',
-          text:
-            configField === undefined
-              ? submitted.message
-              : fill(T.notice.configInvalid, { field: configField }),
-        });
+        if (mode === 'explore') {
+          const configField =
+            submitted.code === 'CONTRACT_PARAM_INVALID' ? submitted.detail : undefined;
+          dispatch({
+            kind: 'notice',
+            severity: 'error',
+            text:
+              configField === undefined
+                ? submitted.message
+                : fill(T.notice.configInvalid, { field: configField }),
+          });
+        } else {
+          dispatch({
+            kind: 'notice',
+            severity: 'error',
+            text: fill(T.notice.submitFailedWithCode, {
+              code: submitted.code,
+              message: submitted.message,
+            }),
+          });
+        }
         return;
       }
       const acceptance = submitted.data as GoalAcceptance;
@@ -462,7 +593,27 @@ export function App(): ReactNode {
         });
         return;
       }
-      if (acceptance.runId !== undefined) {
+      if (mode === 'record') {
+        // 录制不是运行：受理结果没有 runId，录制标识与 Trace 路径来自 record:status。
+        const status = await bridge.invoke('lingyi:record:status', {});
+        if (!status.ok) {
+          dispatch({
+            kind: 'notice',
+            severity: 'error',
+            text: fill(T.notice.recordStatusFailed, {
+              code: status.code,
+              message: status.message,
+            }),
+          });
+        } else {
+          setRecording(
+            recordingAfterAcceptance(acceptance, status.data as RecordStatusResponse, {
+              goalText,
+              now: new Date().toISOString(),
+            }),
+          );
+        }
+      } else if (acceptance.runId !== undefined) {
         await bridge.invoke('lingyi:run:subscribe', {
           runId: acceptance.runId,
           fromSeq: 0,
@@ -474,6 +625,46 @@ export function App(): ReactNode {
       if (opened.ok) dispatch({ kind: 'session', view: opened.data as SessionView });
     })();
   };
+
+  /** 停止录制并等 Trace 落盘；失败保留 recordingId，控制条可重试。 */
+  const stopRecording = useCallback((): void => {
+    if (bridge === undefined) return;
+    const recordingId =
+      recording.status === 'active'
+        ? recording.recordingId
+        : recording.status === 'error'
+          ? recording.recordingId
+          : undefined;
+    if (recordingId === undefined) return;
+    if (recording.status === 'active') {
+      setRecording({ ...recording, stopping: true });
+    } else if (recording.status === 'error') {
+      setRecording({
+        status: 'active',
+        recordingId,
+        tracePath: recording.tracePath ?? '',
+        goalText: recording.goalText ?? '',
+        startedAt: recording.startedAt ?? '',
+        stopping: true,
+      });
+    }
+    void (async () => {
+      const stopped = await bridge.invoke('lingyi:record:stop', { recordingId });
+      if (!stopped.ok) {
+        setRecording((previous) =>
+          recordingFailure(previous, { code: stopped.code, message: stopped.message }),
+        );
+        return;
+      }
+      setRecording(
+        recordingStopped(
+          recordingId,
+          stopped.data as RecordStopResponse,
+          new Date().toISOString(),
+        ),
+      );
+    })();
+  }, [bridge, recording]);
 
   const sendCorrection = (text: string): void => {
     if (bridge === undefined || run === undefined || text.trim().length === 0) return;
@@ -769,15 +960,42 @@ export function App(): ReactNode {
           onOpenRuntimeConfig={openRuntimeConfig}
         />
 
+        <RecordingBar
+          state={recording}
+          onStop={stopRecording}
+          onDismiss={() => setRecording(IDLE_RECORDING)}
+        />
+
         <Composer
           mode={mode}
-          onModeChange={setMode}
+          onModeChange={changeMode}
           locked={running}
           running={running}
+          recording={recording.status === 'active'}
           unbound={snapshot.capability?.binding === undefined}
           draft={state.gui.session.draft}
           onDraft={(text) => dispatch({ kind: 'draft', text })}
           onSubmit={running ? sendCorrection : submit}
+          rerunSelected={selectedWorkflow !== undefined}
+          blockedHint={rerunBlockedHint}
+          picker={
+            mode === 'rerun' ? (
+              <WorkflowPicker
+                status={
+                  workflows.status === 'error'
+                    ? 'error'
+                    : workflows.status === 'ready'
+                      ? 'ready'
+                      : 'loading'
+                }
+                choices={workflows.choices}
+                selected={selectedWorkflow}
+                error={workflows.error}
+                onSelect={setSelectedWorkflow}
+                onRefresh={loadWorkflows}
+              />
+            ) : undefined
+          }
           budget={
             snapshot.budget === undefined
               ? undefined
