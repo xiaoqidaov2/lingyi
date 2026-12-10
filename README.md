@@ -16,8 +16,6 @@
 
 | 文档 | 内容 |
 |---|---|
-| `docs/PRD.md` | 产品需求与范围 |
-| `docs/TRD.md` | 技术设计、架构与接口 |
 | `docs/archive/` | 历史文档 |
 | `docs/PROCESS.md` | 工作流：Issue 驱动、阶段门里程碑、派活与收口约定 |
 
