@@ -121,14 +121,13 @@ in_progress   chore(release): record G4 pilot evidence for f42c177   ci   feat/g
 
 ## 7. 未关闭风险
 
-- 冷启动探测时序：游戏窗口先于主菜单出现，若立刻探测，点击拿不到状态变化，
-  运行以 `ENVIRONMENT_UNSUPPORTED` 失败。`accept:pilot` 在首次冷启动失败后等 15s
-  重跑一次并成功；产品侧应在探测前等待帧稳定或菜单就绪，这属于运行时改进项，
-  本分支未改核心探测逻辑。
-- GUI 真实执行器仍固定 `recognizer: 'none'`（`src/main/services/real-service.ts`），
-  GUI 发起的运行不会使用 OCR/模板识别；CLI 路径正常。属于 G4 已知缺口，未在本分支
-  顺手改核心接线。
-- `resources/templates/` 仍为空，模板断言在真机上不可用（OCR 断言可用）。
+- ~~冷启动探测时序~~（已修，`f978c6a`）：`window.readiness` 门在 `launched=true` 时先等
+  「整版换屏 ≥2 次 + 连续 1.5 s 变化 ≤2% + 非纯色」，再按真实几何重绑后探测；2026-12-10
+  冷启动单次跑通 `Done`（settled 10.5 s / 55 次轮询 / rebound=true / OCR passed@0.96）。
+  超时只记 `phase=timeout` 并继续探测，不当成功。
+- ~~GUI 固定 `recognizer: 'none'`~~（已修，`1a16323`）：`gui-runtime.json` 缺省 `maa`，
+  OCR 模型缺失时以 `DEVICE_RECOGNITION_MODEL_MISSING` 显式失败；端口在 finally 释放。
+- `resources/templates/` 仍为空；模板资产入口正在并入，合并后更新本节。
 - 本轮只在 Windows 11 本机做安装走查，未做 Windows 10 干净机与虚拟机验证。
 - LGPL 记录是工程检查，不替代发布前法律复核；PRD §17 最终许可证待首次公开发布前确认。
 - 上游未给出 `onnxruntime_maa.dll` / `opencv_world4_maa.dll` 的逐项构建说明。
