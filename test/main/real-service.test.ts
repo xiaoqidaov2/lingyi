@@ -7,6 +7,7 @@ import { PolicyAuthorizationGate } from '../../src/app/authorization.js';
 import type { CliPorts, CompositionResult, RecognitionSummary } from '../../src/cli/composition.js';
 import type {
   DeviceCapabilities,
+  WindowBinding,
   WindowFilter,
   WindowSummary,
 } from '../../src/contracts/device.js';
@@ -28,6 +29,7 @@ import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 import { CandidateStore } from '../../src/core/store/candidate-store.js';
 import { MockDevice } from '../../src/device/mock/mock-device.js';
+import type { RecordingOptions, RecordingResult } from '../../src/device/windows/input-recorder.js';
 import { createRouter } from '../../src/main/ipc/router.js';
 import { createGuiService } from '../../src/main/services/create-service.js';
 import { demoCandidateView } from '../../src/main/services/demo-fixtures.js';
@@ -1337,6 +1339,281 @@ test('rerun：未发布、版本不符与哈希不符都在受理前显式报错
     );
 
     assert.deepEqual(await service.listSessions(), [], 'no phantom session may be recorded');
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+/* ------------------------------------------------------------------- recording */
+
+const RECORD_BINDING: WindowBinding = {
+  bindingId: 'binding-rec',
+  hwndHex: '0x2a',
+  pid: 4242,
+  title: '未命名 - 记事本',
+  className: 'Notepad',
+  processName: 'notepad.exe',
+  clientArea: { width: 800, height: 600 },
+  dpi: 96,
+  windowMode: 'windowed',
+  minimized: false,
+  monitor: { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, primary: true },
+  boundAt: '2026-12-10T00:00:00.000Z',
+};
+
+const RECORD_CAPABILITIES: DeviceCapabilities = {
+  platform: 'windows',
+  captureModes: ['frame_pool'],
+  inputModes: ['foreground'],
+  anchoredTouchAvailability: 'unavailable',
+  anchoredTouchUnavailableReason: 'not_exposed',
+  maaFrameworkVersion: { major: 5, minor: 14, patch: 2 },
+  piVersion: '1.8.0',
+  binding: { package: '@maaxyz/maa-node', version: '5.14.2' },
+  windowsBuild: '10.0.26300',
+};
+
+/** 有空截图口的设备替身：录制装配要求 screenshot 存在，但假 recorder 不会真截。 */
+class RecordableDevice {
+  capabilities(): DeviceCapabilities {
+    return RECORD_CAPABILITIES;
+  }
+  async listWindows(): Promise<WindowSummary[]> {
+    return [];
+  }
+  async bind(): Promise<WindowBinding> {
+    return RECORD_BINDING;
+  }
+  async probeInput(): Promise<never> {
+    throw new LingyiError(ERROR.DEVICE_PROBE_FAILED, 'probe not used in recording tests');
+  }
+  cancel(): void {}
+  async dispose(): Promise<void> {}
+  async screenshot(): Promise<never> {
+    throw new Error('the fake recorder never asks for a frame');
+  }
+}
+
+type RecorderSpy = {
+  readonly created: RecordingOptions[];
+  readonly create: (options: RecordingOptions) => { record(): Promise<RecordingResult> };
+};
+
+/** 假 recorder：把 onStarted 交回调用方，stop 后按 3 步（1 点击 + 1 按键 + 1 等待）结束。 */
+function recorderSpy(): RecorderSpy {
+  const created: RecordingOptions[] = [];
+  return {
+    created,
+    create: (options) => ({
+      record: async () => {
+        created.push(options);
+        const stopped = Promise.withResolvers<void>();
+        options.onStarted?.({ stop: async () => stopped.resolve() });
+        await stopped.promise;
+        const outDir = options.outDir ?? options.dataRoot;
+        return {
+          traceId: options.traceId ?? 'rec-fake',
+          tracePath: path.join(outDir, 'trace.json'),
+          stepsPath: path.join(outDir, 'trace.jsonl'),
+          frameRoot: path.join(outDir, 'frames'),
+          steps: 3,
+          events: 5,
+          stopReason: 'stop_file',
+          stats: {
+            events: 5,
+            taps: 2,
+            keys: 1,
+            waits: 0,
+            ignoredInjected: 0,
+            ignoredPointer: 0,
+            ignoredDrags: 0,
+            ignoredModifierOnly: 0,
+            unsupportedChords: 0,
+            unmappedKeys: [],
+            droppedHeldKeys: 0,
+            droppedClicks: 0,
+            focusLost: 0,
+          },
+          goalAssertions: 1,
+          goalAssertion: undefined,
+          frames: { settled: 2, unsettled: 0 },
+        };
+      },
+    }),
+  };
+}
+
+function recordingSeams(spy: RecorderSpy): {
+  platform: 'win32';
+  createRecorder: RecorderSpy['create'];
+  gameIntegrity: () => Promise<'medium'>;
+} {
+  return {
+    platform: 'win32',
+    createRecorder: spy.create,
+    gameIntegrity: async () => 'medium',
+  };
+}
+
+test('录制：未绑定窗口时 start 显式失败，不启动钩子', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const spy = recorderSpy();
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      device: new RecordableDevice(),
+      recording: recordingSeams(spy),
+    });
+    await assert.rejects(
+      () => service.startRecording({ goalText: '没有绑定' }),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
+        assert.match(error.message, /绑定/);
+        return true;
+      },
+    );
+    assert.equal(spy.created.length, 0);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('录制：缺少 gui-runtime.json 时 start 报未接线，不返回假 recordingId', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const spy = recorderSpy();
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      device: new RecordableDevice(),
+      recording: recordingSeams(spy),
+    });
+    await assert.rejects(
+      () => service.startRecording({}),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
+        assert.equal(error.detail, 'unwired');
+        return true;
+      },
+    );
+    assert.equal(spy.created.length, 0);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('录制：start→stop 回真实步骤数，status 如实反映活跃与结束，重复 stop 幂等', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const spy = recorderSpy();
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      device: new RecordableDevice(),
+      recording: recordingSeams(spy),
+    });
+    await service.bindWindow({ gameProfileRef: config.gameProfileRef, hwndHex: '0x2a' });
+
+    const started = await service.startRecording({ goalText: '录两下' });
+    assert.equal(spy.created.length, 1);
+    assert.equal(spy.created[0]?.goal.text, '录两下');
+    assert.equal(spy.created[0]?.traceId, started.recordingId);
+    assert.equal(
+      started.tracePath,
+      path.join(dataRoot, 'recordings', started.recordingId, 'trace.json'),
+    );
+
+    const during = await service.recordingStatus({ recordingId: started.recordingId });
+    assert.deepEqual(during, {
+      active: true,
+      recordingId: started.recordingId,
+      tracePath: started.tracePath,
+    });
+    // 同时只允许一个录制：第二个钩子会和第一个抢同一个目标窗口。
+    await assert.rejects(
+      () => service.startRecording({}),
+      (error: unknown) =>
+        error instanceof LingyiError &&
+        error.code === ERROR.CONTRACT_PARAM_INVALID &&
+        /已有录制进行中/.test(error.message),
+    );
+
+    // 不带 id 时也只看真实活跃录制，不猜。
+    assert.deepEqual(await service.recordingStatus({}), {
+      active: true,
+      recordingId: started.recordingId,
+      tracePath: started.tracePath,
+    });
+
+    const stopped = await service.stopRecording({ recordingId: started.recordingId });
+    assert.deepEqual(stopped, { tracePath: started.tracePath, steps: 3, actions: 3 });
+    assert.deepEqual(await service.recordingStatus({ recordingId: started.recordingId }), {
+      active: false,
+      recordingId: started.recordingId,
+      tracePath: started.tracePath,
+    });
+    // 重复停止：同一份回执，不再驱动 recorder。
+    assert.deepEqual(await service.stopRecording({ recordingId: started.recordingId }), stopped);
+    assert.equal(spy.created.length, 1);
+
+    // 未知 id 不伪造状态，stop 也明确报错。
+    assert.deepEqual(await service.recordingStatus({ recordingId: 'rec-missing' }), {
+      active: false,
+    });
+    await assert.rejects(
+      () => service.stopRecording({ recordingId: 'rec-missing' }),
+      (error: unknown) =>
+        error instanceof LingyiError && error.code === ERROR.CONTRACT_PARAM_INVALID,
+    );
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('录制：goal:submit mode=record 不再报未接线，返回受理、无 runId、记下录制会话项', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const spy = recorderSpy();
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      device: new RecordableDevice(),
+      recording: recordingSeams(spy),
+    });
+    await service.bindWindow({ gameProfileRef: config.gameProfileRef, hwndHex: '0x2a' });
+
+    const acceptance = await service.submitGoal({ text: '录一段领取奖励', mode: 'record' });
+    assert.equal(acceptance.accepted, true);
+    assert.equal(acceptance.runId, undefined, '录制不是运行，不能编一个 runId');
+    assert.equal(acceptance.warnings?.[0]?.severity, 'info');
+    assert.match(acceptance.warnings?.[0]?.text ?? '', /停止/);
+    assert.equal(spy.created.length, 1);
+    assert.equal(spy.created[0]?.goal.text, '录一段领取奖励');
+
+    const view = await service.openSession({ sessionId: acceptance.sessionId });
+    assert.equal(view.session.mode, 'record');
+    const item = view.items.find((entry) => entry.kind === 'user_goal');
+    assert.ok(item !== undefined && item.kind === 'user_goal');
+    assert.equal(item.mode, 'record');
+    assert.equal(item.itemId, acceptance.messageId);
+
+    const active = await service.recordingStatus({});
+    assert.equal(active.active, true);
+    assert.ok(active.recordingId);
+    await service.stopRecording({ recordingId: active.recordingId });
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });

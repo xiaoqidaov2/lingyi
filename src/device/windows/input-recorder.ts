@@ -294,6 +294,8 @@ export type RecordingOptions = {
   readonly dataRoot: string;
   /** Trace、帧与 JSONL 的落地目录；缺省按 traceId 生成。 */
   readonly outDir?: string;
+  /** Trace 的 traceId 与输出目录名；主进程用它把 IPC 的 recordingId 与磁盘状态对齐。 */
+  readonly traceId?: string;
   readonly binding: WindowBinding;
   readonly gameProfileRef: GameProfileRef;
   readonly goal: { readonly text: string; readonly taskGoalType: string };
@@ -442,7 +444,7 @@ export class WindowsInputRecorder {
     });
     const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
 
-    const traceId = traceIdFor(this.clock.now());
+    const traceId = options.traceId ?? traceIdFor(this.clock.now());
     const outDir =
       options.outDir === undefined
         ? path.join(path.resolve(options.dataRoot), 'recordings', traceId)
