@@ -1,66 +1,81 @@
 /*
- * 设计令牌 — 逐项对照 docs/ui/DESIGN.md §2（v0.1，浅色首版）。
+ * 设计令牌 — 逐项对照 docs/ui/DESIGN.md §2（v0.2：深色会话栏 + 玉色强调）。
  * 语义名 + 单一色值；加 dark 值时不改组件。生产字体栈按 TRD §7.9。
  */
 
 :root {
-  /* 2.1 颜色 */
-  --bg: #f6f7f9;
-  --panel: #fbfcfd;
+  /* 2.1 主色板 */
+  --bg: #f1f4f2;
+  --panel: #fbfcfa;
   --surface: #ffffff;
-  --subtle: #f1f4f7;
-  --border: #e3e7ed;
-  --border-strong: #d2d9e2;
-  --text-1: #121820;
-  --text-2: #5a6675;
-  --text-3: #6b7785;
+  --subtle: #f2f5f3;
+  --border: #e2e8e4;
+  --border-strong: #d4dcd7;
+  --text-1: #0e1613;
+  --text-2: #56635d;
+  --text-3: #65736c;
   --accent: #0e7c6b;
-  --accent-soft: #e8f4f1;
-  --accent-border: #b9ddd6;
+  --accent-bright: #17a085;
+  --accent-soft: #e8f4ef;
+  --accent-border: #bfe0d6;
   --amber: #955700;
-  --amber-soft: #fcf3e3;
+  --amber-soft: #fbf2e1;
   --amber-border: #efd5ac;
   --red: #b42318;
   --red-soft: #fdf0ee;
   --red-border: #f0c7c2;
   --blue: #1d5fa8;
   --blue-soft: #edf3fb;
-  --ink: #1b2430;
+  --ink: #0c1513;
   --disabled-fg: #98a4b2;
   --disabled-bg: #e9edf2;
+
+  /* 2.1b 会话栏（深色） */
+  --rail-bg-top: #132019;
+  --rail-bg-bottom: #0a1310;
+  --rail-surface: #16211d;
+  --rail-border: #26352f;
+  --rail-text: #eaf1ec;
+  --rail-text-dim: #c9d6cf;
+  --rail-muted: #8fa39b;
+  --rail-faint: #7d9188;
 
   /* 2.2 字体 */
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "Cascadia Mono", Consolas, monospace;
   --fs-board: 20px;
-  --fs-title: 13.5px;
+  --fs-title: 14px;
   --fs-card-title: 12.5px;
   --fs-body: 12px;
   --fs-body-sm: 11px;
   --fs-meta: 10.5px;
   --fs-meta-sm: 10px;
   --fs-micro: 9.5px;
-  --lh-body: 1.45;
-  --lh-title: 1.2;
-  --lh-micro: 1.2;
+  --lh-body: 1.5;
+  --lh-title: 1.25;
+  --lh-micro: 1.25;
 
   /* 2.3 间距 / 圆角 / 阴影 */
   --sp-2: 2px;
   --sp-4: 4px;
+  --sp-5: 5px;
   --sp-6: 6px;
+  --sp-7: 7px;
   --sp-8: 8px;
   --sp-10: 10px;
   --sp-12: 12px;
   --sp-14: 14px;
   --sp-16: 16px;
+  --sp-18: 18px;
   --sp-20: 20px;
-  --r-badge: 3px;
-  --r-button: 5px;
-  --r-input: 7px;
-  --r-card: 9px;
-  --r-dialog: 10px;
-  --shadow-dialog: 0 8px 24px #1218201f;
-  --shadow-menu: 0 8px 20px #1218201f;
+  --r-badge: 4px;
+  --r-button: 6px;
+  --r-input: 8px;
+  --r-card: 11px;
+  --r-dialog: 12px;
+  --shadow-card: 0 8px 20px #0e16130d;
+  --shadow-dialog: 0 18px 48px #0e161333;
+  --shadow-menu: 0 10px 24px #0e161326;
 
   /* 3.1 三栏（1440×900 基准） */
   --rail-left: 280px;
@@ -70,7 +85,7 @@
   --rail-right-collapsed: 48px;
   --center-min: 560px;
   --titlebar-h: 48px;
-  --composer-h: 136px;
+  --composer-h: 128px;
 }
 
 @media (prefers-reduced-motion: reduce) {
