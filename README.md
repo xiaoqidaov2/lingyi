@@ -43,10 +43,12 @@ npm run verify   # lint + typecheck + 边界检查 + 故障矩阵 + 测试 + Dir
 | `@maaxyz/maa-node` | 5.14.2 | G0 | 设备层 MaaFramework 绑定（LGPL-3.0） |
 | `@earendil-works/pi-ai` | 1.8.0 | G3 | 模型适配层（MIT） |
 | `react` / `react-dom` | 19.3.1 | G4 | 渲染层 |
+| `@radix-ui/react-dialog` / `react-dropdown-menu` / `react-tooltip` / `react-slot` / `react-toggle-group` | 1.3.4 / 2.2.4 / 1.4.4 / 1.5.3 / 1.2.4 | G4 | shadcn/ui 基础件（Radix） |
+| `zustand` | 5.1.0 | G4 | 渲染进程状态容器 |
 | `electron` | 45.6.1 | G4 | 桌面壳（开发依赖） |
 | `electron-builder` | 26.18.0 | G4 | NSIS 打包（开发依赖） |
 
-未引入 shadcn/ui、zustand、electron-vite；界面样式与状态为手写 React + `useReducer`，构建为 `tsc -p tsconfig.json` + `scripts/build/prepare-gui.mjs` + electron-builder。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
+shadcn/ui（Radix）与 zustand 已接入；`electron-vite` 尚未接入（#56）。界面样式与状态容器为 shadcn/Radix + zustand，构建为 `tsc -p tsconfig.json` + `scripts/build/prepare-gui.mjs` + electron-builder。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
 
 ## 结构
 
