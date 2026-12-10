@@ -23,10 +23,9 @@ import type {
 import type { WorkflowRef } from '../../contracts/workflow.js';
 
 /**
- * 渲染进程状态形状（TRD §7.8）。当前由 React `useReducer` 持有类型、初始值与纯 reducer；
- * TRD §7.8 / PRD §14 指定的 zustand 未引入，偏差登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5。
- *
- * 所有跨窗口事实来自 IPC；store 不复制主进程数据成第二事实源。可选字段一律写成
+ * 渲染进程状态形状（TRD §7.8）。类型、初始值与纯 reducer 仍在本文件；应用容器是
+ * `state/gui-store.ts` 的 zustand store，`state/app-reducer.ts` 把 IPC 动作映射到这些
+ * 纯函数。所有跨窗口事实来自 IPC；store 不复制主进程数据成第二事实源。可选字段一律写成
  * `T | undefined`（显式必填）而不是 `?:`，配合 `exactOptionalPropertyTypes` 让归并函数
  * 能整体重建状态对象，不必逐个判断键是否存在。
  */

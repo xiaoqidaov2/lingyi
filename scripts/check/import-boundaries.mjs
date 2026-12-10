@@ -82,6 +82,7 @@ const RULES = {
       'class-variance-authority',
       'clsx',
       'tailwind-merge',
+      'zustand',
     ],
     nodeBuiltins: false,
     allow:

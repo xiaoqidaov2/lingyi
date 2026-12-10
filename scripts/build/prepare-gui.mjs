@@ -52,6 +52,7 @@ const VENDOR_ROOTS = [
   'class-variance-authority',
   'clsx',
   'tailwind-merge',
+  'zustand',
 ];
 
 function prelude(aliases) {
