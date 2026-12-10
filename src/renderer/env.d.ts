@@ -8,7 +8,9 @@ export type LingyiBridge = {
   invoke<C extends InvokeChannelName>(
     channel: C,
     payload: unknown,
-  ): Promise<{ ok: true; data: unknown } | { ok: false; code: string; message: string }>;
+  ): Promise<
+    { ok: true; data: unknown } | { ok: false; code: string; message: string; detail?: string }
+  >;
   on(channel: EventChannelName, listener: (payload: unknown) => void): () => void;
   channels: { invoke: readonly InvokeChannelName[]; event: readonly EventChannelName[] };
 };

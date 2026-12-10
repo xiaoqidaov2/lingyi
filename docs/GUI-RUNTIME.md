@@ -82,11 +82,54 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
 模型配置与 CLI 相同：`apiKeyFile` 是单行密钥文件；也可以走 `LINGYI_API_KEY` /
 `DEEPSEEK_API_KEY` / `.secrets/`。密钥只在主进程模型适配层读取，永不进入 IPC。
 
+## 首启配置（GUI「运行配置」）
+
+`gui-runtime.json` 不再需要手写。GUI 提供可视化编辑，入口有三处：
+
+- 标题栏「运行配置」（始终可见）；
+- 右栏「连接与能力」：文件缺失时显示警告与入口；
+- 空态：文件缺失时显示首启引导与入口。
+
+界面通过 `lingyi:runtime-config:get` 读取、`lingyi:runtime-config:save` 保存。缺文件是
+正常状态（`exists: false`、`config: null`、`error: null`）；文件存在但 JSON/字段/档案
+不可用时，`error: { code, message }` 给出结构化原因，表单仍可打开修正。
+
+表单字段（与服务端 `parseGuiRuntimeConfig` 共用同一套规则）：
+
+| 字段 | 说明 |
+|---|---|
+| `executable` | 必填；目标程序路径 |
+| `executableArgs` | 每行一个参数；空行忽略 |
+| `gameProfilePath` | 必填；游戏档案，保存前会读取并校验 |
+| `allowRoots` | 每行一个根目录；留空时按数据根 |
+| `hostIntegrity` | `untrusted` / `low` / `medium` / `high` / `system`，缺省 `medium` |
+| `recognizer` | `maa`（缺省）或 `none`；`none` 只关闭识别，像素断言仍可用 |
+| `taskGoalType` | 缺省 `custom` |
+| `goalAssertions` | 必填；JSON 数组，至少一条，保存前在表单里先解析 |
+| `model.baseUrl` / `endpointId` / `modelId` | 可选；`baseUrl` 仅接受 http(s) |
+| `model.apiKeyFile` | 只保存路径；界面与 IPC 都不读取、不显示密钥内容 |
+| `budget.maxSteps` / `maxDurationMs` / `maxTokens` | 正整数；缺省 12 步 / 600 秒 / 200k token |
+| `settleMs` | 可空；省略即不额外等待，填 0 表示显式等待 0ms |
+| `foreground` | 布尔；允许前台输入 |
+
+保存语义：
+
+1. 先按 `parseGuiRuntimeConfig` 完整校验（含读档案）；失败时**不落盘**，错误码
+   `CONTRACT_PARAM_INVALID`，`detail` 是字段名（如 `goalAssertions[0]`），界面据此指到
+   具体输入框。
+2. 校验通过后原子写 `<dataRoot>/gui-runtime.json`（同目录临时文件 + fsync + rename）；
+   用户输入的相对路径原样落盘，解析时按配置文件所在目录展开。
+3. 成功后清掉进程内配置缓存：下一次 `goal:submit` / `capability:get` / 预算读取立即使用
+   新值，**不需要重启**。保存回执显示落盘路径与时间。
+4. 取消或关闭弹窗不发请求，文件保持原样。`--demo` 模式只提供示例预填并明确拒绝保存，
+   不会创建任何真实文件。
+
 ## 已接线 / 未接线
 
 已接线：会话与对话投影、目标提交（`explore`）、运行事件（seq 合批 + 重放）、停止、
 运行中纠正 / 暂停 / 恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作
-逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/取消、候选审查
+逐项确认）、窗口能力/列表/绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取
+与原子保存、候选审查
 （`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、真实识别引擎
 （`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。
 

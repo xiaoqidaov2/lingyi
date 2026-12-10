@@ -15,6 +15,17 @@ export function formatClock(iso: string): string {
   return `${hh}:${mm}`;
 }
 
+/** 本地日期时间（保存回执等需要日期而不只是时钟的场景）。 */
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')} ${hh}:${mm}`;
+}
+
 export function formatPercent(rate: number): string {
   return `${Math.round(rate * 1000) / 10}%`;
 }

@@ -14,6 +14,8 @@ import type {
   GoalAcceptance,
   PublishedRef,
   RunSnapshot,
+  RuntimeConfigGetResponse,
+  RuntimeConfigSaveResponse,
   ScheduleSummary,
   SessionSummary,
   SessionView,
@@ -24,11 +26,12 @@ import { Badge, Button, StatusDot } from './components/ui.js';
 import { Conversation, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
 import { EditCandidateDialog, PublishDialog, InterruptDialog } from './components/Dialogs.js';
+import { RuntimeConfigDialog } from './components/RuntimeConfigDialog.js';
 import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
 import { Composer } from './components/Composer.js';
 import { RightRail } from './components/RightRail.js';
 import { WindowPicker } from './components/WindowPicker.js';
-import { fill, T } from './i18n/zh-CN.js';
+import { errorText, fill, T } from './i18n/zh-CN.js';
 import { formatClock, formatCost } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
 import { loadInitialState, type Snapshots } from './state/initial-load.js';
@@ -180,6 +183,14 @@ export function App(): ReactNode {
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
+  const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false);
+  const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfigGetResponse | undefined>(undefined);
+  const [runtimeConfigLoadError, setRuntimeConfigLoadError] = useState<string | undefined>(undefined);
+  const [runtimeConfigBusy, setRuntimeConfigBusy] = useState(false);
+  const [runtimeConfigSaveError, setRuntimeConfigSaveError] = useState<string | undefined>(undefined);
+  const [runtimeConfigSaved, setRuntimeConfigSaved] = useState<RuntimeConfigSaveResponse | undefined>(
+    undefined,
+  );
 
   const bridge = typeof window === 'undefined' ? undefined : window.lingyi;
   const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
@@ -194,6 +205,67 @@ export function App(): ReactNode {
     setSnapshot((previous) => ({ ...previous, capability: next }));
     return next;
   }, [bridge]);
+
+  const refreshRuntimeConfig = useCallback(async (): Promise<void> => {
+    if (bridge === undefined) return;
+    const got = await bridge.invoke('lingyi:runtime-config:get', {});
+    if (!got.ok) {
+      setRuntimeConfig(undefined);
+      setRuntimeConfigLoadError(fill(T.runtimeConfig.loadFailed, { message: got.message }));
+      return;
+    }
+    setRuntimeConfig(got.data as RuntimeConfigGetResponse);
+    setRuntimeConfigLoadError(undefined);
+  }, [bridge]);
+
+  useEffect(() => {
+    void refreshRuntimeConfig();
+  }, [refreshRuntimeConfig]);
+
+  const openRuntimeConfig = useCallback((): void => {
+    setRuntimeConfigOpen(true);
+    setRuntimeConfig(undefined);
+    setRuntimeConfigLoadError(undefined);
+    setRuntimeConfigSaveError(undefined);
+    setRuntimeConfigSaved(undefined);
+    void refreshRuntimeConfig();
+  }, [refreshRuntimeConfig]);
+
+  const closeRuntimeConfig = useCallback((): void => {
+    setRuntimeConfigOpen(false);
+  }, []);
+
+  const submitRuntimeConfig = useCallback(
+    (config: Record<string, unknown>): void => {
+      if (bridge === undefined) return;
+      setRuntimeConfigBusy(true);
+      setRuntimeConfigSaveError(undefined);
+      setRuntimeConfigSaved(undefined);
+      void (async () => {
+        const saved = await bridge.invoke('lingyi:runtime-config:save', { config });
+        if (!saved.ok) {
+          if (saved.detail !== undefined) {
+            setRuntimeConfigSaveError(
+              fill(T.runtimeConfig.fieldRejected, { field: saved.detail }),
+            );
+          } else if (saved.code === 'CONTRACT_PARAM_INVALID') {
+            setRuntimeConfigSaveError(T.runtimeConfig.saveRejected);
+          } else {
+            setRuntimeConfigSaveError(
+              fill(T.runtimeConfig.saveFailed, {
+                code: saved.code,
+                message: errorText(saved.code) ?? saved.message,
+              }),
+            );
+          }
+          return;
+        }
+        setRuntimeConfigSaved(saved.data as RuntimeConfigSaveResponse);
+        await refreshRuntimeConfig();
+      })().finally(() => setRuntimeConfigBusy(false));
+    },
+    [bridge, refreshRuntimeConfig],
+  );
 
   const markProbeBaseline = useCallback((): void => {
     const capability = snapshot.capability;
@@ -366,7 +438,16 @@ export function App(): ReactNode {
           : {}),
       });
       if (!submitted.ok) {
-        dispatch({ kind: 'notice', severity: 'error', text: submitted.message });
+        const configField =
+          submitted.code === 'CONTRACT_PARAM_INVALID' ? submitted.detail : undefined;
+        dispatch({
+          kind: 'notice',
+          severity: 'error',
+          text:
+            configField === undefined
+              ? submitted.message
+              : fill(T.notice.configInvalid, { field: configField }),
+        });
         return;
       }
       const acceptance = submitted.data as GoalAcceptance;
@@ -543,6 +624,7 @@ export function App(): ReactNode {
       if (intent.kind === 'escape') {
         dispatch({ kind: 'dialog', dialog: undefined });
         setScheduleOpen(false);
+        setRuntimeConfigOpen(false);
         setPicker((previous) =>
           previous.open ? { ...previous, open: false, probing: false } : previous,
         );
@@ -659,6 +741,14 @@ export function App(): ReactNode {
               ) : null}
             </button>
           )}
+          <Button
+            variant="quiet"
+            onClick={openRuntimeConfig}
+            title={T.runtimeConfig.entry}
+            ariaLabel={T.runtimeConfig.entry}
+          >
+            {T.runtimeConfig.entry}
+          </Button>
           <Button variant="quiet" ariaLabel={T.titlebar.more} title={T.titlebar.more}>
             ⋯
           </Button>
@@ -675,6 +765,8 @@ export function App(): ReactNode {
           empty={state.gui.session.items.length === 0}
           unbound={snapshot.capability?.binding === undefined}
           streamNotice={state.streamNotice}
+          runtimeConfigMissing={runtimeConfig?.exists === false}
+          onOpenRuntimeConfig={openRuntimeConfig}
         />
 
         <Composer
@@ -721,6 +813,8 @@ export function App(): ReactNode {
           setScheduleError(undefined);
           setScheduleOpen(true);
         }}
+        runtimeConfigMissing={runtimeConfig?.exists === false}
+        onOpenRuntimeConfig={openRuntimeConfig}
       />
 
       {picker.open ? (
@@ -846,6 +940,23 @@ export function App(): ReactNode {
             }
             dispatch({ kind: 'dialog', dialog: undefined });
           }}
+        />
+      ) : null}
+
+      {runtimeConfigOpen ? (
+        <RuntimeConfigDialog
+          load={runtimeConfig}
+          loadError={runtimeConfigLoadError}
+          busy={runtimeConfigBusy}
+          saveError={runtimeConfigSaveError}
+          saved={runtimeConfigSaved}
+          onReload={() => {
+            setRuntimeConfigSaveError(undefined);
+            setRuntimeConfigSaved(undefined);
+            void refreshRuntimeConfig();
+          }}
+          onClose={closeRuntimeConfig}
+          onSave={submitRuntimeConfig}
         />
       ) : null}
 

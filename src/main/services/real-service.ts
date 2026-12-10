@@ -135,13 +135,20 @@ const DEFAULT_BUDGET: BudgetPolicy = {
 
 export const RUNTIME_CONFIG_FILE = 'gui-runtime.json';
 
+/**
+ * 配置校验错误统一带 `detail: <字段名>`：渲染层据此把服务端拒绝定位到具体输入框，
+ * 同时保留中文 message 给日志与 CLI。缺文件的 `unwired` 是唯一例外（路由会透传文案）。
+ */
+function configFieldError(key: string, message: string): LingyiError {
+  return new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `gui-runtime.json: ${message}`, {
+    detail: key,
+  });
+}
+
 function requireString(source: Record<string, unknown>, key: string): string {
   const value = source[key];
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      `gui-runtime.json: ${key} must be a non-empty string`,
-    );
+    throw configFieldError(key, `${key} 必须是非空字符串`);
   }
   return value.trim();
 }
@@ -150,10 +157,7 @@ function optionalString(source: Record<string, unknown>, key: string): string | 
   const value = source[key];
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      `gui-runtime.json: ${key} must be a string`,
-    );
+    throw configFieldError(key, `${key} 必须是字符串`);
   }
   return value.trim();
 }
@@ -162,10 +166,7 @@ function optionalStringArray(source: Record<string, unknown>, key: string): read
   const value = source[key];
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      `gui-runtime.json: ${key} must be a string array`,
-    );
+    throw configFieldError(key, `${key} 必须是字符串数组`);
   }
   return value as string[];
 }
@@ -175,35 +176,20 @@ function resolveFrom(base: string, value: string): string {
 }
 
 /**
- * 读取并校验运行配置。文件缺失、字段缺失与档案不合法都在这里显式失败；
+ * 校验并解析运行配置对象（不含文件读取），供 `loadGuiRuntimeConfig` 与首启配置界面共用。
+ *
+ * 相对路径按 `dataRoot`（即配置文件所在目录）解析；字段缺失与档案不合法都显式失败，
  * 不在调用点补默认值来「让它跑起来」。
  */
-export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntimeConfig> {
-  const file = path.join(dataRoot, RUNTIME_CONFIG_FILE);
-  let text: string;
-  try {
-    text = await readFile(file, 'utf8');
-  } catch (cause) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      '未接线：缺少 gui-runtime.json。GUI 真实运行需要 executable、gameProfilePath 与 model 配置，详见 docs/GUI-RUNTIME.md。',
-      { cause, detail: 'unwired' },
-    );
+export async function parseGuiRuntimeConfig(
+  source: unknown,
+  dataRoot: string,
+): Promise<GuiRuntimeConfig> {
+  if (!isRecord(source)) {
+    throw configFieldError('<root>', '必须是对象');
   }
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch (cause) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
-      cause,
-    });
-  }
-  if (!isRecord(raw)) {
-    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 必须是对象');
-  }
-
-  const base = path.dirname(file);
+  const raw = source;
+  const base = dataRoot;
   const executable = resolveFrom(base, requireString(raw, 'executable'));
   const gameProfilePath = resolveFrom(base, requireString(raw, 'gameProfilePath'));
   const allowRoots = optionalStringArray(raw, 'allowRoots').map((root) => resolveFrom(base, root));
@@ -211,9 +197,9 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
   const hostIntegrityRaw = optionalString(raw, 'hostIntegrity') ?? 'medium';
   const hostIntegrity = INTEGRITY_LEVELS.find((level) => level === hostIntegrityRaw);
   if (hostIntegrity === undefined) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      `gui-runtime.json: hostIntegrity must be one of ${INTEGRITY_LEVELS.join('|')}`,
+    throw configFieldError(
+      'hostIntegrity',
+      `hostIntegrity 必须是 ${INTEGRITY_LEVELS.join('|')} 之一`,
     );
   }
 
@@ -224,25 +210,22 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
   } else if (recognizerRaw === 'maa' || recognizerRaw === 'none') {
     recognizer = recognizerRaw;
   } else {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      `gui-runtime.json: recognizer must be one of maa|none (got ${JSON.stringify(recognizerRaw)})`,
+    throw configFieldError(
+      'recognizer',
+      `recognizer 必须是 maa|none 之一（收到 ${JSON.stringify(recognizerRaw)}）`,
     );
   }
 
   const assertionsRaw = raw.goalAssertions;
   if (!Array.isArray(assertionsRaw) || assertionsRaw.length === 0) {
-    throw new LingyiError(
-      ERROR.CONTRACT_PARAM_INVALID,
-      'gui-runtime.json: goalAssertions must be a non-empty array (a run needs a goal check)',
-    );
+    throw configFieldError('goalAssertions', 'goalAssertions 必须是非空数组（运行需要目标断言）');
   }
   const goalAssertions: Assertion[] = assertionsRaw.map((entry, index) => {
     const parsed = assertionSchema.safeParse(entry);
     if (!parsed.success) {
-      throw new LingyiError(
-        ERROR.CONTRACT_PARAM_INVALID,
-        `gui-runtime.json: goalAssertions[${index}] is not a valid assertion: ${parsed.error.issues
+      throw configFieldError(
+        `goalAssertions[${index}]`,
+        `goalAssertions[${index}] 不是合法断言：${parsed.error.issues
           .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
           .join('; ')}`,
       );
@@ -256,10 +239,7 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
     const value = budgetSource[key];
     if (value === undefined) return fallback;
     if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-      throw new LingyiError(
-        ERROR.CONTRACT_PARAM_INVALID,
-        `gui-runtime.json: budget.${key} must be a positive integer`,
-      );
+      throw configFieldError(`budget.${key}`, `budget.${key} 必须是正整数`);
     }
     return value;
   };
@@ -286,7 +266,16 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
       : { apiKeyFile: resolveFrom(base, optionalString(modelSource, 'apiKeyFile') as string) }),
   };
 
-  const profile = await readGameProfile(gameProfilePath);
+  let profile: GameProfile;
+  try {
+    profile = await readGameProfile(gameProfilePath);
+  } catch (cause) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      `gui-runtime.json: gameProfilePath 无法读取或不是合法档案：${gameProfilePath}`,
+      { cause, detail: 'gameProfilePath' },
+    );
+  }
   const foreground = raw.foreground === true;
   const settleRaw = raw.settleMs;
   const settleMs =
@@ -295,10 +284,7 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
       : typeof settleRaw === 'number' && Number.isInteger(settleRaw) && settleRaw >= 0
         ? settleRaw
         : (() => {
-            throw new LingyiError(
-              ERROR.CONTRACT_PARAM_INVALID,
-              'gui-runtime.json: settleMs must be a non-negative integer',
-            );
+            throw configFieldError('settleMs', 'settleMs 必须是非负整数');
           })();
 
   return {
@@ -318,6 +304,68 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
     profile,
     gameProfileRef: gameProfileRefOf(profile),
     probeTargets: profile.probeTargets ?? [],
+  };
+}
+
+/** 读文件并委托 `parseGuiRuntimeConfig`；缺文件保留可操作的「未接线」文案。 */
+export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntimeConfig> {
+  const file = path.join(dataRoot, RUNTIME_CONFIG_FILE);
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (cause) {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      '未接线：缺少 gui-runtime.json。请在标题栏「运行配置」中填写 executable、gameProfilePath 与目标断言，详见 docs/GUI-RUNTIME.md。',
+      { cause, detail: 'unwired' },
+    );
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (cause) {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
+      cause,
+      detail: '<root>',
+    });
+  }
+  return parseGuiRuntimeConfig(raw, dataRoot);
+}
+
+/**
+ * 配置文档：界面可回填的字段集合（不含档案解析产物与数据根）。
+ * 路径均为解析后的绝对路径；`model.apiKeyFile` 只回路径，绝不读取密钥内容。
+ */
+export type GuiRuntimeConfigDocument = {
+  executable: string;
+  executableArgs: readonly string[];
+  gameProfilePath: string;
+  allowRoots: readonly string[];
+  hostIntegrity: IntegrityLevel;
+  recognizer: RecognizerChoice;
+  taskGoalType: string;
+  goalAssertions: readonly Assertion[];
+  model: CliModelOptions;
+  budget: BudgetPolicy;
+  settleMs?: number;
+  foreground: boolean;
+};
+
+export function runtimeConfigDocumentOf(config: GuiRuntimeConfig): GuiRuntimeConfigDocument {
+  return {
+    executable: config.executable,
+    executableArgs: [...config.executableArgs],
+    gameProfilePath: config.gameProfilePath,
+    allowRoots: [...config.allowRoots],
+    hostIntegrity: config.hostIntegrity,
+    recognizer: config.recognizer,
+    taskGoalType: config.taskGoalType,
+    goalAssertions: [...config.goalAssertions],
+    model: { ...config.model },
+    budget: { ...config.budget },
+    ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
+    foreground: config.foreground,
   };
 }
 
@@ -1619,6 +1667,76 @@ export class RealGuiService implements GuiService {
     }
 
     return { runs, succeeded, failed, stopped, modelCalls, tokens, costUsd: cost };
+  }
+
+  /* ------------------------------------------------------------ runtime config */
+
+  /**
+   * 读取配置供界面回填。缺文件是首次启动的正常状态；文件存在但不可用时把结构化
+   * 原因放在 `error` 里返回，不让渲染进程靠捕获异常判断字段。
+   */
+  async getRuntimeConfig(): Promise<InvokeResponseOf<'lingyi:runtime-config:get'>> {
+    const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
+    let text: string;
+    try {
+      text = await readFile(file, 'utf8');
+    } catch (cause) {
+      if (isErrnoCode(cause, 'ENOENT')) {
+        return { path: file, exists: false, config: null, error: null };
+      }
+      return {
+        path: file,
+        exists: true,
+        config: null,
+        error: { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 无法读取' },
+      };
+    }
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return {
+        path: file,
+        exists: true,
+        config: null,
+        error: { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 不是合法 JSON' },
+      };
+    }
+
+    try {
+      const parsed = await parseGuiRuntimeConfig(raw, this.dataRoot);
+      return {
+        path: file,
+        exists: true,
+        config: runtimeConfigDocumentOf(parsed),
+        error: null,
+      };
+    } catch (error) {
+      return {
+        path: file,
+        exists: true,
+        config: null,
+        error:
+          error instanceof LingyiError
+            ? { code: error.code, message: error.message }
+            : { code: ERROR.CONTRACT_PARAM_INVALID, message: 'gui-runtime.json 无法解析' },
+      };
+    }
+  }
+
+  /**
+   * 校验后原子保存（临时文件 + fsync + rename）。校验失败时不触碰磁盘；成功后清掉
+   * 配置缓存，下一次提交目标/能力读取立即拿到新值，无需重启。
+   */
+  async saveRuntimeConfig(
+    payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
+  ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
+    await parseGuiRuntimeConfig(payload.config, this.dataRoot);
+    const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
+    await writeFileAtomic(file, `${JSON.stringify(payload.config, null, 2)}\n`);
+    this.configPromise = undefined;
+    return { path: file, savedAt: this.nowIso() };
   }
 
   /* ------------------------------------------------------------------ internals */

@@ -927,12 +927,61 @@ select {
   color: var(--text-2);
 }
 
-.field input {
+.field input,
+.field textarea,
+.field select {
   border: 1px solid var(--border-strong);
   border-radius: var(--r-input);
   background: var(--surface);
   padding: var(--sp-6) var(--sp-8);
   font-size: var(--fs-body-sm);
+  font-family: inherit;
+}
+
+.field textarea {
+  resize: vertical;
+  font-family: var(--font-mono);
+  line-height: 1.45;
+}
+
+.field-error {
+  color: var(--red);
+  font-size: var(--fs-meta);
+}
+
+.field-hint {
+  color: var(--text-3);
+  font-size: var(--fs-meta);
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-8);
+}
+
+.field-check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--sp-8);
+}
+
+.field-check input[type="checkbox"] {
+  margin-top: 3px;
+}
+
+.runtime-config-path {
+  display: flex;
+  gap: var(--sp-8);
+  align-items: baseline;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+
+.runtime-config-path code {
+  font-family: var(--font-mono);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
 }
 
 .schedule-list {

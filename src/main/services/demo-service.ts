@@ -259,6 +259,25 @@ export class DemoGuiService implements GuiService {
     return demoActivity;
   }
 
+  /**
+   * 演示只给出可评审的预填值，声明 `exists: false`；不会创建或读取任何真实
+   * `gui-runtime.json`，保存也明确拒绝，避免把演示当成已经完成首启配置。
+   */
+  getRuntimeConfig(): InvokeResponseOf<'lingyi:runtime-config:get'> {
+    return {
+      path: 'demo/gui-runtime.json',
+      exists: false,
+      config: demoRuntimeConfig,
+      error: null,
+    };
+  }
+
+  async saveRuntimeConfig(
+    _payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
+  ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入 gui-runtime.json');
+  }
+
   /** 授权卡与运行卡的状态由事件流驱动；测试与手工评审用只读快照。 */
   debugState(): {
     authStatus: 'pending' | 'approved' | 'denied' | 'invalid';
@@ -325,6 +344,34 @@ export class DemoGuiService implements GuiService {
     };
   }
 }
+
+/** 运行配置表单的演示预填值；路径与数值都是示例，界面会标注示例来源。 */
+export const demoRuntimeConfig: Record<string, unknown> = {
+  executable: 'C:/Games/SlayTheSpire2/SlayTheSpire2.exe',
+  executableArgs: [],
+  gameProfilePath: 'C:/LingYi/game-profile.json',
+  allowRoots: ['C:/Games/SlayTheSpire2'],
+  hostIntegrity: 'medium',
+  recognizer: 'maa',
+  taskGoalType: 'custom',
+  goalAssertions: [
+    {
+      kind: 'pixel',
+      mode: 'point',
+      color: '#7b1b15',
+      region: { x: 0, y: 0, width: 1, height: 1 },
+      point: { x: 0.05, y: 0.2 },
+    },
+  ],
+  model: {
+    baseUrl: 'https://api.deepseek.com',
+    modelId: 'auto',
+    apiKeyFile: 'C:/LingYi/model-key.txt',
+  },
+  budget: { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 },
+  settleMs: 0,
+  foreground: false,
+};
 
 /** 事件脚本的公开只读视图，供测试断言「哪条事件驱动哪张卡」。 */
 export function demoEventScript(): readonly RunEvent[] {

@@ -281,6 +281,92 @@ export const T = {
     collapse: '折叠右栏',
     expand: '展开右栏',
   },
+  runtimeConfig: {
+    title: '运行配置',
+    subtitle:
+      'GUI 真实运行读取数据根下的 gui-runtime.json。相对路径按该文件所在目录解析；密钥只写文件路径，不读取也不显示内容。保存后立即生效，无需重启。',
+    entry: '运行配置',
+    pathLabel: '配置文件',
+    loading: '正在读取运行配置…',
+    loadFailed: '运行配置读取失败：{message}',
+    missingTitle: '尚未创建 gui-runtime.json',
+    missingBody: '填写必填项并保存即可开始真实运行；取消不会改动任何文件。',
+    rightRailHint: '缺少 gui-runtime.json，真实运行与探测不可用。',
+    parseError: '当前文件不可用：{message}',
+    errorCode: '错误码 {code}',
+    saved: '已保存：{path}（{time}）',
+    saveFailed: '保存失败（{code}）：{message}',
+    saveRejected: '保存被拒绝：配置未通过服务端校验，文件未改动。',
+    fieldRejected: '保存被拒绝：字段 {field} 未通过服务端校验，文件未改动。',
+    cancel: '取消',
+    reload: '重新读取',
+    save: '保存配置',
+    saving: '保存中…',
+    sections: {
+      target: '目标程序',
+      recognition: '识别与目标断言',
+      model: '模型（只写密钥路径）',
+      budget: '预算与运行',
+    },
+    fields: {
+      executable: '可执行文件',
+      executableArgs: '启动参数（每行一个）',
+      gameProfilePath: '游戏档案路径',
+      allowRoots: '允许访问的根目录（每行一个）',
+      hostIntegrity: '宿主完整性',
+      recognizer: '识别引擎',
+      taskGoalType: '目标类型',
+      goalAssertions: '目标断言（JSON 数组，至少一条）',
+      baseUrl: '模型 Base URL',
+      endpointId: '模型接入点',
+      modelId: '模型 ID',
+      apiKeyFile: '密钥文件路径',
+      maxSteps: '最大步数',
+      maxDurationMs: '最长时长（毫秒）',
+      maxTokens: 'Token 上限',
+      settleMs: '动作后等待（毫秒）',
+      foreground: '允许前台输入',
+    },
+    placeholders: {
+      executable: '例如 C:/Games/SlayTheSpire2/SlayTheSpire2.exe',
+      executableArgs: '例如 --windowed',
+      gameProfilePath: '例如 C:/LingYi/game-profile.json',
+      allowRoots: '留空则只允许数据根目录',
+      taskGoalType: 'custom',
+      goalAssertions: '[\n  { "kind": "pixel", "mode": "point", "color": "#7b1b15", ... }\n]',
+      baseUrl: 'https://api.deepseek.com',
+      endpointId: 'local-endpoint',
+      modelId: 'auto',
+      apiKeyFile: '例如 C:/LingYi/model-key.txt',
+    },
+    hints: {
+      allowRoots: '相对路径按 gui-runtime.json 所在目录解析。',
+      apiKeyFile: '只保存路径；保存与读取都不会打开该文件。',
+      settleMs: '留空表示不额外等待；必须是 0 或正整数。',
+      foreground: '勾选表示允许前台输入；仅在你确认前台授权时使用。',
+      required: '必填。',
+    },
+    hostIntegrity: {
+      untrusted: '不可信',
+      low: '低',
+      medium: '中',
+      high: '高',
+      system: '系统',
+    },
+    recognizerOptions: {
+      maa: 'Maa（OCR / 模板 / 颜色）',
+      none: '关闭识别（仅像素断言）',
+    },
+    errors: {
+      executable: '请填写可执行文件路径',
+      gameProfilePath: '请填写游戏档案路径',
+      goalAssertionsJson: '目标断言必须是合法 JSON',
+      goalAssertionsEmpty: '目标断言必须是非空 JSON 数组',
+      positiveInteger: '必须是正整数',
+      settleMs: '必须是非负整数',
+      modelUrl: '模型 Base URL 必须以 http:// 或 https:// 开头',
+    },
+  },
   scheduleDialog: {
     title: '定时任务',
     subtitle: '按本地 cron 触发；列表为空表示真实没有任务。',
@@ -342,6 +428,7 @@ export const T = {
     goalRejected: '目标未被接受',
     goalRejectedWithCode: '目标未被接受（{code}）',
     badResponse: '主进程返回了不合法的响应',
+    configInvalid: '运行配置未通过校验：字段 {field}。请点击「运行配置」修改后重试。',
   },
 } as const;
 
@@ -364,6 +451,8 @@ export const DYNAMIC_KEYS = [
   'scheduleResults',
   'windowPicker.probeStatus',
   'windowPicker.windowModes',
+  'runtimeConfig.hostIntegrity',
+  'runtimeConfig.recognizerOptions',
 ] as const;
 
 /** 错误码 → 中文句子（只覆盖界面会显示的原因码，其余给出统一兜底）。 */
@@ -383,13 +472,16 @@ export const ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   TRACE_INSUFFICIENT: 'Trace 证据不足，无法编译',
   CANDIDATE_INVALID: 'Candidate 未通过校验',
   RUN_RESUME_BLOCKED: '存在待确认副作用，不能恢复',
+  STORE_ATOMIC_WRITE_FAILED: '配置文件写入失败，原文件未改动',
   STORE_CHECKSUM_MISMATCH: '本地记录校验失败，请打开日志',
   STORE_VERSION_NOT_FOUND: '找不到该版本，请刷新',
   IPC_INTERNAL_ERROR: '主进程内部错误，请打开日志',
 };
 
-export function errorText(code: ErrorCode | undefined): string | undefined {
-  return code === undefined ? undefined : (ERROR_TEXT[code] ?? `运行出错（${code}）`);
+export function errorText(code: ErrorCode | string | undefined): string | undefined {
+  if (code === undefined) return undefined;
+  const known = (ERROR_TEXT as Partial<Record<string, string>>)[code];
+  return known ?? `运行出错（${code}）`;
 }
 
 /** 极简模板填充：`{name}` 占位，缺失键保留原样以便测试发现漏填。 */

@@ -508,6 +508,43 @@ export const activitySummarySchema = z.strictObject({
 });
 export type ActivitySummary = z.infer<typeof activitySummarySchema>;
 
+/* ------------------------------------------------------------- runtime config */
+
+/**
+ * `<dataRoot>/gui-runtime.json` 的界面通道（首启配置）。
+ *
+ * `config` 故意保持宽松：真正字段校验在服务层复用 `parseGuiRuntimeConfig`，界面
+ * 只负责展示与回填。`error` 是文件存在但不可用时的结构化原因，不影响读取通道本身
+ * 成功返回——缺文件是首次启动的正常状态（`exists: false, error: null`）。
+ */
+export const runtimeConfigDocumentSchema = z.record(z.string(), z.unknown());
+export type RuntimeConfigDocument = z.infer<typeof runtimeConfigDocumentSchema>;
+
+export const runtimeConfigIssueSchema = z.strictObject({
+  code: errorCodeSchema,
+  message: z.string().min(1),
+});
+export type RuntimeConfigIssue = z.infer<typeof runtimeConfigIssueSchema>;
+
+export const runtimeConfigGetResponseSchema = z.strictObject({
+  path: z.string().min(1),
+  exists: z.boolean(),
+  config: runtimeConfigDocumentSchema.nullable(),
+  error: runtimeConfigIssueSchema.nullable(),
+});
+export type RuntimeConfigGetResponse = z.infer<typeof runtimeConfigGetResponseSchema>;
+
+export const runtimeConfigSaveRequestSchema = z.strictObject({
+  config: runtimeConfigDocumentSchema,
+});
+export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
+
+export const runtimeConfigSaveResponseSchema = z.strictObject({
+  path: z.string().min(1),
+  savedAt: z.iso.datetime(),
+});
+export type RuntimeConfigSaveResponse = z.infer<typeof runtimeConfigSaveResponseSchema>;
+
 /* ------------------------------------------------------------------- session */
 
 export const sessionViewSchema = z.strictObject({
@@ -611,6 +648,11 @@ export const IPC_INVOKE_CHANNELS = {
     response: voidResponse,
   },
   'lingyi:activity:today': { request: emptyRequest, response: activitySummarySchema },
+  'lingyi:runtime-config:get': { request: emptyRequest, response: runtimeConfigGetResponseSchema },
+  'lingyi:runtime-config:save': {
+    request: runtimeConfigSaveRequestSchema,
+    response: runtimeConfigSaveResponseSchema,
+  },
 } as const;
 
 /** event 通道：只允许主进程 → 渲染进程。 */
@@ -632,7 +674,7 @@ export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannel
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
 const CHANNEL_NAME_PATTERN =
-  /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity):[a-z][A-Za-z]*$/;
+  /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity|runtime-config):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);
