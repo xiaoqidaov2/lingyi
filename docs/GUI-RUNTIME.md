@@ -111,7 +111,7 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
   全部确认、无阻塞项且资产版本内容哈希一致时发布，发布审计由资产库写入。
 - 会话重开（`session:open`）返回审查库里的全部候选；运行中还会带上 `activeRun` 快照。
 
-显式「未接线」（返回 `IPC_INTERNAL_ERROR`，`detail: "unwired"`）：
+显式「未接线」（返回契约错误 `CONTRACT_PARAM_INVALID`，`detail: "unwired"`，中文说明原样返回到渲染层）：
 
 | 通道 | 原因 |
 |---|---|

@@ -836,6 +836,7 @@ test('缺少 gui-runtime.json：提交目标报「未接线」，不返回假受
       (error: unknown) => {
         assert.ok(error instanceof LingyiError);
         assert.match(error.message, /未接线/);
+        assert.equal(error.detail, 'unwired');
         return true;
       },
     );

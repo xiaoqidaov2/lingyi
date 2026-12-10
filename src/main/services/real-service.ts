@@ -187,7 +187,7 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
     throw new LingyiError(
       ERROR.CONTRACT_PARAM_INVALID,
       '未接线：缺少 gui-runtime.json。GUI 真实运行需要 executable、gameProfilePath 与 model 配置，详见 docs/GUI-RUNTIME.md。',
-      { cause },
+      { cause, detail: 'unwired' },
     );
   }
 
@@ -832,6 +832,7 @@ export class RealGuiService implements GuiService {
       throw new LingyiError(
         ERROR.CONTRACT_PARAM_INVALID,
         '未接线：录制与复跑模式尚未接入组合根（当前 runLoop 只装配 explore）',
+        { detail: 'unwired' },
       );
     }
 
