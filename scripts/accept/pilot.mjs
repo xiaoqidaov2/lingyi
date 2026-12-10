@@ -22,6 +22,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -370,6 +371,79 @@ function readTraceRecords(file) {
     .map((line) => JSON.parse(line));
 }
 
+const GAME_KILL_ROUNDS = 3;
+const GAME_EXIT_TIMEOUT_MS = 20_000;
+const GAME_RESTART_SETTLE_MS = 3_000;
+
+/** 进程名列表走 CSV：不受系统语言影响（中文 tasklist 的上表头和提示行都不解析）。 */
+async function gameProcessIds(exeName) {
+  const listed = await run('tasklist', ['/FI', `IMAGENAME eq ${exeName}`, '/FO', 'CSV', '/NH'], {
+    timeoutMs: 20_000,
+  });
+  const pids = [];
+  for (const line of listed.stdout.split(/\r?\n/)) {
+    const match = /^"([^"]+)","(\d+)"/.exec(line.trim());
+    if (match !== null && match[1].toLowerCase() === exeName.toLowerCase()) {
+      pids.push(Number(match[2]));
+    }
+  }
+  return pids;
+}
+
+async function waitForGameExit(exeName, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if ((await gameProcessIds(exeName)).length === 0) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+/**
+ * 冷启动重试必须先把游戏退回已知状态。残留进程会让 CLI 复用上一次的窗口
+ * （launched=false、readiness 不跑），继续点在上一次留下的界面上，必然失败。
+ * 杀进程有上限；退不掉就如实报出来，绝不能把「已有窗口」当成冷启动。
+ */
+async function stopGame(exeName, label) {
+  let pids = await gameProcessIds(exeName);
+  if (pids.length === 0) return { wasRunning: false, gone: true, pids: [] };
+  console.log(`[pilot] ${label}: terminating ${exeName} pid=${pids.join(',')} for a cold start`);
+  for (let round = 1; round <= GAME_KILL_ROUNDS; round += 1) {
+    const killed = await run('taskkill', ['/IM', exeName, '/F', '/T'], { timeoutMs: 20_000 });
+    if (await waitForGameExit(exeName, GAME_EXIT_TIMEOUT_MS)) {
+      return { wasRunning: true, gone: true, pids };
+    }
+    pids = await gameProcessIds(exeName);
+    console.log(
+      `[pilot] ${label}: ${exeName} still running (pid=${pids.join(',') || '?'}) after kill round ${round} exit=${killed.exitCode}; retrying`,
+    );
+  }
+  return { wasRunning: true, gone: false, pids };
+}
+
+/** 每次尝试都留一行可核对的结构化记录（runId/reason/launched/readiness），失败也在。 */
+function logAttempt(attemptNumber, result, exitCode, timedOut) {
+  const detail = {
+    attempt: attemptNumber,
+    runId: result.runId ?? null,
+    terminal: result.terminal ?? null,
+    reason: result.reason ?? null,
+    errorCode: result.errorCode ?? null,
+    launched: result.launched ?? null,
+    readiness: result.readiness ?? null,
+    exitCode,
+    timedOut,
+  };
+  console.log(
+    `[pilot] attempt ${attemptNumber}: runId=${detail.runId ?? '?'} launched=${detail.launched ?? '?'} readiness=${detail.readiness ?? '?'} terminal=${detail.terminal ?? '?'} reason=${detail.reason ?? '?'} exit=${exitCode}${timedOut ? ' timedOut' : ''}`,
+  );
+  appendFileSync(
+    path.join(REPORT_DIR, 'attempts.jsonl'),
+    `${JSON.stringify({ at: new Date().toISOString(), ...detail })}\n`,
+    'utf8',
+  );
+}
+
 async function checkLive() {
   if (SKIP_LIVE) {
     skip('live.reference-run', '--skip-live: real game run not executed');
@@ -469,19 +543,38 @@ async function checkLive() {
 
   /**
    * 冷启动时窗口先出现、菜单还没加载，探测点击拿不到状态变化。
-   * 第一次失败且确实是游戏自己启动的，就等菜单加载后重跑一次；
+   * 第一次失败且确实是游戏自己启动的，就把游戏重启到干净状态再跑一次；
    * 第二次仍失败才是真失败。
    */
   let live;
   let result = {};
   let attempt = 0;
-  let pilotLaunchedGame = false;
+  let coldStartBlocked;
+  const gameProcess = path.basename(gameExe);
+  rmSync(path.join(REPORT_DIR, 'attempts.jsonl'), { force: true });
+
   for (attempt = 1; attempt <= 2; attempt += 1) {
+    // 每次尝试都必须从「游戏没在跑」开始，否则 CLI 会绑定上一次留下的窗口：
+    // launched=false、readiness 不跑，探测点在上一次改过的界面上。
+    const cleared = await stopGame(
+      gameProcess,
+      attempt === 1 ? 'pre-run' : `before attempt ${attempt}`,
+    );
+    if (!cleared.gone) {
+      coldStartBlocked = `${gameProcess} still running (pid=${cleared.pids.join(',') || '?'}) after ${GAME_KILL_ROUNDS} kill round(s); refusing to bind a stale window`;
+      console.error(`[pilot] ${coldStartBlocked}`);
+      break;
+    }
+    if (cleared.wasRunning) {
+      // 单实例锁和句柄要一点时间才放干净。
+      await new Promise((resolve) => setTimeout(resolve, GAME_RESTART_SETTLE_MS));
+    }
+
     const runRoot = path.join(DATA_ROOT, `attempt-${attempt}`);
     rmSync(runRoot, { recursive: true, force: true });
     mkdirSync(runRoot, { recursive: true });
     const traceOut = path.join(runRoot, 'trace.jsonl');
-    console.log(`[pilot] live run ${attempt}/2: ${path.basename(gameExe)} (maa, model auto)`);
+    console.log(`[pilot] live run ${attempt}/2: ${gameProcess} (maa, model auto)`);
     live = await run(process.execPath, buildArgs(runRoot, traceOut), {
       timeoutMs: LIVE_TIMEOUT_MS,
       echo: false,
@@ -489,7 +582,7 @@ async function checkLive() {
     result = parseResultBlock(live.stdout);
     const tail = `${live.stdout}\n${live.stderr}`.trim().split(/\r?\n/).slice(-25).join('\n');
     console.log(tail);
-    if (result.launched === 'true') pilotLaunchedGame = true;
+    logAttempt(attempt, result, live.exitCode, live.timedOut === true);
     const coldStartFailure =
       result.terminal === 'Failed' &&
       result.launched === 'true' &&
@@ -497,20 +590,26 @@ async function checkLive() {
         `${result.reason ?? ''}${result.errorCode ?? ''}`,
       );
     if (result.terminal === 'Done' || !coldStartFailure || live.timedOut) break;
-    console.log('[pilot] cold launch: window was not ready for the probe; retrying after 15s');
-    await new Promise((resolve) => setTimeout(resolve, 15_000));
+    console.log('[pilot] cold launch: window was not ready for the probe; restarting the game');
   }
 
   const steps = Number.parseInt(result.steps ?? '', 10);
   const modelCalls = Number.parseInt(result.modelCalls ?? '', 10);
-  const attemptNote = attempt > 1 ? ` (attempt ${attempt} after cold-launch warmup)` : '';
+  const attemptNote = attempt > 1 ? ` (attempt ${attempt})` : '';
+  const coldStartNote = `launched=${result.launched ?? '?'} readiness=${result.readiness ?? '?'}`;
+  // 门要的是真冷启动：绑定旧窗口跑出来的 Done 不算数。
+  const coldStarted = result.launched === 'true';
 
-  if (result.terminal === 'Done' && live.exitCode === 0) {
-    pass('live.terminal', `Done in ${steps} step(s), ${modelCalls} model call(s)${attemptNote}`);
+  if (result.terminal === 'Done' && live?.exitCode === 0 && coldStarted) {
+    pass(
+      'live.terminal',
+      `Done in ${steps} step(s), ${modelCalls} model call(s)${attemptNote}; ${coldStartNote}`,
+    );
   } else {
+    const blocked = coldStartBlocked === undefined ? '' : `; ${coldStartBlocked}`;
     fail(
       'live.terminal',
-      `terminal=${result.terminal ?? '?'} exit=${live.exitCode} reason=${result.reason ?? '?'}`,
+      `terminal=${result.terminal ?? '?'} exit=${live?.exitCode ?? '?'} reason=${result.reason ?? '?'} launched=${result.launched ?? '?'} readiness=${result.readiness ?? '?'}${blocked}`,
     );
   }
 
@@ -588,7 +687,7 @@ async function checkLive() {
   const summary = {
     gameExe,
     attempts: attempt,
-    exitCode: live.exitCode,
+    exitCode: live?.exitCode ?? null,
     result,
     frames: frames.length,
   };
@@ -598,9 +697,9 @@ async function checkLive() {
     'utf8',
   );
 
-  if (!KEEP_GAME && live.exitCode === 0 && pilotLaunchedGame) {
-    // 只清理本次运行自己启动的游戏；用户原本开着的窗口不动。
-    await run('taskkill', ['/IM', 'SlayTheSpire2.exe', '/F'], { timeoutMs: 15_000 });
+  if (!KEEP_GAME) {
+    // 验收要的是冷启动：留着一个跑过的游戏，下一次就会绑定旧窗口。
+    await stopGame(gameProcess, 'cleanup');
   }
 }
 
