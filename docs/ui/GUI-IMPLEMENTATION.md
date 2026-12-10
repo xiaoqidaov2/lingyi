@@ -84,7 +84,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 ## 4. IPC 与安全
 
-- 通道：`IPC_INVOKE_CHANNELS` 26 条全部注册（另有 2 条事件通道），注册函数由 `main.ts` 传 `ipcMain.handle`；`CHANNEL_METHOD` 的类型保证每个通道都有服务落点。
+- 通道：`IPC_INVOKE_CHANNELS` 31 条全部注册（另有 2 条事件通道），注册函数由 `main.ts` 传 `ipcMain.handle`；`CHANNEL_METHOD` 的类型保证每个通道都有服务落点。
 - 入口：`validateInvokeRequest()`（通道白名单 + `ipcRequestSchema` + 通道 request schema）；出口：`validateInvokeResponse()`（`ipcResultSchema` + response schema）。
 - 失败一律回契约错误信封；异常只记主进程日志，响应里不带堆栈（NFR-06）。
 - preload：`contextIsolation: true`、`sandbox: true`；不暴露 `ipcRenderer`；通道清单用 type-only 的通道名做双向穷尽检查，契约增删通道会编译失败。
