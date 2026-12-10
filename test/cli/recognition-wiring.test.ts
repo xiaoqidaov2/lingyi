@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
@@ -8,6 +10,7 @@ import {
   NoRecognition,
   type RecognitionSummary,
   type RecognizerRuntime,
+  resolveRecognitionDirs,
 } from '../../src/cli/composition.js';
 import { parseArgs } from '../../src/cli/run.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
@@ -179,4 +182,64 @@ test('the dry-run recognition section prints directories, readiness and both cho
     ).map((entry) => [entry.label, entry.value]),
   );
   assert.match(missing.get('ocr') ?? '', /^MISSING — .*rec\.onnx/);
+});
+
+test('a data-root templates directory wins over the cwd default when it exists', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  try {
+    await mkdir(join(root, 'templates'));
+    assert.equal(
+      resolveRecognitionDirs({ dataRoot: root }).templatesDir,
+      join(root, 'templates'),
+      'an existing <dataRoot>/templates must be used',
+    );
+    assert.equal(
+      resolveRecognitionDirs({ dataRoot: root, templatesDir: 'assets/templates' }).templatesDir,
+      resolve('assets/templates'),
+      'an explicit templatesDir must still win',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a data root without a templates directory keeps the cwd default', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  try {
+    assert.equal(
+      resolveRecognitionDirs({ dataRoot: root }).templatesDir,
+      resolve(process.cwd(), 'resources', 'templates'),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('createRecognizer forwards the resolved data-root directory to the runtime factory', async () => {
+  const previous = process.env.LINGYI_OCR_MODELS;
+  delete process.env.LINGYI_OCR_MODELS;
+  const root = await mkdtemp(join(tmpdir(), 'lingyi-recognition-'));
+  const calls: { templatesDir: string; ocrModelDir: string }[] = [];
+  try {
+    await mkdir(join(root, 'templates'));
+    const created = await createRecognizer('maa', {
+      dataRoot: root,
+      runtimeFactory: async (options) => {
+        calls.push(options);
+        return { ...fakeRuntime([]), templatesDir: options.templatesDir };
+      },
+    });
+    assert.deepEqual(calls, [
+      {
+        templatesDir: join(root, 'templates'),
+        ocrModelDir: resolve(process.cwd(), 'resources', 'maa', 'ocr'),
+      },
+    ]);
+    assert.equal(created.summary.templatesDir, join(root, 'templates'));
+    created.dispose();
+  } finally {
+    if (previous === undefined) delete process.env.LINGYI_OCR_MODELS;
+    else process.env.LINGYI_OCR_MODELS = previous;
+    await rm(root, { recursive: true, force: true });
+  }
 });

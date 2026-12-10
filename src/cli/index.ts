@@ -7,11 +7,13 @@ import { type Trace, traceSchema } from '../contracts/trace.js';
 import { compile } from '../core/compiler/compile.js';
 import { AssetStore } from '../core/store/asset-store.js';
 import { exportPackage, importPackage } from '../core/store/package-io.js';
+import { type TemplateRegion, TemplateStore } from '../core/store/template-store.js';
 
 /**
  * `lingyi` CLI 入口（PRD §3.1、TRD §8.10 LY-11）。
  *
- * 八个命令：`run`、`compile`、`list`、`publish`、`rollback`、`review`、`export`、`import`。
+ * 命令：`run`、`compile`、`list`、`publish`、`rollback`、`review`、`export`、`import`、
+ * `template`（模板资产的增删查与裁剪）。
  * 退出码只有 0（成功）与 1（失败）；失败先打印错误码，再打印可读原因。
  *
  * `run` 需要组合根（Issue #25）把设备、模型、观察与授权接起来。本入口不复制那套
@@ -62,6 +64,10 @@ const USAGE = `lingyi — 本地资产生命周期
   lingyi review <candidateId> --approve|--reject [--reviewer <id>] [--runs <n> --pass-rate <p>] [--reason <text>] [--ack-dangerous <stepId,...>]
   lingyi export <id> <version> --out <file>
   lingyi import <file>
+  lingyi template add --id <id> --file <png> [--root <dir>]
+  lingyi template crop --id <id> --frame <png> --region x,y,w,h [--root <dir>]
+  lingyi template list [--root <dir>]
+  lingyi template remove --id <id> [--root <dir>]
 
 全局:
   --root <dir>   数据根，默认 $LINGYI_DATA_ROOT 或当前目录
@@ -458,6 +464,65 @@ async function commandImport(positionals: string[], store: AssetStore, io: CliIO
   return 0;
 }
 
+function parseTemplateRegion(raw: string): TemplateRegion {
+  const parts = raw.split(',').map((part) => part.trim());
+  if (parts.length !== 4) {
+    throw new UsageError(`--region must be x,y,width,height, got ${raw}`);
+  }
+  const [x, y, width, height] = parts.map(Number);
+  if (
+    x === undefined ||
+    y === undefined ||
+    width === undefined ||
+    height === undefined ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    !Number.isInteger(width) ||
+    !Number.isInteger(height)
+  ) {
+    throw new UsageError(`--region must be four integers x,y,width,height, got ${raw}`);
+  }
+  return { x, y, width, height };
+}
+
+/** `lingyi template …`：模板落在 `<dataRoot>/templates/<id>.png`，即设备层注册的目录。 */
+async function commandTemplate(
+  positionals: string[],
+  flags: Flags,
+  root: string,
+  io: CliIO,
+): Promise<number> {
+  const store = new TemplateStore(root);
+  const [action] = positionals;
+  switch (action) {
+    case 'add': {
+      const id = requireFlag(flags, 'id');
+      const file = requireFlag(flags, 'file');
+      const png = new Uint8Array(await readFile(file));
+      io.out(JSON.stringify(await store.add({ id, png }), null, 2));
+      return 0;
+    }
+    case 'crop': {
+      const id = requireFlag(flags, 'id');
+      const frameFile = requireFlag(flags, 'frame');
+      const region = parseTemplateRegion(requireFlag(flags, 'region'));
+      const framePng = new Uint8Array(await readFile(frameFile));
+      io.out(JSON.stringify(await store.addCrop({ id, framePng, region }), null, 2));
+      return 0;
+    }
+    case 'list':
+      io.out(JSON.stringify(await store.list(), null, 2));
+      return 0;
+    case 'remove': {
+      const id = requireFlag(flags, 'id');
+      io.out(JSON.stringify(await store.remove(id), null, 2));
+      return 0;
+    }
+    default:
+      throw new UsageError('用法: lingyi template add|crop|list|remove ...');
+  }
+}
+
 /* ---------------------------------------------------------------------- main */
 
 export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
@@ -516,6 +581,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps = {}): Promi
         return await commandExport(parsed.positionals, parsed.flags, store, io);
       case 'import':
         return await commandImport(parsed.positionals, store, io);
+      case 'template':
+        return await commandTemplate(parsed.positionals, parsed.flags, root, io);
       default:
         io.err(`未知命令: ${parsed.command}`);
         io.err(USAGE);

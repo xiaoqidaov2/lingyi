@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -364,6 +364,8 @@ export type RecognizerRuntimeFactory = (options: {
 }) => Promise<RecognizerRuntime>;
 
 export type CreateRecognizerOptions = {
+  /** 数据根；模板目录优先取 `<dataRoot>/templates`（存在时）。 */
+  readonly dataRoot?: string;
   readonly templatesDir?: string;
   readonly ocrModelDir?: string;
   /** 测试注入假运行时；缺省加载真实 Maa 运行时（会加载原生模块）。 */
@@ -395,15 +397,26 @@ export type RecognitionStatusLine = {
 };
 
 /**
- * 模板根默认 `<cwd>/resources/templates`；OCR 模型目录优先 `LINGYI_OCR_MODELS`，
- * 否则 `<cwd>/resources/maa/ocr`。两者都按 cwd 解析成绝对路径后交给运行时。
+ * 模板根优先级：显式选项 > `<dataRoot>/templates`（目录存在时）> `<cwd>/resources/templates`。
+ * 数据根模板让 GUI/打包场景（cwd 不可写）也能加载用户模板；目录不存在时保持旧默认。
+ * OCR 模型目录优先 `LINGYI_OCR_MODELS`，否则 `<cwd>/resources/maa/ocr`。
+ * 两者都按绝对路径交给运行时。
  */
 export function resolveRecognitionDirs(
-  options: { readonly templatesDir?: string; readonly ocrModelDir?: string } = {},
+  options: {
+    readonly templatesDir?: string;
+    readonly ocrModelDir?: string;
+    readonly dataRoot?: string;
+  } = {},
 ): { readonly templatesDir: string; readonly ocrModelDir: string } {
-  const templatesDir = resolve(
-    options.templatesDir ?? join(process.cwd(), 'resources', 'templates'),
-  );
+  const dataTemplates =
+    options.dataRoot === undefined ? undefined : resolve(options.dataRoot, 'templates');
+  const templatesDir =
+    options.templatesDir !== undefined
+      ? resolve(options.templatesDir)
+      : dataTemplates !== undefined && existsSync(dataTemplates)
+        ? dataTemplates
+        : resolve(join(process.cwd(), 'resources', 'templates'));
   const configured = options.ocrModelDir ?? process.env.LINGYI_OCR_MODELS?.trim();
   const ocrModelDir = resolve(
     configured !== undefined && configured.length > 0
@@ -524,7 +537,7 @@ export type CliPortsOptions = {
   readonly gameProfileRef: GameProfileRef;
   /** 缺省 `maa`；`none` 只给测试或显式关闭识别。 */
   readonly recognizer?: RecognizerChoice;
-  /** 覆盖默认 `<cwd>/resources/templates`。 */
+  /** 覆盖数据根模板目录与默认 `<cwd>/resources/templates`。 */
   readonly templatesDir?: string;
   /** 覆盖 `LINGYI_OCR_MODELS` 与默认 `<cwd>/resources/maa/ocr`。 */
   readonly ocrModelDir?: string;
@@ -597,6 +610,7 @@ function noModelPort(): ModelPort {
 export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts> {
   const recognizerChoice: RecognizerChoice = options.recognizer ?? 'maa';
   const recognition = await createRecognizer(recognizerChoice, {
+    dataRoot: options.dataRoot,
     ...(options.templatesDir === undefined ? {} : { templatesDir: options.templatesDir }),
     ...(options.ocrModelDir === undefined ? {} : { ocrModelDir: options.ocrModelDir }),
     ...(options.recognitionRuntimeFactory === undefined
