@@ -53,6 +53,7 @@ import type {
 } from '../core/loop/ports.js';
 import { MemoryProbeCacheStore, type ProbeCacheStore } from '../core/probe/cache.js';
 import { type SkillRunSelection, selectSkillForRun } from '../core/skill/runtime.js';
+import { FileArtifactStore } from '../core/trace/artifact-store.js';
 import { FileCheckpointStore } from '../core/trace/checkpoint.js';
 import { FileFrameStore } from '../core/trace/frame-store.js';
 import {
@@ -436,6 +437,7 @@ export async function runComposition(args: {
     device: ports.device,
     observer: runtime.observer,
     host: ports.host,
+    artifacts: new FileArtifactStore(config.dataRoot),
     hostPolicy: { allowedRoots: [...config.allowRoots] },
     ...(replay === undefined ? {} : { replay }),
   };

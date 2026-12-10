@@ -56,6 +56,16 @@ function anchorOf(action: AgentAction): string {
       return `输入：读文件 ${action.path}`;
     case 'writeFile':
       return `输入：写文件 ${action.path}`;
+    case 'applyPatch':
+      return `输入：补丁 ${action.path}`;
+    case 'deletePath':
+      return `输入：删除 ${action.path}`;
+    case 'movePath':
+      return `输入：移动 ${action.from} -> ${action.to}`;
+    case 'makeDir':
+      return `输入：新建目录 ${action.path}`;
+    case 'searchFiles':
+      return `输入：搜索 ${action.path}`;
     case 'listDir':
       return `输入：列目录 ${action.path}`;
     case 'osClick':
@@ -104,6 +114,21 @@ export function describeAction(action: AgentAction, stepId: string): ActionDescr
       break;
     case 'writeFile':
       label = '写文件';
+      break;
+    case 'applyPatch':
+      label = '修改文件';
+      break;
+    case 'deletePath':
+      label = '删除文件';
+      break;
+    case 'movePath':
+      label = '移动文件';
+      break;
+    case 'makeDir':
+      label = '新建目录';
+      break;
+    case 'searchFiles':
+      label = '搜索文件';
       break;
     case 'listDir':
       label = '列目录';

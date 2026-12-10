@@ -7,7 +7,7 @@ import type {
   WindowState,
 } from '../../contracts/device.js';
 import { ERROR, type ErrorCode, LingyiError } from '../../contracts/errors.js';
-import type { HostPolicy, HostPort } from '../../contracts/host.js';
+import type { FileReadResult, HostPolicy, HostPort } from '../../contracts/host.js';
 import type {
   ActOutput,
   AgentAction,
@@ -18,6 +18,7 @@ import type {
   OcrHit,
   SkillLayer,
   ToolName,
+  ToolResult,
   TrajectoryStep,
   Usage,
 } from '../../contracts/model.js';
@@ -50,7 +51,7 @@ import type { LoopControlChannel, StepCancelRequest } from './control.js';
 import { checkPathFence, checkShellCommand } from './host-guard.js';
 import { ledgerDigest, sha256, stableStringify } from './integrity.js';
 import { NoProgressDetector } from './no-progress.js';
-import type { LoopPorts, ProbeOutcome, WindowStateQuery } from './ports.js';
+import type { ArtifactStore, LoopPorts, ProbeOutcome, WindowStateQuery } from './ports.js';
 import {
   isTerminalState,
   nextState,
@@ -58,6 +59,17 @@ import {
   type RunTrigger,
   type TransitionContext,
 } from './state.js';
+import {
+  briefOf,
+  formatDeleteResult,
+  formatListDirResult,
+  formatMakeDirResult,
+  formatMoveResult,
+  formatPatchResult,
+  formatReadResult,
+  formatSearchResult,
+  formatShellResult,
+} from './tool-result.js';
 
 /**
  * Agent loop (TRD §4.1–§4.10A). Every state change goes through `nextState()`;
@@ -119,6 +131,8 @@ export type LoopDependencies = {
   observer: ObservationPort;
   /** 通用执行端口（TRD §5.13）；未注入时 host 动作在护栏被拒，不会静默成功。 */
   host?: HostPort;
+  /** Full tool output store; the model only receives a bounded excerpt. */
+  artifacts?: ArtifactStore;
   /** 通用执行层的允许根；未声明时文件动作 fail-closed。 */
   hostPolicy?: Pick<HostPolicy, 'allowedRoots'>;
   /** Read-only window query; defaults to `device.queryWindowState()`. */
@@ -203,6 +217,8 @@ type DispatchOutcome =
   | { kind: 'sent'; dispatchMs: number }
   | { kind: 'unknown'; dispatchMs: number }
   | { kind: 'failed'; code: ErrorCode; dispatchMs: number }
+  /** A host tool raised a recoverable error; the result is fed back to the model. */
+  | { kind: 'tool_failed'; code: ErrorCode; dispatchMs: number }
   /** cancelStep ended a wait before any input left the process (boundary B). */
   | { kind: 'cancelled'; dispatchMs: number };
 
@@ -352,6 +368,10 @@ const INPUT_ACTION_KINDS: Readonly<Record<string, true>> = {
   launchApp: true,
   shell: true,
   writeFile: true,
+  applyPatch: true,
+  deletePath: true,
+  movePath: true,
+  makeDir: true,
   osClick: true,
   osKey: true,
   clipboardWrite: true,
@@ -366,6 +386,11 @@ const HOST_ACTION_FLOOR: Record<string, SideEffectLevel> = {
   shell: 'dangerous',
   readFile: 'readOnly',
   writeFile: 'dangerous',
+  applyPatch: 'dangerous',
+  deletePath: 'dangerous',
+  movePath: 'dangerous',
+  makeDir: 'reversible',
+  searchFiles: 'readOnly',
   listDir: 'readOnly',
   osClick: 'reversible',
   osKey: 'reversible',
@@ -488,6 +513,11 @@ function toRecordedAction(action: AgentAction, rejected: boolean): RecordedActio
     case 'shell':
     case 'readFile':
     case 'writeFile':
+    case 'applyPatch':
+    case 'deletePath':
+    case 'movePath':
+    case 'makeDir':
+    case 'searchFiles':
     case 'listDir':
     case 'osClick':
     case 'osKey':
@@ -800,108 +830,325 @@ export async function runLoop(
       : { foregroundConsent: request.foregroundConsent }),
   });
 
-  // 通用执行层没有帧可看，模型只能从轨迹摘要里拿回命令输出与文件内容。
-  // 摘要走既有的 TrajectoryStep.brief 通道，不新增契约字段。
+  // 通用执行层没有帧可看：完整结果落 artifact，模型只拿到尾部保留的摘要，
+  // 摘要同时作为 TrajectoryStep.brief 的一行。读取按 path+mtime+size 命中缓存。
   let lastHostSummary: string | undefined;
+  let lastToolResult: ToolResult | undefined;
+  const readCache = new Map<string, { result: FileReadResult; tool: ToolResult }>();
 
-  const dispatchHost = async (action: AgentAction): Promise<void> => {
+  type HostOutcome = {
+    ok: boolean;
+    summary: string;
+    truncated?: boolean;
+    /** Text (readFile/clipboard) or a JSON-serializable payload written to the artifact. */
+    full?: string | Record<string, unknown>;
+    artifact?: ToolResult['artifact'];
+    errorCode?: ErrorCode;
+    cached?: boolean;
+    cacheStepId?: string;
+  };
+
+  const publishToolResult = async (
+    action: AgentAction,
+    outcome: HostOutcome,
+  ): Promise<ToolResult> => {
+    let artifact = outcome.artifact;
+    if (artifact === undefined && deps.artifacts !== undefined && outcome.full !== undefined) {
+      const content =
+        typeof outcome.full === 'string' ? outcome.full : JSON.stringify(outcome.full, null, 2);
+      if (content.length > 0) {
+        artifact = await deps.artifacts.put({
+          runId,
+          stepId,
+          name: `${action.kind}.${typeof outcome.full === 'string' ? 'txt' : 'json'}`,
+          content,
+        });
+      }
+    }
+    lastToolResult = {
+      stepId,
+      actionKind: action.kind,
+      ok: outcome.ok,
+      summary: outcome.summary,
+      truncated: outcome.truncated ?? false,
+      ...(artifact === undefined ? {} : { artifact }),
+      ...(outcome.cached === true ? { cached: true } : {}),
+      ...(outcome.cacheStepId === undefined ? {} : { cacheStepId: outcome.cacheStepId }),
+      ...(outcome.errorCode === undefined ? {} : { errorCode: outcome.errorCode }),
+    };
+    lastHostSummary = briefOf(outcome.summary);
+    return lastToolResult;
+  };
+
+  const cacheKeyOf = (action: Extract<AgentAction, { kind: 'readFile' }>): string =>
+    JSON.stringify([
+      action.path,
+      action.offset ?? null,
+      action.limit ?? null,
+      action.maxBytes ?? null,
+    ]);
+
+  const dispatchHost = async (
+    action: AgentAction,
+  ): Promise<{ ok: true } | { ok: false; code: ErrorCode }> => {
     const host = deps.host;
     if (host === undefined) {
       throw new LingyiError(ERROR.DEVICE_INPUT_UNAVAILABLE, 'host port is not wired');
     }
-    switch (action.kind) {
-      case 'launchApp': {
-        const result = await raceAbort(
-          host.launch({
-            executable: action.executable,
-            ...(action.args === undefined ? {} : { args: action.args }),
-            ...(action.cwd === undefined ? {} : { cwd: action.cwd }),
-          }),
-          signal,
-        );
-        lastHostSummary = `launched ${result.executable} pid=${result.pid ?? 'unknown'}`;
-        return;
+    try {
+      switch (action.kind) {
+        case 'launchApp': {
+          const result = await raceAbort(
+            host.launch({
+              executable: action.executable,
+              ...(action.args === undefined ? {} : { args: action.args }),
+              ...(action.cwd === undefined ? {} : { cwd: action.cwd }),
+            }),
+            signal,
+          );
+          await publishToolResult(action, {
+            ok: true,
+            summary: `launched ${result.executable} pid=${result.pid ?? 'unknown'}`,
+          });
+          return { ok: true };
+        }
+        case 'shell': {
+          const result = await raceAbort(
+            host.runShell({
+              command: action.command,
+              ...(action.cwd === undefined ? {} : { cwd: action.cwd }),
+              ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
+            }),
+            signal,
+          );
+          readCache.clear();
+          const formatted = formatShellResult(result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+            full: { command: action.command, ...result },
+          });
+          return { ok: true };
+        }
+        case 'readFile': {
+          const key = cacheKeyOf(action);
+          const cached = readCache.get(key);
+          if (cached !== undefined) {
+            try {
+              const stat = await raceAbort(host.statPath({ path: action.path }), signal);
+              if (stat.mtimeMs === cached.result.mtimeMs && stat.size === cached.result.size) {
+                const summary = `cache hit: ${action.path} unchanged since ${cached.tool.stepId} (${stat.size}B, ${stat.mtimeMs}ms mtime); full result at ${cached.tool.artifact?.relPath ?? 'the earlier step'}`;
+                lastToolResult = {
+                  stepId,
+                  actionKind: action.kind,
+                  ok: true,
+                  summary,
+                  truncated: cached.tool.truncated,
+                  ...(cached.tool.artifact === undefined ? {} : { artifact: cached.tool.artifact }),
+                  cached: true,
+                  cacheStepId: cached.tool.stepId,
+                };
+                lastHostSummary = briefOf(summary);
+                return { ok: true };
+              }
+            } catch (error) {
+              if (isAbort(error, signal)) throw error;
+            }
+            readCache.delete(key);
+          }
+          const result = await raceAbort(
+            host.readFile({
+              path: action.path,
+              ...(action.maxBytes === undefined ? {} : { maxBytes: action.maxBytes }),
+              ...(action.offset === undefined ? {} : { offset: action.offset }),
+              ...(action.limit === undefined ? {} : { limit: action.limit }),
+            }),
+            signal,
+          );
+          const formatted = formatReadResult(action.path, result);
+          const tool = await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+            full: result.content,
+          });
+          readCache.set(key, { result, tool });
+          return { ok: true };
+        }
+        case 'writeFile': {
+          await raceAbort(
+            host.writeFile({
+              path: action.path,
+              content: action.content,
+              ...(action.encoding === undefined ? {} : { encoding: action.encoding }),
+            }),
+            signal,
+          );
+          readCache.clear();
+          await publishToolResult(action, {
+            ok: true,
+            summary: `wrote ${action.path} (${Buffer.byteLength(action.content, 'utf8')}B)`,
+          });
+          return { ok: true };
+        }
+        case 'applyPatch': {
+          const result = await raceAbort(
+            host.applyPatch({
+              path: action.path,
+              oldText: action.oldText,
+              newText: action.newText,
+              ...(action.replaceAll === undefined ? {} : { replaceAll: action.replaceAll }),
+            }),
+            signal,
+          );
+          readCache.clear();
+          const formatted = formatPatchResult(result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+            full: {
+              ...result,
+              oldTextBytes: action.oldText.length,
+              newTextBytes: action.newText.length,
+            },
+          });
+          return { ok: true };
+        }
+        case 'deletePath': {
+          const result = await raceAbort(host.deletePath({ path: action.path }), signal);
+          readCache.clear();
+          const formatted = formatDeleteResult(result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+          });
+          return { ok: true };
+        }
+        case 'movePath': {
+          const result = await raceAbort(
+            host.movePath({ from: action.from, to: action.to }),
+            signal,
+          );
+          readCache.clear();
+          const formatted = formatMoveResult(result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+          });
+          return { ok: true };
+        }
+        case 'makeDir': {
+          const result = await raceAbort(host.makeDir({ path: action.path }), signal);
+          readCache.clear();
+          const formatted = formatMakeDirResult(result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+          });
+          return { ok: true };
+        }
+        case 'searchFiles': {
+          const result = await raceAbort(
+            host.searchFiles({
+              path: action.path,
+              ...(action.glob === undefined ? {} : { glob: action.glob }),
+              ...(action.pattern === undefined ? {} : { pattern: action.pattern }),
+              ...(action.maxResults === undefined ? {} : { maxResults: action.maxResults }),
+            }),
+            signal,
+          );
+          const formatted = formatSearchResult(result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+            full: { query: action, ...result },
+          });
+          return { ok: true };
+        }
+        case 'listDir': {
+          const result = await raceAbort(
+            host.listDir({
+              path: action.path,
+              ...(action.maxEntries === undefined ? {} : { maxEntries: action.maxEntries }),
+            }),
+            signal,
+          );
+          const formatted = formatListDirResult(action.path, result);
+          await publishToolResult(action, {
+            ok: true,
+            summary: formatted.text,
+            truncated: formatted.truncated,
+            full: { path: action.path, ...result },
+          });
+          return { ok: true };
+        }
+        case 'osClick': {
+          await raceAbort(
+            host.osClick({
+              x: action.x,
+              y: action.y,
+              ...(action.button === undefined ? {} : { button: action.button }),
+            }),
+            signal,
+          );
+          await publishToolResult(action, {
+            ok: true,
+            summary: `clicked ${action.x},${action.y}`,
+          });
+          return { ok: true };
+        }
+        case 'osKey': {
+          await raceAbort(host.osKey({ keys: action.keys }), signal);
+          await publishToolResult(action, {
+            ok: true,
+            summary: `keys=${action.keys.join('+')}`,
+          });
+          return { ok: true };
+        }
+        case 'clipboardRead': {
+          const text = await raceAbort(host.clipboardRead(), signal);
+          await publishToolResult(action, {
+            ok: true,
+            summary: `clipboard ${text.length} chars:\n${text.slice(-2000)}`,
+            truncated: text.length > 2000,
+            ...(text.length === 0 ? {} : { full: text }),
+          });
+          return { ok: true };
+        }
+        case 'clipboardWrite': {
+          await raceAbort(host.clipboardWrite({ text: action.text }), signal);
+          await publishToolResult(action, {
+            ok: true,
+            summary: `clipboard written ${action.text.length} chars`,
+          });
+          return { ok: true };
+        }
+        default:
+          return { ok: true };
       }
-      case 'shell': {
-        const result = await raceAbort(
-          host.runShell({
-            command: action.command,
-            ...(action.cwd === undefined ? {} : { cwd: action.cwd }),
-            ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
-          }),
-          signal,
-        );
-        const flags = [
-          result.timedOut ? 'timeout' : undefined,
-          result.truncated ? 'truncated' : undefined,
-        ].filter((value) => value !== undefined);
-        lastHostSummary = `exit=${result.exitCode ?? 'killed'}${flags.length === 0 ? '' : ` (${flags.join(', ')})`} stdout=${truncateText(result.stdout, 400)} stderr=${truncateText(result.stderr, 200)}`;
-        return;
-      }
-      case 'readFile': {
-        const result = await raceAbort(
-          host.readFile({
-            path: action.path,
-            ...(action.maxBytes === undefined ? {} : { maxBytes: action.maxBytes }),
-          }),
-          signal,
-        );
-        lastHostSummary = `read ${result.bytes}B${result.truncated ? ' (truncated)' : ''}: ${truncateText(result.content, 800)}`;
-        return;
-      }
-      case 'writeFile': {
-        await raceAbort(
-          host.writeFile({
-            path: action.path,
-            content: action.content,
-            ...(action.encoding === undefined ? {} : { encoding: action.encoding }),
-          }),
-          signal,
-        );
-        lastHostSummary = `wrote ${action.path}`;
-        return;
-      }
-      case 'listDir': {
-        const result = await raceAbort(
-          host.listDir({
-            path: action.path,
-            ...(action.maxEntries === undefined ? {} : { maxEntries: action.maxEntries }),
-          }),
-          signal,
-        );
-        const names = result.entries.map((entry) => `${entry.kind}:${entry.name}`).join(', ');
-        lastHostSummary = `${result.entries.length} entries${result.truncated ? ' (truncated)' : ''}: ${truncateText(names, 800)}`;
-        return;
-      }
-      case 'osClick': {
-        await raceAbort(
-          host.osClick({
-            x: action.x,
-            y: action.y,
-            ...(action.button === undefined ? {} : { button: action.button }),
-          }),
-          signal,
-        );
-        lastHostSummary = `clicked ${action.x},${action.y}`;
-        return;
-      }
-      case 'osKey': {
-        await raceAbort(host.osKey({ keys: action.keys }), signal);
-        lastHostSummary = `keys=${action.keys.join('+')}`;
-        return;
-      }
-      case 'clipboardRead': {
-        const text = await raceAbort(host.clipboardRead(), signal);
-        lastHostSummary = `clipboard ${text.length} chars: ${truncateText(text, 400)}`;
-        return;
-      }
-      case 'clipboardWrite': {
-        await raceAbort(host.clipboardWrite({ text: action.text }), signal);
-        lastHostSummary = `clipboard written ${action.text.length} chars`;
-        return;
-      }
-      default:
-        return;
+    } catch (error) {
+      if (isAbort(error, signal)) throw error;
+      const code = codeOf(error) ?? ERROR.DEVICE_INPUT_UNAVAILABLE;
+      const message = messageOf(error);
+      await publishToolResult(action, {
+        ok: false,
+        summary: `${action.kind} failed (${code}): ${message}`,
+        full: {
+          error: {
+            code,
+            message,
+            detail: error instanceof LingyiError ? error.detail : undefined,
+          },
+        },
+        errorCode: code,
+      });
+      return { ok: false, code };
     }
   };
 
@@ -910,16 +1157,6 @@ export async function runLoop(
     point: RelPoint | undefined,
     probe: ProbeOutcome,
   ): Promise<InputDispatchResult> => {
-    if (HOST_ACTION_FLOOR[action.kind] !== undefined) {
-      await dispatchHost(action);
-      return {
-        mode: probe.inputMode,
-        dispatched: true,
-        outcome: 'sent',
-        at: timestamp(),
-        dispatchMs: 0,
-      };
-    }
     switch (action.kind) {
       case 'tap': {
         if (point === undefined) {
@@ -974,6 +1211,14 @@ export async function runLoop(
     point: RelPoint | undefined,
     probe: ProbeOutcome,
   ): Promise<DispatchOutcome> => {
+    if (HOST_ACTION_FLOOR[action.kind] !== undefined) {
+      const started = clock.now();
+      const outcome = await dispatchHost(action);
+      const dispatchMs = Math.max(0, clock.now() - started);
+      return outcome.ok
+        ? { kind: 'sent', dispatchMs }
+        : { kind: 'tool_failed', code: outcome.code, dispatchMs };
+    }
     let attempts = 0;
     for (;;) {
       const started = clock.now();
@@ -1048,9 +1293,26 @@ export async function runLoop(
     } else if (
       action.kind === 'readFile' ||
       action.kind === 'writeFile' ||
+      action.kind === 'applyPatch' ||
+      action.kind === 'deletePath' ||
+      action.kind === 'makeDir' ||
+      action.kind === 'searchFiles' ||
       action.kind === 'listDir'
     ) {
       const refusal = checkPathFence(action.path, deps.hostPolicy?.allowedRoots);
+      if (refusal !== undefined) {
+        return {
+          kind: 'reject',
+          check: refusal.check,
+          code: refusal.code,
+          detail: refusal.detail,
+          effectiveSideEffect,
+        };
+      }
+    } else if (action.kind === 'movePath') {
+      const refusal =
+        checkPathFence(action.from, deps.hostPolicy?.allowedRoots) ??
+        checkPathFence(action.to, deps.hostPolicy?.allowedRoots);
       if (refusal !== undefined) {
         return {
           kind: 'reject',
@@ -1343,7 +1605,11 @@ export async function runLoop(
             capturedAt: frame.capturedAt,
           },
           history,
-          trajectory: { steps: trajectorySteps.slice(-trajectoryLimit), summaries: [] },
+          trajectory: {
+            steps: trajectorySteps.slice(-trajectoryLimit),
+            summaries: [],
+            ...(lastToolResult === undefined ? {} : { toolResult: lastToolResult }),
+          },
         });
       } catch (error) {
         move('decision_parse_failed', undefined, messageOf(error));
@@ -1572,6 +1838,7 @@ export async function runLoop(
       } else {
         let dispatch: DispatchOutcome;
         lastHostSummary = undefined;
+        lastToolResult = undefined;
         try {
           dispatch = await dispatchAction(action, point, probe);
         } catch (error) {
@@ -1589,6 +1856,11 @@ export async function runLoop(
           interruptBoundary = 'B';
           status = 'interrupted';
           move('step_cancelled');
+        } else if (dispatch.kind === 'tool_failed') {
+          // 工具错误（补丁不匹配、文件不存在等）回填给模型，不终止整次运行。
+          status = 'failed';
+          acted = true;
+          move('action_dispatched');
         } else {
           emit({
             ...base(),
@@ -1637,6 +1909,8 @@ export async function runLoop(
       }
     } else if (rejectedByGuard) {
       status = 'failed';
+      lastHostSummary = undefined;
+      lastToolResult = undefined;
       // 被护栏拒绝的一轮没有输入；顺手清掉排队中的取消请求，避免落到下一轮。
       control?.takeCancelStep();
     }

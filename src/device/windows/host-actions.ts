@@ -1,21 +1,35 @@
 import { type ChildProcess, type SpawnOptions, spawn } from 'node:child_process';
-import { type Dirent, realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { type Dirent, realpathSync, type Stats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
 import {
   CLIPBOARD_WRITE_LIMIT,
   DESTRUCTIVE_PATTERNS,
+  type DeleteResult,
   type DirEntry,
   type FileReadResult,
+  type FileStatResult,
   type HostPolicy,
   type HostPort,
   type LaunchResult,
   LIST_DIR_MAX_ENTRIES,
   type ListDirResult,
+  type MakeDirResult,
+  type MoveResult,
+  PATCH_MAX_BYTES,
+  type PatchResult,
   READ_FILE_DEFAULT_BYTES,
   READ_FILE_MAX_BYTES,
+  SEARCH_DEFAULT_MAX_RESULTS,
+  SEARCH_MATCH_MAX_CHARS,
+  SEARCH_MAX_FILE_BYTES,
+  SEARCH_MAX_FILES_SCANNED,
+  SEARCH_MAX_RESULTS,
+  type SearchFilesResult,
+  type SearchMatch,
   SHELL_OUTPUT_LIMIT_BYTES,
   SHELL_TIMEOUT_CEILING_MS,
   type ShellResult,
@@ -84,6 +98,84 @@ function pathEscape(target: string, why: string): LingyiError {
   return new LingyiError(ERROR.DEVICE_PATH_ESCAPE, `${why}: ${target}`, {
     detail: 'out_of_root',
   });
+}
+
+function patchFailed(
+  detail: 'patch_not_found' | 'patch_ambiguous' | 'patch_too_large',
+  message: string,
+): LingyiError {
+  return new LingyiError(ERROR.DEVICE_PATCH_FAILED, message, { detail });
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let index = 0;
+  for (;;) {
+    index = haystack.indexOf(needle, index);
+    if (index === -1) return count;
+    count += 1;
+    index += needle.length;
+  }
+}
+
+/** Lines in `text`; a trailing newline does not create an extra empty line. */
+function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  let lines = 0;
+  let index = 0;
+  for (;;) {
+    const next = text.indexOf('\n', index);
+    if (next === -1) return lines + 1;
+    lines += 1;
+    index = next + 1;
+    if (index === text.length) return lines;
+  }
+}
+
+/** Atomic write: temp file in the target directory, then rename over the target. */
+async function atomicWrite(target: string, data: Buffer): Promise<void> {
+  const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
+  await fsp.writeFile(temp, data, { flag: 'wx' });
+  try {
+    await fsp.rename(temp, target);
+  } catch (error) {
+    await fsp.rm(temp, { force: true });
+    throw error;
+  }
+}
+
+/** Glob → RegExp for `**`, `*` and `?` over `/`-separated relative paths. */
+export function globToRegExp(glob: string): RegExp {
+  const normalized = glob.replace(/\\/g, '/');
+  let source = '^';
+  for (let index = 0; index < normalized.length; index += 1) {
+    const char = normalized.charAt(index);
+    if (char === '*') {
+      if (normalized[index + 1] === '*') {
+        index += 1;
+        if (normalized[index + 1] === '/') {
+          index += 1;
+          source += '(?:.*/)?';
+        } else {
+          source += '.*';
+        }
+      } else {
+        source += '[^/]*';
+      }
+      continue;
+    }
+    if (char === '?') {
+      source += '[^/]';
+      continue;
+    }
+    source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`${source}$`);
+}
+
+/** Text files never contain a NUL byte in their first block; binaries almost always do. */
+function looksBinary(buffer: Buffer): boolean {
+  return buffer.subarray(0, 8192).includes(0);
 }
 
 function commandRefused(command: string, why: string): LingyiError {
@@ -519,9 +611,39 @@ export class WindowsHost implements HostPort {
 
   /* --------------------------------------------------------------- files */
 
-  async readFile(args: { path: string; maxBytes?: number }): Promise<FileReadResult> {
+  async statPath(args: { path: string }): Promise<FileStatResult> {
+    if (DEVICE_PATH_PREFIX.test(args.path)) {
+      throw pathEscape(args.path, 'device paths are not allowed');
+    }
     const real = await this.fencePath(args.path);
-    const limit = clamp(args.maxBytes ?? READ_FILE_DEFAULT_BYTES, 1, READ_FILE_MAX_BYTES);
+    let stats: Stats;
+    try {
+      stats = await fsp.stat(real);
+    } catch (error) {
+      if (isRecordNotFound(error)) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.path}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    return {
+      path: real,
+      size: stats.size,
+      mtimeMs: stats.mtimeMs,
+      isFile: stats.isFile(),
+      isDirectory: stats.isDirectory(),
+    };
+  }
+
+  async readFile(args: {
+    path: string;
+    maxBytes?: number;
+    offset?: number;
+    limit?: number;
+  }): Promise<FileReadResult> {
+    const real = await this.fencePath(args.path);
+    const limitBytes = clamp(args.maxBytes ?? READ_FILE_DEFAULT_BYTES, 1, READ_FILE_MAX_BYTES);
     let handle: fsp.FileHandle;
     try {
       handle = await fsp.open(real, 'r');
@@ -534,11 +656,50 @@ export class WindowsHost implements HostPort {
       throw error;
     }
     try {
-      const buffer = Buffer.alloc(limit + 1);
+      const stats = await handle.stat();
+      if (stats.isDirectory()) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a file: ${args.path}`);
+      }
+      const buffer = Buffer.alloc(limitBytes + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      const truncated = bytesRead > limit;
-      const data = buffer.subarray(0, Math.min(bytesRead, limit));
-      return { content: data.toString('utf8'), bytes: data.length, truncated };
+      const pastLimit = bytesRead > limitBytes;
+      const data = buffer.subarray(0, Math.min(bytesRead, limitBytes));
+      const text = data.toString('utf8');
+
+      if (args.offset === undefined && args.limit === undefined) {
+        const totalLines = countLines(text);
+        return {
+          content: text,
+          bytes: data.length,
+          truncated: pastLimit || data.length < stats.size,
+          realPath: real,
+          size: stats.size,
+          mtimeMs: stats.mtimeMs,
+          totalLines,
+          startLine: 1,
+          endLine: totalLines,
+        };
+      }
+
+      const lines = text.length === 0 ? [] : text.split('\n');
+      if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+      const start = args.offset ?? 0;
+      const end = args.limit === undefined ? undefined : start + args.limit;
+      const selected = lines.slice(start, end);
+      const content = selected.join('\n');
+      const truncated =
+        pastLimit || data.length < stats.size || (end !== undefined && end < lines.length);
+      return {
+        content,
+        bytes: Buffer.byteLength(content, 'utf8'),
+        truncated,
+        realPath: real,
+        size: stats.size,
+        mtimeMs: stats.mtimeMs,
+        totalLines: lines.length,
+        startLine: start + 1,
+        endLine: start + selected.length,
+      };
     } finally {
       await handle.close();
     }
@@ -560,6 +721,296 @@ export class WindowsHost implements HostPort {
         ? Buffer.from(args.content, 'base64')
         : Buffer.from(args.content, 'utf8');
     await fsp.writeFile(real, data, { flag: 'w' });
+  }
+
+  async applyPatch(args: {
+    path: string;
+    oldText: string;
+    newText: string;
+    replaceAll?: boolean;
+  }): Promise<PatchResult> {
+    const requested = resolve(args.path);
+    if (DEVICE_PATH_PREFIX.test(args.path)) {
+      throw pathEscape(args.path, 'device paths are not allowed');
+    }
+    await this.assertNotSymlink(requested);
+    const real = await this.fencePath(args.path);
+    const stats = await fsp.stat(real).catch((error: unknown) => {
+      if (isRecordNotFound(error)) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `file does not exist: ${args.path}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    });
+    if (!stats.isFile()) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a file: ${args.path}`);
+    }
+    if (stats.size > PATCH_MAX_BYTES) {
+      throw patchFailed(
+        'patch_too_large',
+        `file is ${stats.size} bytes; applyPatch is limited to ${PATCH_MAX_BYTES}`,
+      );
+    }
+    const original = await fsp.readFile(real);
+    if (looksBinary(original)) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `refusing to patch binary file: ${args.path}`,
+      );
+    }
+    const text = original.toString('utf8');
+    const matches = countOccurrences(text, args.oldText);
+    if (matches === 0) {
+      throw patchFailed('patch_not_found', `oldText was not found in ${args.path}`);
+    }
+    if (matches > 1 && args.replaceAll !== true) {
+      throw patchFailed(
+        'patch_ambiguous',
+        `oldText matches ${matches} places in ${args.path}; add surrounding context or set replaceAll`,
+      );
+    }
+    const next =
+      args.replaceAll === true
+        ? text.split(args.oldText).join(args.newText)
+        : `${text.slice(0, text.indexOf(args.oldText))}${args.newText}${text.slice(
+            text.indexOf(args.oldText) + args.oldText.length,
+          )}`;
+    await atomicWrite(requested, Buffer.from(next, 'utf8'));
+    const updated = await fsp.stat(requested);
+    return {
+      path: args.path,
+      replacements: args.replaceAll === true ? matches : 1,
+      bytes: updated.size,
+      mtimeMs: updated.mtimeMs,
+    };
+  }
+
+  async deletePath(args: { path: string }): Promise<DeleteResult> {
+    const requested = resolve(args.path);
+    if (DEVICE_PATH_PREFIX.test(args.path)) {
+      throw pathEscape(args.path, 'device paths are not allowed');
+    }
+    await this.fencePath(requested);
+    let stats: Stats;
+    try {
+      stats = await fsp.lstat(requested);
+    } catch (error) {
+      if (isRecordNotFound(error)) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.path}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    if (stats.isSymbolicLink()) {
+      await fsp.unlink(requested);
+      return { path: args.path, kind: 'link' };
+    }
+    if (stats.isDirectory()) {
+      try {
+        await fsp.rmdir(requested);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOTEMPTY' || code === 'EEXIST') {
+          throw new LingyiError(
+            ERROR.CONTRACT_PARAM_INVALID,
+            `directory is not empty (deletePath never removes a tree): ${args.path}`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+      return { path: args.path, kind: 'directory' };
+    }
+    await fsp.unlink(requested);
+    return { path: args.path, kind: 'file' };
+  }
+
+  async movePath(args: { from: string; to: string }): Promise<MoveResult> {
+    if (DEVICE_PATH_PREFIX.test(args.from) || DEVICE_PATH_PREFIX.test(args.to)) {
+      throw pathEscape(args.from, 'device paths are not allowed');
+    }
+    const from = resolve(args.from);
+    const to = resolve(args.to);
+    if (foldPath(from) === foldPath(to)) return { from: args.from, to: args.to };
+    await this.assertNotSymlink(from);
+    await this.assertNotSymlink(to);
+    await this.fencePath(from);
+    await this.fencePath(to);
+    try {
+      await fsp.stat(from);
+    } catch (error) {
+      if (isRecordNotFound(error)) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.from}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    try {
+      await fsp.lstat(to);
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `destination already exists: ${args.to}`);
+    } catch (error) {
+      if (!isRecordNotFound(error)) throw error;
+    }
+    try {
+      await fsp.rename(from, to);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new LingyiError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `destination directory does not exist: ${args.to}`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    return { from: args.from, to: args.to };
+  }
+
+  async makeDir(args: { path: string }): Promise<MakeDirResult> {
+    const requested = resolve(args.path);
+    if (DEVICE_PATH_PREFIX.test(args.path)) {
+      throw pathEscape(args.path, 'device paths are not allowed');
+    }
+    await this.assertNotSymlink(requested);
+    await this.fencePath(requested);
+    try {
+      const stats = await fsp.stat(requested);
+      if (!stats.isDirectory()) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a directory: ${args.path}`);
+      }
+      return { path: args.path, created: false };
+    } catch (error) {
+      if (!isRecordNotFound(error)) throw error;
+    }
+    await fsp.mkdir(requested, { recursive: true });
+    return { path: args.path, created: true };
+  }
+
+  async searchFiles(args: {
+    path: string;
+    glob?: string;
+    pattern?: string;
+    maxResults?: number;
+  }): Promise<SearchFilesResult> {
+    const root = await this.fencePath(args.path);
+    const rootStats = await fsp.stat(root).catch((error: unknown) => {
+      if (isRecordNotFound(error)) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `path does not exist: ${args.path}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    });
+    if (!rootStats.isDirectory()) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, `not a directory: ${args.path}`);
+    }
+    const maxResults = clamp(args.maxResults ?? SEARCH_DEFAULT_MAX_RESULTS, 1, SEARCH_MAX_RESULTS);
+    const glob = args.glob === undefined ? undefined : globToRegExp(args.glob);
+    let pattern: RegExp | undefined;
+    if (args.pattern !== undefined) {
+      try {
+        pattern = new RegExp(args.pattern);
+      } catch (error) {
+        throw new LingyiError(
+          ERROR.CONTRACT_PARAM_INVALID,
+          `invalid search pattern: ${args.pattern}`,
+          { cause: error },
+        );
+      }
+    }
+    const matches: SearchMatch[] = [];
+    let filesScanned = 0;
+    let filesSkipped = 0;
+    let truncated = false;
+    const pending = [root];
+    while (pending.length > 0) {
+      if (filesScanned >= SEARCH_MAX_FILES_SCANNED || matches.length >= maxResults) {
+        truncated = true;
+        break;
+      }
+      const dir = pending.pop();
+      if (dir === undefined) break;
+      let entries: Dirent[];
+      try {
+        entries = await fsp.readdir(dir, { withFileTypes: true });
+      } catch {
+        filesSkipped += 1;
+        continue;
+      }
+      entries.sort((left, right) => left.name.localeCompare(right.name));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) {
+          filesSkipped += 1;
+          continue;
+        }
+        if (entry.isDirectory()) {
+          if (entry.name === '.git' || entry.name === 'node_modules') {
+            filesSkipped += 1;
+            continue;
+          }
+          pending.push(join(dir, entry.name));
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        filesScanned += 1;
+        if (filesScanned > SEARCH_MAX_FILES_SCANNED) {
+          truncated = true;
+          break;
+        }
+        const full = join(dir, entry.name);
+        const rel = relative(root, full).split(sep).join('/');
+        if (glob !== undefined && !glob.test(rel)) continue;
+        if (pattern === undefined) {
+          matches.push({ path: rel, line: 1, text: '' });
+          if (matches.length >= maxResults) {
+            truncated = true;
+            break;
+          }
+          continue;
+        }
+        let stats: Stats;
+        try {
+          stats = await fsp.stat(full);
+        } catch {
+          filesSkipped += 1;
+          continue;
+        }
+        if (stats.size > SEARCH_MAX_FILE_BYTES) {
+          filesSkipped += 1;
+          continue;
+        }
+        let buffer: Buffer;
+        try {
+          buffer = await fsp.readFile(full);
+        } catch {
+          filesSkipped += 1;
+          continue;
+        }
+        if (looksBinary(buffer)) {
+          filesSkipped += 1;
+          continue;
+        }
+        const lines = buffer.toString('utf8').split('\n');
+        for (let index = 0; index < lines.length; index += 1) {
+          const raw = lines[index];
+          if (raw === undefined) continue;
+          const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+          if (!pattern.test(line)) continue;
+          const text = line.trim().slice(0, SEARCH_MATCH_MAX_CHARS);
+          matches.push({ path: rel, line: index + 1, text });
+          if (matches.length >= maxResults) {
+            truncated = true;
+            break;
+          }
+        }
+        if (matches.length >= maxResults) break;
+      }
+    }
+    return { matches, truncated, filesScanned, filesSkipped };
   }
 
   async listDir(args: { path: string; maxEntries?: number }): Promise<ListDirResult> {
