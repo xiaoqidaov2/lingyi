@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { Win32Query } from '../../src/device/windows/win32-query.js';
+import { Win32Query, WindowQueryHostError } from '../../src/device/windows/win32-query.js';
 
 /**
  * 宿主输出编码（中文标题乱码）回归。
@@ -31,12 +34,17 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding = $utf8
 `;
 
-/** 假宿主：输出一行 `{ready:true}`，之后每读一个请求就执行 `respond`。 */
-function fakeHost(respond: string, preamble = ''): string {
+/**
+ * 假宿主：输出一行 `{ready:true}`，之后每读一个请求就执行 `respond`。
+ * `readyDelayMs` 用来模拟冷启动：PowerShell 首次启动/编译后才写出就绪行。
+ */
+function fakeHost(respond: string, preamble = '', readyDelayMs = 0): string {
+  const delay = readyDelayMs > 0 ? `Start-Sleep -Milliseconds ${readyDelayMs}` : '';
   return `
 $ErrorActionPreference = 'Stop'
 ${preamble}
 $out = [Console]::Out
+${delay}
 $out.WriteLine('{"ready":true}')
 $out.Flush()
 while ($true) {
@@ -82,6 +90,95 @@ function makeQuery(script: string): { query: Win32Query; diagnostics: string[] }
   });
   return { query, diagnostics };
 }
+
+/** 永不写出就绪行的宿主：只能靠就绪预算杀掉，验证失败会显式报错。 */
+const NEVER_READY = `
+$ErrorActionPreference = 'Stop'
+$out = [Console]::Out
+Start-Sleep -Seconds 60
+`;
+
+/**
+ * 首个请求故意挂起（超过 `timeoutMs`），第二次启动的宿主看到标记文件后立刻应答。
+ * 用来验证请求超时后重启宿主再试一次，而不是把超时静默成 `null`。
+ */
+function flakyFirstRequestHost(markerPath: string, result: string): string {
+  const marker = markerPath.replaceAll("'", "''");
+  return `
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
+$out = [Console]::Out
+$out.WriteLine('{"ready":true}')
+$out.Flush()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $line = $line.Trim()
+  if ($line.Length -eq 0) { continue }
+  $req = $line | ConvertFrom-Json
+  if (Test-Path '${marker}') {
+    $out.WriteLine('{"id":"' + $req.id + '","result":' + '${result}' + '}')
+  } else {
+    New-Item -ItemType File -Path '${marker}' -Force | Out-Null
+    Start-Sleep -Seconds 30
+  }
+  $out.Flush()
+}
+`;
+}
+
+test('冷启动 3 秒才就绪：默认就绪预算内仍能完成查询', {
+  skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
+}, async () => {
+  // 这是本文件第一个拉起 PowerShell 的用例：CI 冷机首次 spawn 远慢于本机，
+  // 默认就绪预算必须覆盖 3 秒脚本延迟，而不是让调用方拿到 null。
+  const { query, diagnostics } = makeQuery(
+    fakeHost(respondWith(RESULT_JSON), UTF8_PREAMBLE, 3_000),
+  );
+  try {
+    const facts = await query.query('0x0000000000001234');
+    assert.equal(facts?.title, '中文标题 - Notepad');
+    assert.deepEqual(diagnostics, []);
+  } finally {
+    await query.close();
+  }
+});
+
+test('宿主永不就绪：重启一次后抛明确错误，而不是静默返回 null', {
+  skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
+}, async () => {
+  const query = new Win32Query({ hostScript: NEVER_READY, readyTimeoutMs: 400 });
+  try {
+    await assert.rejects(query.query('0x0000000000001234'), (error: unknown) => {
+      assert.ok(error instanceof WindowQueryHostError);
+      assert.equal(error.attempts, 2, '首次失败后必须重启且只重启一次');
+      assert.equal(error.readyTimeoutMs, 400);
+      assert.match(error.message, /did not become ready/);
+      return true;
+    });
+  } finally {
+    await query.close();
+  }
+});
+
+test('首个请求超时：重启宿主后重试一次，结果照常返回', {
+  skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
+}, async () => {
+  const marker = join(tmpdir(), `lingyi-query-${process.pid}-${Date.now()}.marker`);
+  const query = new Win32Query({
+    hostScript: flakyFirstRequestHost(marker, RESULT_JSON),
+    timeoutMs: 1_000,
+  });
+  try {
+    const facts = await query.query('0x0000000000001234');
+    assert.equal(facts?.title, '中文标题 - Notepad');
+  } finally {
+    await query.close();
+    rmSync(marker, { force: true });
+  }
+});
 
 test('宿主声明 UTF-8 后中文标题按 UTF-8 解码', {
   skip: WINDOWS ? false : '需要 Windows PowerShell 5.1',
