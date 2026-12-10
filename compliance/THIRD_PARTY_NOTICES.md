@@ -1,7 +1,7 @@
 # 第三方声明（THIRD_PARTY_NOTICES）
 
 本文件由 `scripts/build/compliance.mjs` 从实际打包暂存目录生成；不要手工编辑。
-生成时间：2026-12-10T12:56:53.943Z；源码提交：`2d94746864cd6b31ddd50f192ed5927b5b916344`。
+生成时间：2026-12-10T13:11:59.777Z；源码提交：`60c1509c259491405a489ebe5653191d97f27ef6`。
 
 ## 灵弈使用 MaaFramework（LGPL-3.0）
 
