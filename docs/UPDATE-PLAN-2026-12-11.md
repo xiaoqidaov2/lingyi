@@ -68,3 +68,9 @@
 - Phase B：#44 未开工；LY-24/G5 等 #44；#47 等 #44/#46；#48 等 #44/#46/#47。
 - 本次新增待办：HARNESS/PRD §9.5/TRD §8.10 文档同步；工具 artifact 回读；左栏 `asset:versions` 失败回退。
 - #43 与 #56 范围重叠：两处都含 electron-vite。建议 #56 独占 electron-vite，#43 只保留 Radix → zustand，由 MausBot 改范围后再派工。
+
+## 7. 2026-12-11 收口：#43 阶段 B / C
+
+- 阶段 B（PR #59 / `ba099a4`）：Dialog / DropdownMenu / Tooltip 迁到 Radix，Portaled 内容进 jsdom DOM 测试。
+- 阶段 C（PR #60 / `703f154`）：zustand 接管 `App.tsx` 的 reducer 状态，`useReducer` 容器删除。
+- 阶段 A 按 §6 建议由 #56 独占；Issue #43 已关闭，不再重复跟踪 electron-vite。
