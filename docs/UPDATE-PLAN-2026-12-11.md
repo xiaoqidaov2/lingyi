@@ -1,0 +1,59 @@
+# 2026-12-11 更新计划
+
+把 PRD/TRD 已经承诺但没做完的 Must、以及 2026-12-11 Harness 审计确认的通用 Work 缺口，收成可派工、可验收的波次。Issue 是派工与收口的唯一入口；本文件只定顺序、依赖和负责人。
+
+## 0. 基线
+
+- 代码基线：`main` `537156c`（含 #36 的文档纠正）。
+- 文档基线：PRD v2.9、TRD v1.10、`docs/HARNESS.md` 2026-12-11 复核（PR #37）。
+- 已核实、不再重复排查：
+  - LY-09 Skill 选择器有，运行时注入无生产者。
+  - LY-21 checkpoint 每步写，生产链没有读回恢复；`resumeRun` 只在测试调用。
+  - PRD §11.1 的资产/版本/日志/设置入口、左栏 Workflow 列表均未实现；`asset:*`/`settings:*` 通道已有，日志没有通道。
+  - PRD §14：shadcn 基础件已在 PR #38（未合入 main）迁移 Radix Slot/ToggleGroup + Tailwind utilities；Dialog/DropdownMenu/Tooltip、zustand、electron-vite 仍缺。
+  - 工具结果进模型只剩 200 token 前缀；`writeFile` 只能整文件覆盖；无 `searchFiles`/补丁/删除/移动。
+- 审计里两条已过时，不作为工作项：`osClick/osKey` 的前台授权已接线；工具白名单已覆盖全部 16 个动作。
+
+## 1. 范围决策
+
+- **Phase A（G4 收口）**：只做 PRD/TRD 已写的 Must。做完才谈扩展。
+- **Phase B（PRD v3.0 / G5）**：work 模式、多轮历史、工具结果可用。先把规格写进 PRD/TRD，再写代码；未登记不开工。
+- **Phase C（P1/P2）**：成本、可靠性、记忆、子代理、计划模式、MCP。等 A/B 稳定后再拆。
+- 不做：先接 MCP/子代理/向量记忆。上下文和工具结果没解决时，接得越多越难调试。
+
+## 2. 波次与负责人
+
+| 波次 | Issue | 工作 | 负责人 | 依赖 |
+|---|---|---|---|---|
+| 0 | #45 | PRD v3.0 / TRD v1.11：登记 Work 范围与 G5 判据 | MausBot + Agent工程师 | — |
+| 1 | #41 | LY-09 Skill 运行时注入 | 技能编译器工程师 + Agent工程师 | — |
+| 1 | #40 | LY-21 checkpoint 生产恢复 | Agent工程师 + 测试发布工程师 | — |
+| 2 | #42 | LY-12 次级入口与左栏 Workflow 列表 | UI设计师 + Agent工程师 | UI v0.2 视觉冻结 |
+| 2 | #43 | PRD §14 渲染栈迁移：补完 Radix 组件 → zustand → electron-vite（基础件已在 #38） | UI设计师 + Agent工程师 + 测试发布工程师 | #38 合入；UI v0.2；#42 |
+| 3 | #46 | 工具层：补丁/删除/移动/mkdir/searchFiles + 结果通道 | 设备工程师 + Agent工程师 | —（与 #44 并行） |
+| 3 | #44 | work 模式 + 历史进 messages + work prompt | Agent工程师 + 设备工程师 | #45；验收依赖 #46 |
+| 4 | #47 | 摘要接线 + prompt cache + token 校准 + 网络重试 | Agent工程师 | #44、#46 |
+| 5 | #48 | P2：记忆/子代理/计划模式/MCP（只拆分） | Agent工程师 | #44、#46、#47 |
+
+## 3. 执行规则
+
+- 一项一个 PR；分支 `feat/<issue>-<slug>` 或 `fix/<issue>-<slug>`；PR 首行 `Closes #N`。
+- 每项先补测试再改实现；验收命令写进 issue，证据（提交哈希、测试输出、产物路径）贴回 issue 再关闭。
+- 跨模块契约只在 `src/contracts/*` 改；先改契约与错误码，再改实现。
+- Phase A 全部关闭后跑一次 `npm run verify`、`npm run package`、CI 双平台，作为 G4 收口证据。
+- Phase B 开工前，PRD 的 G5 判据必须能逐条执行；否则退回 #45。
+
+## 4. 每项的最小验收
+
+- **#41**：两条已发布 Skill，goal 只命中 A；决策包只含 A 正文；审计可复算；CLI 真跑有证据。
+- **#40**：跑到第 2 步杀进程 → 重启恢复；`resumedFrom` 入 Trace；无重复派发；待确认副作用先确认。
+- **#42**：四个入口打开真实数据；失败/重连/空态可见；左栏列出已发布 Workflow 并可搜索；键盘可达。
+- **#43**：三个阶段各自 CI 绿、`package` exit 0；Radix 传递依赖可加载；对比度与视觉无回归。
+- **#46**：500 行文件改 3 行只发补丁；测试失败能看到尾部；重复读取命中缓存；围栏拒绝四类越界。
+- **#44**：同一 session 三轮任务（读 → 改 → 跑并修）；无游戏窗口；第 2 轮引用第 1 轮内容。
+- **#47**：长 run 触发摘要；cache hit 可观测；429 重试成功；token 估算误差 <20%。
+- **#48**：只拆 issue，不合并代码。
+
+## 5. 进度记录
+
+每次收口在对应 issue 留一条：日期、提交、验证命令与结果、剩余风险。阶段门 epic #39 只在 Phase A/B 全部关闭后关闭。
