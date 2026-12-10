@@ -9,6 +9,7 @@ import { WindowsDevice } from '../device/windows/windows-device.js';
 import { createModelRuntime, loadOpenAICompletions, PI_AI_VERSION } from '../model/runtime.js';
 import { serveFrame } from './frame-protocol.js';
 import { createRouter } from './ipc/router.js';
+import { isAllowedRendererNavigation } from './navigation.js';
 import { createGuiService } from './services/create-service.js';
 import type { EventSink, GuiService } from './services/gui-service.js';
 import { RealGuiService } from './services/real-service.js';
@@ -17,7 +18,7 @@ import { RealGuiService } from './services/real-service.js';
  * Electron 主进程（TRD §7.1）：安全默认值 + 白名单 IPC + 只加载本地页面。
  *
  * - `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`
- * - `will-navigate` 与 `setWindowOpenHandler` 一律拒绝外部导航与新窗口
+ * - `will-navigate` 只放行 renderer 目录内的 `file://` 页面，`setWindowOpenHandler` 一律拒绝新窗口
  * - 单实例锁：第二次启动聚焦已有窗口
  *
  * 服务选择（Issue #27）：
@@ -90,7 +91,7 @@ function createWindow(options: MainWindowOptions = {}): BrowserWindow {
 
   const allowedRoot = path.resolve(options.rendererDir ?? rendererDir);
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) event.preventDefault();
+    if (!isAllowedRendererNavigation(url, allowedRoot)) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) void shell.openExternal(url);
