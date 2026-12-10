@@ -183,29 +183,31 @@ export function RunCard(props: RunCardProps): ReactNode {
         </div>
       )}
 
-      {step === undefined ? null : (
-        <div className="card-meta">
-          <span data-step={step.stepId}>
-            {step.stepId} · {props.stepLabel ?? step.actionKind ?? '—'}
-          </span>
-          <Badge tone={SIDE_EFFECT_TONE[step.sideEffect] ?? 'neutral'}>
-            {T.sideEffect[step.sideEffect]}
-          </Badge>
-          <span>{fill(T.runCard.attempt, { n: step.attempt })}</span>
-          {step.dispatched ? <Badge tone="accent">已发送输入</Badge> : null}
-        </div>
-      )}
+      <div className="run-split">
+        <div className="run-main">
+          {step === undefined ? null : (
+            <div className="card-meta">
+              <span data-step={step.stepId}>
+                {step.stepId} · {props.stepLabel ?? step.actionKind ?? '—'}
+              </span>
+              <Badge tone={SIDE_EFFECT_TONE[step.sideEffect] ?? 'neutral'}>
+                {T.sideEffect[step.sideEffect]}
+              </Badge>
+              <span>{fill(T.runCard.attempt, { n: step.attempt })}</span>
+              {step.dispatched ? <Badge tone="accent">已发送输入</Badge> : null}
+            </div>
+          )}
 
-      {view.noProgress === undefined ? null : (
-        <div className="banner" data-severity="warning" role="status">
-          {fill(T.runCard.noProgress, {
-            steps: view.noProgress.windowStepCount,
-            repeats: view.noProgress.repeatedActionCount,
-          })}
-        </div>
-      )}
+          {view.noProgress === undefined ? null : (
+            <div className="banner" data-severity="warning" role="status">
+              {fill(T.runCard.noProgress, {
+                steps: view.noProgress.windowStepCount,
+                repeats: view.noProgress.repeatedActionCount,
+              })}
+            </div>
+          )}
 
-      <div className="budgets">
+          <div className="budgets">
         <BudgetRow
           label={T.budget.steps}
           used={budget?.stepsUsed ?? 0}
@@ -234,6 +236,14 @@ export function RunCard(props: RunCardProps): ReactNode {
           value={`${formatCost(budget?.costUsed ?? null)} / ${formatCost(policy?.maxCost?.amount ?? null)}`}
           warn={ratio(budget?.costUsed ?? 0, policy?.maxCost?.amount) >= 0.8}
         />
+          </div>
+        </div>
+
+        {view.lastFrameSha256 === undefined ? null : (
+          <div className="run-shot">
+            <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
+          </div>
+        )}
       </div>
 
       {terminal === undefined ? null : (

@@ -23,11 +23,14 @@ import {
   demoCapability,
   demoEnvFingerprint,
   demoGameProfileRef,
+  demoLogSources,
   demoRunEvents,
   demoSchedules,
   demoSessions,
   demoSessionsView,
   demoSettings,
+  demoWorkflowSummary,
+  demoWorkflowView,
 } from './demo-fixtures.js';
 import type { EventSink, GuiService } from './gui-service.js';
 
@@ -304,36 +307,37 @@ export class DemoGuiService implements GuiService {
   }
 
   listAssets(payload: InvokeRequestOf<'lingyi:asset:list'>): InvokeResponseOf<'lingyi:asset:list'> {
-    if (payload.kind !== undefined && payload.kind !== demoAssetSummary.kind) return [];
-    if (
-      payload.query !== undefined &&
-      !demoAssetSummary.assetId.toLowerCase().includes(payload.query.toLowerCase())
-    ) {
-      return [];
-    }
-    return [
-      { ...demoAssetSummary, versions: demoAssetSummary.versions.map((entry) => ({ ...entry })) },
-    ];
+    const assets = [demoAssetSummary, demoWorkflowSummary];
+    const query = payload.query?.toLowerCase();
+    return assets
+      .filter((asset) => payload.kind === undefined || asset.kind === payload.kind)
+      .filter((asset) => query === undefined || asset.assetId.toLowerCase().includes(query))
+      .map((asset) => ({ ...asset, versions: asset.versions.map((entry) => ({ ...entry })) }));
   }
 
   getAsset(payload: InvokeRequestOf<'lingyi:asset:get'>): InvokeResponseOf<'lingyi:asset:get'> {
-    const version = payload.version ?? demoAssetView.currentVersion;
-    if (payload.assetId !== demoAssetView.assetId || version !== demoAssetView.version) {
+    const views = [demoAssetView, demoWorkflowView];
+    const view = views.find((entry) => entry.assetId === payload.assetId);
+    const version = payload.version ?? view?.version;
+    if (view === undefined || version !== view.version) {
       throw new LingyiError(
         ERROR.STORE_VERSION_NOT_FOUND,
         `演示资产不存在：${payload.assetId}@${version ?? 'current'}`,
       );
     }
-    return { ...demoAssetView, files: demoAssetView.files.map((file) => ({ ...file })) };
+    return view;
   }
 
   assetVersions(
     payload: InvokeRequestOf<'lingyi:asset:versions'>,
   ): InvokeResponseOf<'lingyi:asset:versions'> {
-    if (payload.assetId !== demoAssetSummary.assetId) {
+    const asset = [demoAssetSummary, demoWorkflowSummary].find(
+      (entry) => entry.assetId === payload.assetId,
+    );
+    if (asset === undefined) {
       throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `演示资产不存在：${payload.assetId}`);
     }
-    return demoAssetSummary.versions.map((entry) => ({ ...entry }));
+    return asset.versions.map((entry) => ({ ...entry }));
   }
 
   getSettings(
@@ -352,6 +356,31 @@ export class DemoGuiService implements GuiService {
     throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入设置', {
       detail: 'unwired',
     });
+  }
+
+  listLogs(payload: InvokeRequestOf<'lingyi:logs:list'>): InvokeResponseOf<'lingyi:logs:list'> {
+    return demoLogSources
+      .map((source) => source.summary)
+      .filter((summary) => payload.area === undefined || summary.area === payload.area);
+  }
+
+  readLog(payload: InvokeRequestOf<'lingyi:logs:read'>): InvokeResponseOf<'lingyi:logs:read'> {
+    const source = demoLogSources.find((entry) => entry.summary.fileId === payload.fileId);
+    if (source === undefined) {
+      throw new LingyiError(ERROR.LOG_FILE_NOT_FOUND, `演示日志不存在：${payload.fileId}`);
+    }
+    const maxLines = Math.min(payload.maxLines ?? 200, 1000);
+    const start = Math.max(0, source.lines.length - maxLines);
+    return {
+      fileId: source.summary.fileId,
+      area: source.summary.area,
+      lines: source.lines
+        .slice(start)
+        .map((line) => (line.length > 2000 ? line.slice(0, 2000) : line)),
+      truncated: start > 0,
+      bytes: source.summary.bytes,
+      modifiedAt: source.summary.modifiedAt,
+    };
   }
 
   /** 授权卡与运行卡的状态由事件流驱动；测试与手工评审用只读快照。 */

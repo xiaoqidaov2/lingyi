@@ -4,6 +4,7 @@ import type {
   AssetView,
   CandidateView,
   CapabilitySnapshot,
+  LogFileSummary,
   ScheduleSummary,
   SessionSummary,
   SessionView,
@@ -461,6 +462,76 @@ export const demoAssetView: AssetView = {
   files: [{ path: 'SKILL.md', sha256: HASH_A, bytes: 42 }],
   publishBlockers: [],
 };
+
+/** 已发布的演示 Workflow：左栏 Workflow 库与复跑选择器共用。 */
+export const demoWorkflowSummary: AssetSummary = {
+  assetId: 'workflow.daily',
+  kind: 'workflow',
+  currentVersion: '2.0.0',
+  currentStatus: 'published',
+  versions: [
+    {
+      version: '1.0.0',
+      contentHash: HASH_A,
+      createdAt: DEMO_NOW,
+      status: 'archived',
+      publishedAt: DEMO_NOW,
+    },
+    {
+      version: '2.0.0',
+      contentHash: HASH_B,
+      createdAt: DEMO_NOW,
+      status: 'published',
+      publishedAt: DEMO_NOW,
+    },
+  ],
+  updatedAt: DEMO_NOW,
+};
+
+export const demoWorkflowView: AssetView = {
+  assetId: demoWorkflowSummary.assetId,
+  kind: 'workflow',
+  version: '2.0.0',
+  contentHash: HASH_B,
+  createdAt: DEMO_NOW,
+  status: 'published',
+  currentVersion: '2.0.0',
+  files: [{ path: 'workflow.json', sha256: HASH_B, bytes: 88 }],
+  publishBlockers: [],
+};
+
+/** 演示日志：明确是示例文本，只用于评审只读 Sheet 的形状。 */
+export const demoLogSources: ReadonlyArray<{
+  readonly summary: LogFileSummary;
+  readonly lines: readonly string[];
+}> = [
+  {
+    summary: {
+      fileId: 'settings-audit.jsonl',
+      area: 'settings',
+      bytes: 214,
+      modifiedAt: DEMO_NOW,
+    },
+    lines: [
+      '{"schemaVersion":1,"at":"2026-12-09T10:00:00.000Z","who":"gui","changed":["defaultBudget"],"before":{"defaultBudget":{"maxSteps":12,"maxDurationMs":600000,"maxTokens":200000}},"after":{"defaultBudget":{"maxSteps":24,"maxDurationMs":600000,"maxTokens":200000}}}',
+    ],
+  },
+  {
+    summary: {
+      fileId: 'traces/run-01/trace.jsonl',
+      area: 'trace',
+      bytes: 512,
+      modifiedAt: DEMO_NOW,
+    },
+    lines: [
+      '{"type":"run.started","runId":"run-01","seq":1,"timestamp":"2026-12-09T10:00:00.000Z"}',
+      '{"type":"observe.completed","runId":"run-01","seq":2,"timestamp":"2026-12-09T10:00:02.000Z","frameSha256":"' +
+        HASH_A +
+        '"}',
+      '{"type":"run.ended","runId":"run-01","seq":3,"timestamp":"2026-12-09T10:00:09.000Z","terminal":"Done"}',
+    ],
+  },
+];
 
 /** 演示设置：只用于评审界面形状，不读写真实 settings.json。 */
 export const demoSettings: SettingsView = {

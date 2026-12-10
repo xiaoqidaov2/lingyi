@@ -48,6 +48,8 @@ const INVOKE_CHANNELS = [
   'lingyi:asset:versions',
   'lingyi:settings:get',
   'lingyi:settings:set',
+  'lingyi:logs:list',
+  'lingyi:logs:read',
 ] as const satisfies readonly InvokeChannelName[];
 
 const EVENT_CHANNELS = [

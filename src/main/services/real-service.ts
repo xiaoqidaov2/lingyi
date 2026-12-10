@@ -64,6 +64,7 @@ import type {
 import { runRequestSchema } from '../../contracts/run.js';
 import type { Assertion, Workflow, WorkflowRef, WorkflowStep } from '../../contracts/workflow.js';
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
+import { LocalLogReader } from '../../core/logs/log-reader.js';
 import type { LoopControlChannel } from '../../core/loop/control.js';
 import { RunController, type RunHandle } from '../../core/loop/controller.js';
 import type { LoopResult } from '../../core/loop/loop.js';
@@ -893,6 +894,7 @@ export class RealGuiService implements GuiService {
   private readonly assetStore: AssetStore;
   private readonly candidateStore: CandidateStore;
   private readonly settingsStore: SettingsStore;
+  private readonly logReader: LocalLogReader;
   private readonly scheduleStore: ScheduleStore;
   private readonly scheduler: Scheduler;
   private readonly schedulerController: RunController;
@@ -939,6 +941,7 @@ export class RealGuiService implements GuiService {
     this.assetStore = new AssetStore(this.dataRoot);
     this.candidateStore = new CandidateStore(this.dataRoot, { clock: this.clock });
     this.settingsStore = new SettingsStore(this.dataRoot, { clock: this.clock, actor: 'gui' });
+    this.logReader = new LocalLogReader(this.dataRoot);
     this.broker = new RunEventBroker({
       sink: options.sink,
       now: () => this.clock.now(),
@@ -2369,6 +2372,19 @@ export class RealGuiService implements GuiService {
     payload: InvokeRequestOf<'lingyi:settings:set'>,
   ): Promise<InvokeResponseOf<'lingyi:settings:set'>> {
     return await this.settingsStore.set(payload);
+  }
+
+  /** 日志只读（Issue #42）：围栏、大小与行数上限都在 LocalLogReader。 */
+  async listLogs(
+    payload: InvokeRequestOf<'lingyi:logs:list'>,
+  ): Promise<InvokeResponseOf<'lingyi:logs:list'>> {
+    return await this.logReader.list(payload.area === undefined ? {} : { area: payload.area });
+  }
+
+  async readLog(
+    payload: InvokeRequestOf<'lingyi:logs:read'>,
+  ): Promise<InvokeResponseOf<'lingyi:logs:read'>> {
+    return await this.logReader.read(payload);
   }
 
   /* ------------------------------------------------------------------ internals */

@@ -84,10 +84,7 @@ test('人为删除字典里的一个键会被完整性检查抓出', () => {
 
   const problems = dictionaryProblems(parseDictionary(mutated), rendererScans());
   assert.equal(
-    problems.some(
-      (problem) =>
-        problem.key === 'app.name' && problem.reason === 'missing' && problem.file === 'App.tsx',
-    ),
+    problems.some((problem) => problem.key === 'app.name' && problem.reason === 'missing'),
     true,
     `删除 app.name 后未报缺失：\n${describeProblems(problems)}`,
   );

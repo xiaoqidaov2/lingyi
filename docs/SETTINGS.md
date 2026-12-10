@@ -2,6 +2,7 @@
 
 本文写给实现者与发布验收：`lingyi:settings:get/set` 写什么、审计长什么样、密钥边界在哪；
 `lingyi:asset:list/get/versions` 只返回什么。资产库的目录与版本规则见 `docs/TRD.md` §5.8、§9.1–§9.3。
+只读日志通道（含 `settings-audit.jsonl`）的围栏与上限见 `docs/LOGS.md`。
 
 ## 通道
 

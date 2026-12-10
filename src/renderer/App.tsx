@@ -21,8 +21,12 @@ import type {
   RuntimeConfigGetResponse,
   RuntimeConfigSaveResponse,
   ScheduleSummary,
+  LogFileSummary,
+  LogReadResponse,
   SessionSummary,
   SessionView,
+  SettingsUpdate,
+  SettingsView,
 } from '../contracts/ipc.js';
 import type { WindowSummary } from '../contracts/device.js';
 import type { RunMode } from '../contracts/common.js';
@@ -32,9 +36,13 @@ import type { GuiActions } from './components/actions.js';
 import { EditCandidateDialog, PublishDialog, InterruptDialog } from './components/Dialogs.js';
 import { RuntimeConfigDialog } from './components/RuntimeConfigDialog.js';
 import { ScheduleDialog, type ScheduleDraft } from './components/ScheduleDialog.js';
+import { AssetSheet, type AssetLoadError } from './components/AssetSheet.js';
 import { Composer } from './components/Composer.js';
+import { LeftRail, type RailEntry } from './components/LeftRail.js';
+import { LogsSheet, type LogsError } from './components/LogsSheet.js';
 import { RecordingBar } from './components/RecordingBar.js';
 import { RightRail } from './components/RightRail.js';
+import { SettingsSheet } from './components/SettingsSheet.js';
 import { WorkflowPicker } from './components/WorkflowPicker.js';
 import { WindowPicker } from './components/WindowPicker.js';
 import { errorText, fill, T } from './i18n/zh-CN.js';
@@ -208,6 +216,69 @@ const INITIAL_WORKFLOWS: WorkflowListState = {
   error: undefined,
 };
 
+/** 资产/版本 Sheet：列表与版本分开加载，失败各自保留错误与重试入口。 */
+type AssetSheetState = {
+  readonly status: 'idle' | 'loading' | 'ready' | 'error';
+  readonly assets: readonly AssetSummary[];
+  readonly error: AssetLoadError | undefined;
+  readonly selectedAssetId: string | undefined;
+  readonly versionsAssetId: string | undefined;
+  readonly versionsStatus: 'idle' | 'loading' | 'ready' | 'error';
+  readonly versions: readonly AssetVersionSummary[];
+  readonly versionsError: AssetLoadError | undefined;
+};
+
+const INITIAL_ASSET_SHEET: AssetSheetState = {
+  status: 'idle',
+  assets: [],
+  error: undefined,
+  selectedAssetId: undefined,
+  versionsAssetId: undefined,
+  versionsStatus: 'idle',
+  versions: [],
+  versionsError: undefined,
+};
+
+/** 设置 Sheet：读取结果、写回执与错误都保留在界面。 */
+type SettingsSheetState = {
+  readonly load: SettingsView | undefined;
+  readonly loadError: string | undefined;
+  readonly busy: boolean;
+  readonly saveError: string | undefined;
+  readonly saved: boolean;
+};
+
+const INITIAL_SETTINGS_SHEET: SettingsSheetState = {
+  load: undefined,
+  loadError: undefined,
+  busy: false,
+  saveError: undefined,
+  saved: false,
+};
+
+/** 日志 Sheet：列表与正文分开加载；只读，没有清空动作。 */
+type LogsSheetState = {
+  readonly status: 'idle' | 'loading' | 'ready' | 'error';
+  readonly files: readonly LogFileSummary[];
+  readonly listError: LogsError | undefined;
+  readonly selectedId: string | undefined;
+  readonly readStatus: 'idle' | 'loading' | 'ready' | 'error';
+  readonly read: LogReadResponse | undefined;
+  readonly readError: LogsError | undefined;
+};
+
+const INITIAL_LOGS_SHEET: LogsSheetState = {
+  status: 'idle',
+  files: [],
+  listError: undefined,
+  selectedId: undefined,
+  readStatus: 'idle',
+  read: undefined,
+  readError: undefined,
+};
+
+type SheetKind = 'assets' | 'versions' | 'logs' | 'settings';
+
 export function App(): ReactNode {
   const [state, dispatch] = useReducer(reduce, undefined, initialAppState);
   const [snapshot, setSnapshot] = useState<Snapshots>(initialSnapshot);
@@ -215,6 +286,12 @@ export function App(): ReactNode {
   const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
   const [workflows, setWorkflows] = useState<WorkflowListState>(INITIAL_WORKFLOWS);
   const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowChoice | undefined>(undefined);
+  const [railQuery, setRailQuery] = useState('');
+  const [sheet, setSheet] = useState<SheetKind | undefined>(undefined);
+  const [assetSheet, setAssetSheet] = useState<AssetSheetState>(INITIAL_ASSET_SHEET);
+  const [settingsSheet, setSettingsSheet] =
+    useState<SettingsSheetState>(INITIAL_SETTINGS_SHEET);
+  const [logsSheet, setLogsSheet] = useState<LogsSheetState>(INITIAL_LOGS_SHEET);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | undefined>(undefined);
@@ -261,7 +338,6 @@ export function App(): ReactNode {
   const loadWorkflows = useCallback((): void => {
     if (bridge === undefined) return;
     setWorkflows({ status: 'loading', choices: [], error: undefined });
-    setSelectedWorkflow(undefined);
     void (async () => {
       const listed = await bridge.invoke('lingyi:asset:list', { kind: 'workflow' });
       if (!listed.ok) {
@@ -270,6 +346,7 @@ export function App(): ReactNode {
           choices: [],
           error: { code: listed.code, message: listed.message },
         });
+        setSelectedWorkflow(undefined);
         return;
       }
       const assets = listed.data as AssetSummary[];
@@ -285,21 +362,38 @@ export function App(): ReactNode {
           if (rows.ok) versions[asset.assetId] = rows.data as AssetVersionSummary[];
         }),
       );
-      setWorkflows({
-        status: 'ready',
-        choices: selectPublishedWorkflows(assets, versions),
-        error: undefined,
-      });
+      const choices = selectPublishedWorkflows(assets, versions);
+      setWorkflows({ status: 'ready', choices, error: undefined });
+      setSelectedWorkflow((previous) =>
+        previous === undefined
+          ? undefined
+          : choices.find(
+              (choice) =>
+                choice.assetId === previous.assetId &&
+                choice.version === previous.version &&
+                choice.contentHash === previous.contentHash,
+            ),
+      );
     })();
   }, [bridge]);
+
+  useEffect(() => {
+    loadWorkflows();
+  }, [loadWorkflows]);
 
   const changeMode = useCallback(
     (next: RunMode): void => {
       setMode(next);
-      if (next === 'rerun') loadWorkflows();
+      if (next === 'rerun' && workflows.status !== 'ready') loadWorkflows();
     },
-    [loadWorkflows],
+    [loadWorkflows, workflows.status],
   );
+
+  /** 左栏点击 Workflow：进入复跑模式并选中该已发布版本，不重新拉列表。 */
+  const chooseWorkflow = useCallback((choice: WorkflowChoice): void => {
+    setMode('rerun');
+    setSelectedWorkflow(choice);
+  }, []);
 
   // 页面重开/刷新：主进程还记着的活跃录制要恢复成可停止的控制条。
   useEffect(() => {
@@ -361,6 +455,274 @@ export function App(): ReactNode {
       })().finally(() => setRuntimeConfigBusy(false));
     },
     [bridge, refreshRuntimeConfig],
+  );
+
+  const closeSheet = useCallback((): void => setSheet(undefined), []);
+
+  const openSession = useCallback(
+    (sessionId: string): void => {
+      if (bridge === undefined) return;
+      void (async () => {
+        const opened = await bridge.invoke('lingyi:session:open', { sessionId });
+        if (!opened.ok) {
+          dispatch({
+            kind: 'notice',
+            severity: 'error',
+            text: fill(T.rail.sessionOpenFailed, {
+              code: opened.code,
+              message: opened.message,
+            }),
+          });
+          return;
+        }
+        dispatch({ kind: 'session', view: opened.data as SessionView });
+      })();
+    },
+    [bridge],
+  );
+
+  /** 版本按资产单独加载；切换资产后迟到的响应不能覆盖当前选择。 */
+  const loadAssetVersions = useCallback(
+    (assetId: string): void => {
+      if (bridge === undefined) return;
+      setAssetSheet((previous) => ({
+        ...previous,
+        versionsAssetId: assetId,
+        versionsStatus: 'loading',
+        versions: [],
+        versionsError: undefined,
+      }));
+      void (async () => {
+        const rows = await bridge.invoke('lingyi:asset:versions', { assetId });
+        setAssetSheet((previous) => {
+          if (previous.versionsAssetId !== assetId) return previous;
+          if (!rows.ok) {
+            return {
+              ...previous,
+              versionsStatus: 'error',
+              versions: [],
+              versionsError: { code: rows.code, message: rows.message },
+            };
+          }
+          return {
+            ...previous,
+            versionsStatus: 'ready',
+            versions: rows.data as AssetVersionSummary[],
+          };
+        });
+      })();
+    },
+    [bridge],
+  );
+
+  const selectAsset = useCallback(
+    (assetId: string): void => {
+      setAssetSheet((previous) => ({ ...previous, selectedAssetId: assetId }));
+      loadAssetVersions(assetId);
+    },
+    [loadAssetVersions],
+  );
+
+  const refreshAssets = useCallback((): void => {
+    if (bridge === undefined) return;
+    setAssetSheet((previous) => ({ ...previous, status: 'loading', error: undefined }));
+    void (async () => {
+      const listed = await bridge.invoke('lingyi:asset:list', {});
+      if (!listed.ok) {
+        setAssetSheet((previous) => ({
+          ...previous,
+          status: 'error',
+          assets: [],
+          error: { code: listed.code, message: listed.message },
+          selectedAssetId: undefined,
+          versionsAssetId: undefined,
+          versionsStatus: 'idle',
+          versions: [],
+          versionsError: undefined,
+        }));
+        return;
+      }
+      const rows = listed.data as AssetSummary[];
+      setAssetSheet((previous) => ({
+        ...previous,
+        status: 'ready',
+        assets: rows,
+        error: undefined,
+      }));
+      const chosen =
+        assetSheet.selectedAssetId !== undefined &&
+        rows.some((asset) => asset.assetId === assetSheet.selectedAssetId)
+          ? assetSheet.selectedAssetId
+          : rows[0]?.assetId;
+      if (chosen === undefined) {
+        setAssetSheet((previous) => ({
+          ...previous,
+          selectedAssetId: undefined,
+          versionsAssetId: undefined,
+          versionsStatus: 'idle',
+          versions: [],
+          versionsError: undefined,
+        }));
+        return;
+      }
+      setAssetSheet((previous) => ({ ...previous, selectedAssetId: chosen }));
+      loadAssetVersions(chosen);
+    })();
+  }, [assetSheet.selectedAssetId, bridge, loadAssetVersions]);
+
+  const loadSettings = useCallback((): void => {
+    if (bridge === undefined) return;
+    setSettingsSheet({ ...INITIAL_SETTINGS_SHEET });
+    void (async () => {
+      const got = await bridge.invoke('lingyi:settings:get', {});
+      if (!got.ok) {
+        setSettingsSheet((previous) => ({
+          ...previous,
+          loadError: fill(T.settingsSheet.loadFailed, {
+            code: got.code,
+            message: got.message,
+          }),
+        }));
+        return;
+      }
+      setSettingsSheet((previous) => ({
+        ...previous,
+        load: got.data as SettingsView,
+        loadError: undefined,
+      }));
+    })();
+  }, [bridge]);
+
+  const saveSettings = useCallback(
+    (update: SettingsUpdate): void => {
+      if (bridge === undefined) return;
+      setSettingsSheet((previous) => ({
+        ...previous,
+        busy: true,
+        saveError: undefined,
+        saved: false,
+      }));
+      void (async () => {
+        const saved = await bridge.invoke('lingyi:settings:set', update);
+        if (!saved.ok) {
+          setSettingsSheet((previous) => ({
+            ...previous,
+            busy: false,
+            saveError: fill(T.settingsSheet.saveFailed, {
+              code: saved.code,
+              message: saved.message,
+            }),
+          }));
+          return;
+        }
+        setSettingsSheet((previous) => ({
+          ...previous,
+          busy: false,
+          load: saved.data as SettingsView,
+          saveError: undefined,
+          saved: true,
+        }));
+      })();
+    },
+    [bridge],
+  );
+
+  const readLogFile = useCallback(
+    (fileId: string): void => {
+      if (bridge === undefined) return;
+      setLogsSheet((previous) => ({
+        ...previous,
+        selectedId: fileId,
+        readStatus: 'loading',
+        read: undefined,
+        readError: undefined,
+      }));
+      void (async () => {
+        const got = await bridge.invoke('lingyi:logs:read', { fileId, maxLines: 200 });
+        setLogsSheet((previous) => {
+          if (previous.selectedId !== fileId) return previous;
+          if (!got.ok) {
+            return {
+              ...previous,
+              readStatus: 'error',
+              read: undefined,
+              readError: { code: got.code, message: got.message },
+            };
+          }
+          return {
+            ...previous,
+            readStatus: 'ready',
+            read: got.data as LogReadResponse,
+            readError: undefined,
+          };
+        });
+      })();
+    },
+    [bridge],
+  );
+
+  const refreshLogs = useCallback((): void => {
+    if (bridge === undefined) return;
+    setLogsSheet((previous) => ({
+      ...previous,
+      status: 'loading',
+      listError: undefined,
+      readStatus: 'idle',
+      read: undefined,
+      readError: undefined,
+    }));
+    void (async () => {
+      const got = await bridge.invoke('lingyi:logs:list', {});
+      if (!got.ok) {
+        setLogsSheet((previous) => ({
+          ...previous,
+          status: 'error',
+          files: [],
+          listError: { code: got.code, message: got.message },
+          selectedId: undefined,
+          readStatus: 'idle',
+          read: undefined,
+          readError: undefined,
+        }));
+        return;
+      }
+      const files = got.data as LogFileSummary[];
+      setLogsSheet((previous) => ({
+        ...previous,
+        status: 'ready',
+        files,
+        listError: undefined,
+      }));
+      const first = files[0]?.fileId;
+      if (first === undefined) {
+        setLogsSheet((previous) => ({
+          ...previous,
+          selectedId: undefined,
+          readStatus: 'idle',
+          read: undefined,
+        }));
+        return;
+      }
+      readLogFile(first);
+    })();
+  }, [bridge, readLogFile]);
+
+  const openRailEntry = useCallback(
+    (entry: RailEntry): void => {
+      if (entry === 'assets' || entry === 'versions') {
+        setSheet(entry);
+        refreshAssets();
+        return;
+      }
+      if (entry === 'settings') {
+        setSheet('settings');
+        loadSettings();
+        return;
+      }
+      setSheet('logs');
+      refreshLogs();
+    },
+    [loadSettings, refreshAssets, refreshLogs],
   );
 
   const markProbeBaseline = useCallback((): void => {
@@ -837,6 +1199,7 @@ export function App(): ReactNode {
         dispatch({ kind: 'dialog', dialog: undefined });
         setScheduleOpen(false);
         setRuntimeConfigOpen(false);
+        closeSheet();
         setPicker((previous) =>
           previous.open ? { ...previous, open: false, probing: false } : previous,
         );
@@ -844,7 +1207,7 @@ export function App(): ReactNode {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, bridge, run]);
+  }, [actions, bridge, closeSheet, run]);
 
   // 事件流出现无法补齐的缺口时，用主进程快照全量重建这张运行卡（TRD §7.8）。
   useEffect(() => {
@@ -877,52 +1240,28 @@ export function App(): ReactNode {
   const dialog = state.dialog;
   const candidate = dialog?.kind === 'publish' ? state.gui.candidate.cards[dialog.candidateId] : undefined;
   const publishView = dialog?.kind === 'publish' ? state.candidateViews[dialog.candidateId] : undefined;
+  const selectedAsset = assetSheet.assets.find(
+    (asset) => asset.assetId === assetSheet.selectedAssetId,
+  );
 
   return (
     <div className="shell" data-right-collapsed={state.gui.ui.rightCollapsed}>
-      <aside className="rail-left" aria-label="会话与 Workflow">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            弈
-          </span>
-          <span>
-            {T.app.name} <span style={{ color: 'var(--text-3)', fontWeight: 400 }}>{T.app.subtitle}</span>
-          </span>
-        </div>
-        <div className="rail-heading">
-          <span>{T.app.sessions}</span>
-          <span>{state.gui.session.sessions.length}</span>
-        </div>
-        <label className="search">
-          <span aria-hidden="true">⌕</span>
-          <input type="search" placeholder={T.app.searchPlaceholder} aria-label={T.app.searchPlaceholder} />
-        </label>
-        <div className="list">
-          <div className="list-label">{T.app.today}</div>
-          {state.gui.session.sessions.map((entry) => (
-            <button
-              key={entry.sessionId}
-              type="button"
-              className="session"
-              aria-current={entry.sessionId === state.gui.session.currentSessionId}
-            >
-              <span className="session-title">{entry.title}</span>
-              <span className="session-meta">
-                <Badge tone={entry.mode === 'explore' ? 'accent' : 'neutral'}>
-                  {T.modes[entry.mode]}
-                </Badge>
-                <StatusDot tone={entry.lastRun?.terminal === undefined ? 'accent' : 'neutral'} />
-                <span>{entry.lastRun?.terminal === undefined ? T.app.running : T.terminal[entry.lastRun.terminal]}</span>
-                <span style={{ marginLeft: 'auto' }}>{formatClock(entry.updatedAt)}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </aside>
+      <LeftRail
+        sessions={state.gui.session.sessions}
+        currentSessionId={state.gui.session.currentSessionId}
+        workflows={workflows}
+        selectedWorkflow={selectedWorkflow}
+        query={railQuery}
+        onQuery={setRailQuery}
+        onSelectSession={openSession}
+        onSelectWorkflow={chooseWorkflow}
+        onRefreshWorkflows={loadWorkflows}
+        onOpenEntry={openRailEntry}
+      />
 
       <main className="center">
         <header className="titlebar">
-          <h1 title={sessionHeading(session, 3)}>{sessionHeading(session, 3)}</h1>
+          <h1 title={sessionHeading(session, 3)}>{session?.title ?? sessionHeading(session, 3)}</h1>
           {session === undefined ? null : <Badge tone="accent">{T.modes[session.mode]}</Badge>}
           <span className="titlebar-meta">
             {run?.startedAt === undefined ? null : `${T.titlebar.round} 3 · ${formatClock(run.startedAt)}`}
@@ -1115,6 +1454,7 @@ export function App(): ReactNode {
                 at: ref.publishedAt,
               });
               dispatch({ kind: 'dialog', dialog: undefined });
+              loadWorkflows();
             })();
           }}
         />
@@ -1179,6 +1519,58 @@ export function App(): ReactNode {
             }
             dispatch({ kind: 'dialog', dialog: undefined });
           }}
+        />
+      ) : null}
+
+      {sheet === 'assets' || sheet === 'versions' ? (
+        <AssetSheet
+          status={assetSheet.status}
+          assets={assetSheet.assets}
+          error={assetSheet.error}
+          selectedAsset={selectedAsset}
+          versionsStatus={assetSheet.versionsStatus}
+          versions={assetSheet.versions}
+          versionsError={assetSheet.versionsError}
+          focus={sheet === 'versions' ? 'versions' : 'assets'}
+          onSelectAsset={selectAsset}
+          onReload={refreshAssets}
+          onReloadVersions={() => {
+            if (assetSheet.selectedAssetId !== undefined) {
+              loadAssetVersions(assetSheet.selectedAssetId);
+            }
+          }}
+          onClose={closeSheet}
+        />
+      ) : null}
+
+      {sheet === 'settings' ? (
+        <SettingsSheet
+          load={settingsSheet.load}
+          loadError={settingsSheet.loadError}
+          busy={settingsSheet.busy}
+          saveError={settingsSheet.saveError}
+          saved={settingsSheet.saved}
+          onReload={loadSettings}
+          onSave={saveSettings}
+          onClose={closeSheet}
+        />
+      ) : null}
+
+      {sheet === 'logs' ? (
+        <LogsSheet
+          status={logsSheet.status}
+          files={logsSheet.files}
+          listError={logsSheet.listError}
+          selectedId={logsSheet.selectedId}
+          readStatus={logsSheet.readStatus}
+          read={logsSheet.read}
+          readError={logsSheet.readError}
+          onReload={refreshLogs}
+          onSelect={readLogFile}
+          onRetryRead={() => {
+            if (logsSheet.selectedId !== undefined) readLogFile(logsSheet.selectedId);
+          }}
+          onClose={closeSheet}
         />
       ) : null}
 
