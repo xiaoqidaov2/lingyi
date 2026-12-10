@@ -86,6 +86,18 @@ export type AssetVersionRecord = {
   readonly publishBlockers: readonly PublishBlocker[];
 };
 
+/** 只读元数据视图：与 `AssetVersion` 同形，但 `files` 只有清单，没有内容。 */
+export type AssetVersionDescriptor = AssetVersionMeta & { readonly status: AssetVersionStatus };
+
+/** `asset:versions` 的行：版本号、内容哈希、状态与发布时间。 */
+export type AssetVersionListItem = {
+  readonly version: string;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly status: AssetVersionStatus;
+  readonly publishedAt?: string;
+};
+
 export type SaveAssetInput = {
   readonly id: string;
   readonly version: string;
@@ -128,6 +140,7 @@ export type AssetSummary = {
     readonly contentHash: string;
     readonly createdAt: string;
     readonly status: AssetVersionStatus;
+    readonly publishedAt?: string;
   }[];
   readonly updatedAt: string;
 };
@@ -688,6 +701,91 @@ export class AssetStore {
     });
   }
 
+  /* ------------------------------------------------------------------- describe */
+
+  /**
+   * 只读元数据：读取版本清单与状态，不读取任何内容文件（GUI 的 `asset:get`）。
+   * `publishBlockers` 与 `get()` 同规则：存在候选审查记录时按审查结果重算。
+   */
+  async describe(id: string, version?: string): Promise<AssetVersionDescriptor> {
+    const assetId = assertAssetId(id);
+    let targetVersion: string;
+    if (version === undefined) {
+      const pointer = await this.readPointer(assetId);
+      if (pointer === null) {
+        throw new LingyiError(
+          ERROR.STORE_VERSION_NOT_FOUND,
+          `asset has no current version: ${assetId}`,
+        );
+      }
+      targetVersion = pointer.currentVersion;
+    } else {
+      targetVersion = assertVersion(version);
+    }
+
+    const meta = await this.readMeta(this.versionDir(assetId, targetVersion));
+    if (meta === null) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `asset version not found: ${assetId}@${targetVersion}`,
+      );
+    }
+    const status = await this.statusOf(assetId, targetVersion);
+    const candidate = await this.candidates.findByAsset({
+      assetId,
+      version: targetVersion,
+      contentHash: meta.contentHash,
+    });
+    return {
+      ...meta,
+      publishBlockers:
+        candidate === null
+          ? meta.publishBlockers
+          : publishBlockersFor(candidate, {
+              acknowledgedDangerousStepIds: candidate.review?.acknowledgedDangerousStepIds ?? [],
+            }),
+      status,
+    };
+  }
+
+  /** 版本列表（GUI 的回滚入口）：只读元数据，按版本号字典序。 */
+  async versions(id: string): Promise<AssetVersionListItem[]> {
+    const assetId = assertAssetId(id);
+    let names: string[];
+    try {
+      const entries = await readdir(this.assetDir(assetId), { withFileTypes: true });
+      names = entries
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+        .map((entry) => entry.name);
+    } catch (error) {
+      if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) {
+        throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `asset not found: ${assetId}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const index = await this.loadIndex();
+    const items: AssetVersionListItem[] = [];
+    for (const version of names.sort((left, right) => left.localeCompare(right))) {
+      const meta = await this.readMeta(this.versionDir(assetId, version));
+      if (meta === null) continue;
+      const indexed = index.assets[assetId]?.versions.find((item) => item.version === version);
+      items.push({
+        version,
+        contentHash: meta.contentHash,
+        createdAt: meta.createdAt,
+        status: indexed?.status ?? 'candidate',
+        ...(indexed?.publishedAt === undefined ? {} : { publishedAt: indexed.publishedAt }),
+      });
+    }
+    if (items.length === 0) {
+      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `asset not found: ${assetId}`);
+    }
+    return items;
+  }
+
   /* ------------------------------------------------------------------------ get */
 
   async get(id: string, version?: string): Promise<AssetVersion> {
@@ -917,6 +1015,7 @@ export class AssetStore {
           contentHash: meta.contentHash,
           createdAt: meta.createdAt,
           status: indexed?.status ?? 'candidate',
+          ...(indexed?.publishedAt === undefined ? {} : { publishedAt: indexed.publishedAt }),
         });
         if (meta.createdAt > latestUpdatedAt) latestUpdatedAt = meta.createdAt;
       }

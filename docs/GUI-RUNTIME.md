@@ -30,9 +30,14 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
   schedules.json            定时任务（原子写；重启后恢复）
   schedule-history.jsonl    调度尝试历史（追加写）
   assets/                   本地资产库（CLI --root 指向同一个 dataRoot 即可共享）
+  settings.json             非敏感设置（模型档案名称、默认预算、语言；原子写）
+  settings-audit.jsonl      设置审计（who/at/changed；只追加）
   frames/blobs/sha256/      证据帧内容寻址存储
   traces/  checkpoints/
 ```
+
+资产与设置的 IPC 通道（`lingyi:asset:*`、`lingyi:settings:*`）、`settings.json` 字段、
+审计与密钥边界见 `docs/SETTINGS.md`。
 
 ## `gui-runtime.json`
 

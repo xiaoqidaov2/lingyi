@@ -545,6 +545,118 @@ export const runtimeConfigSaveResponseSchema = z.strictObject({
 });
 export type RuntimeConfigSaveResponse = z.infer<typeof runtimeConfigSaveResponseSchema>;
 
+/* ---------------------------------------------------------------- asset views */
+
+/**
+ * 本地资产库只读视图（TRD §3.12、§9.1–§9.2）。
+ *
+ * 渲染进程只拿元数据与文件清单（path/sha256/bytes），文件内容永不过 IPC；
+ * 导出与导入仍走 CLI（TRD §9.6）。`profile` 可以出现在响应里（资产库实有类型），
+ * 但通道过滤只开放 `workflow` / `skill`。
+ */
+export const assetKindSchema = z.enum(['workflow', 'skill', 'profile']);
+export type AssetKind = z.infer<typeof assetKindSchema>;
+
+/** 通道过滤只接受 TRD §3.12 列出的两类。 */
+export const assetListKindSchema = z.enum(['workflow', 'skill']);
+
+export const assetVersionStatusSchema = z.enum(['candidate', 'published', 'stale', 'archived']);
+export type AssetVersionStatus = z.infer<typeof assetVersionStatusSchema>;
+
+export const assetFileEntrySchema = z.strictObject({
+  path: z.string().min(1).max(1024),
+  sha256: contentHashSchema,
+  bytes: z.number().int().nonnegative(),
+});
+export type AssetFileEntryView = z.infer<typeof assetFileEntrySchema>;
+
+export const assetVersionSummarySchema = z.strictObject({
+  version: z.string().min(1).max(128),
+  contentHash: contentHashSchema,
+  status: assetVersionStatusSchema,
+  createdAt: z.iso.datetime(),
+  publishedAt: z.iso.datetime().optional(),
+});
+export type AssetVersionSummary = z.infer<typeof assetVersionSummarySchema>;
+
+export const assetSummarySchema = z.strictObject({
+  assetId: idSchema,
+  kind: assetKindSchema,
+  currentVersion: z.string().min(1).max(128).optional(),
+  currentStatus: assetVersionStatusSchema.optional(),
+  versions: z.array(assetVersionSummarySchema),
+  updatedAt: z.iso.datetime(),
+});
+export type AssetSummary = z.infer<typeof assetSummarySchema>;
+
+export const assetViewSchema = z.strictObject({
+  assetId: idSchema,
+  kind: assetKindSchema,
+  version: z.string().min(1).max(128),
+  contentHash: contentHashSchema,
+  createdAt: z.iso.datetime(),
+  status: assetVersionStatusSchema,
+  /** 当前指针版本；请求了历史版本时仍给出，供界面标注「当前」。 */
+  currentVersion: z.string().min(1).max(128).optional(),
+  files: z.array(assetFileEntrySchema),
+  publishBlockers: z.array(publishBlockerSchema),
+});
+export type AssetView = z.infer<typeof assetViewSchema>;
+
+export const assetListRequestSchema = z.strictObject({
+  kind: assetListKindSchema.optional(),
+  query: z.string().min(1).max(200).optional(),
+});
+export type AssetListRequest = z.infer<typeof assetListRequestSchema>;
+
+export const assetGetRequestSchema = z.strictObject({
+  assetId: idSchema,
+  version: z.string().min(1).max(128).optional(),
+});
+export type AssetGetRequest = z.infer<typeof assetGetRequestSchema>;
+
+export const assetVersionsRequestSchema = z.strictObject({ assetId: idSchema });
+export type AssetVersionsRequest = z.infer<typeof assetVersionsRequestSchema>;
+
+/* ----------------------------------------------------------------- settings */
+
+/**
+ * 非敏感设置（TRD §3.12、§9.4）。
+ *
+ * `settings.json` 是配置 `config.json` 的首版切片：只存模型档案名称、默认预算与
+ * 语言；baseUrl、模型名与密钥都不在此处，密钥只存操作系统凭据引用。持久化形状
+ * 放契约层，主进程、CLI 与测试共用同一份校验。
+ */
+export const settingsLanguageSchema = z.literal('zh-CN');
+
+export const settingsViewSchema = z.strictObject({
+  modelProfileName: z.string().min(1).max(120).optional(),
+  defaultBudget: budgetPolicySchema,
+  language: settingsLanguageSchema,
+});
+export type SettingsView = z.infer<typeof settingsViewSchema>;
+
+export const settingsUpdateSchema = z
+  .strictObject({
+    modelProfileName: z.string().min(1).max(120).optional(),
+    defaultBudget: budgetPolicySchema.optional(),
+    language: settingsLanguageSchema.optional(),
+  })
+  .refine((value) => Object.values(value).some((entry) => entry !== undefined), {
+    message: 'at least one settings field is required',
+  });
+export type SettingsUpdate = z.infer<typeof settingsUpdateSchema>;
+
+/** `<dataRoot>/settings.json` 的持久化形状（TRD §9.3 原子写）。 */
+export const storedSettingsSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  modelProfileName: z.string().min(1).max(120).optional(),
+  defaultBudget: budgetPolicySchema,
+  language: settingsLanguageSchema,
+  updatedAt: z.iso.datetime(),
+});
+export type StoredSettings = z.infer<typeof storedSettingsSchema>;
+
 /* ------------------------------------------------------------------- session */
 
 export const sessionViewSchema = z.strictObject({
@@ -653,6 +765,17 @@ export const IPC_INVOKE_CHANNELS = {
     request: runtimeConfigSaveRequestSchema,
     response: runtimeConfigSaveResponseSchema,
   },
+  'lingyi:asset:list': {
+    request: assetListRequestSchema,
+    response: z.array(assetSummarySchema),
+  },
+  'lingyi:asset:get': { request: assetGetRequestSchema, response: assetViewSchema },
+  'lingyi:asset:versions': {
+    request: assetVersionsRequestSchema,
+    response: z.array(assetVersionSummarySchema),
+  },
+  'lingyi:settings:get': { request: emptyRequest, response: settingsViewSchema },
+  'lingyi:settings:set': { request: settingsUpdateSchema, response: settingsViewSchema },
 } as const;
 
 /** event 通道：只允许主进程 → 渲染进程。 */
@@ -674,7 +797,7 @@ export const INVOKE_CHANNELS = Object.keys(IPC_INVOKE_CHANNELS) as InvokeChannel
 export const EVENT_CHANNELS = Object.keys(IPC_EVENT_CHANNELS) as EventChannelName[];
 
 const CHANNEL_NAME_PATTERN =
-  /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity|runtime-config):[a-z][A-Za-z]*$/;
+  /^lingyi:(session|goal|run|candidate|auth|capability|budget|schedule|activity|runtime-config|asset|settings):[a-z][A-Za-z]*$/;
 
 export function isInvokeChannel(channel: string): channel is InvokeChannelName {
   return Object.hasOwn(IPC_INVOKE_CHANNELS, channel);

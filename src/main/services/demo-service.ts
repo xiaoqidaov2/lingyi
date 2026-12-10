@@ -15,6 +15,8 @@ import type { RunEvent, RunReport } from '../../contracts/run.js';
 import {
   DEMO_NOW,
   demoActivity,
+  demoAssetSummary,
+  demoAssetView,
   demoBudgetPolicy,
   demoBudgetSnapshot,
   demoCandidateView,
@@ -25,6 +27,7 @@ import {
   demoSchedules,
   demoSessions,
   demoSessionsView,
+  demoSettings,
 } from './demo-fixtures.js';
 import type { EventSink, GuiService } from './gui-service.js';
 
@@ -276,6 +279,57 @@ export class DemoGuiService implements GuiService {
     _payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
   ): Promise<InvokeResponseOf<'lingyi:runtime-config:save'>> {
     throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入 gui-runtime.json');
+  }
+
+  listAssets(payload: InvokeRequestOf<'lingyi:asset:list'>): InvokeResponseOf<'lingyi:asset:list'> {
+    if (payload.kind !== undefined && payload.kind !== demoAssetSummary.kind) return [];
+    if (
+      payload.query !== undefined &&
+      !demoAssetSummary.assetId.toLowerCase().includes(payload.query.toLowerCase())
+    ) {
+      return [];
+    }
+    return [
+      { ...demoAssetSummary, versions: demoAssetSummary.versions.map((entry) => ({ ...entry })) },
+    ];
+  }
+
+  getAsset(payload: InvokeRequestOf<'lingyi:asset:get'>): InvokeResponseOf<'lingyi:asset:get'> {
+    const version = payload.version ?? demoAssetView.currentVersion;
+    if (payload.assetId !== demoAssetView.assetId || version !== demoAssetView.version) {
+      throw new LingyiError(
+        ERROR.STORE_VERSION_NOT_FOUND,
+        `演示资产不存在：${payload.assetId}@${version ?? 'current'}`,
+      );
+    }
+    return { ...demoAssetView, files: demoAssetView.files.map((file) => ({ ...file })) };
+  }
+
+  assetVersions(
+    payload: InvokeRequestOf<'lingyi:asset:versions'>,
+  ): InvokeResponseOf<'lingyi:asset:versions'> {
+    if (payload.assetId !== demoAssetSummary.assetId) {
+      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, `演示资产不存在：${payload.assetId}`);
+    }
+    return demoAssetSummary.versions.map((entry) => ({ ...entry }));
+  }
+
+  getSettings(
+    _payload: InvokeRequestOf<'lingyi:settings:get'>,
+  ): InvokeResponseOf<'lingyi:settings:get'> {
+    return {
+      ...demoSettings,
+      defaultBudget: { ...demoSettings.defaultBudget },
+    };
+  }
+
+  /** 演示模式不写设置，也不伪造审计；错误带 `unwired` 让路由层保留中文说明。 */
+  async setSettings(
+    _payload: InvokeRequestOf<'lingyi:settings:set'>,
+  ): Promise<InvokeResponseOf<'lingyi:settings:set'>> {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '演示模式不会写入设置', {
+      detail: 'unwired',
+    });
   }
 
   /** 授权卡与运行卡的状态由事件流驱动；测试与手工评审用只读快照。 */
