@@ -77,6 +77,12 @@ export type GuiService = {
   todayActivity(
     payload: InvokeRequestOf<'lingyi:activity:today'>,
   ): Awaitable<InvokeResponseOf<'lingyi:activity:today'>>;
+  getRuntimeConfig(
+    payload: InvokeRequestOf<'lingyi:runtime-config:get'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:get'>>;
+  saveRuntimeConfig(
+    payload: InvokeRequestOf<'lingyi:runtime-config:save'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:runtime-config:save'>>;
 };
 
 /** 事件推送出口：主进程 → 渲染进程，只走两个白名单事件通道。 */
@@ -111,4 +117,6 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:schedule:create': 'createSchedule',
   'lingyi:schedule:cancel': 'cancelSchedule',
   'lingyi:activity:today': 'todayActivity',
+  'lingyi:runtime-config:get': 'getRuntimeConfig',
+  'lingyi:runtime-config:save': 'saveRuntimeConfig',
 };

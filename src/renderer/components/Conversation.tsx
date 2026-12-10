@@ -12,7 +12,7 @@ import { CandidateCard } from './CandidateCard.js';
 import { RunCard } from './RunCard.js';
 import { ConfirmCard } from './ConfirmCard.js';
 import type { GuiActions } from './actions.js';
-import { Badge } from './ui.js';
+import { Badge, Button } from './ui.js';
 
 /**
  * 对话流（TRD §7.4）：按 `ConversationItem` 顺序渲染，卡片按 `cardRef` 原位更新。
@@ -31,6 +31,9 @@ export type ConversationProps = {
   empty: boolean;
   unbound: boolean;
   streamNotice: string | undefined;
+  /** 缺少 gui-runtime.json：空态给出可操作的配置入口。 */
+  runtimeConfigMissing: boolean;
+  onOpenRuntimeConfig: () => void;
 };
 
 export function Conversation(props: ConversationProps): ReactNode {
@@ -48,6 +51,15 @@ export function Conversation(props: ConversationProps): ReactNode {
           {props.unbound ? (
             <div className="banner" data-severity="warning" role="status">
               {T.empty.unbound}
+            </div>
+          ) : null}
+          {props.runtimeConfigMissing ? (
+            <div className="banner" data-severity="warning" role="status">
+              <b>{T.runtimeConfig.missingTitle}</b>
+              <span>{T.runtimeConfig.missingBody}</span>
+              <Button variant="primary" onClick={props.onOpenRuntimeConfig}>
+                {T.runtimeConfig.entry}
+              </Button>
             </div>
           ) : null}
         </div>

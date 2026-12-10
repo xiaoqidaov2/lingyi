@@ -27,6 +27,8 @@ export type RightRailProps = {
   onMarkAnomaly: () => void;
   onJumpToCard: () => void;
   onManageSchedules: () => void;
+  runtimeConfigMissing: boolean;
+  onOpenRuntimeConfig: () => void;
 };
 
 export function RightRail(props: RightRailProps): ReactNode {
@@ -63,6 +65,14 @@ export function RightRail(props: RightRailProps): ReactNode {
           )}
         </div>
         <div className="section-body">
+          {props.runtimeConfigMissing ? (
+            <>
+              <div className="banner" data-severity="warning" role="status">
+                <span>{T.runtimeConfig.rightRailHint}</span>
+              </div>
+              <Button onClick={props.onOpenRuntimeConfig}>{T.runtimeConfig.entry}</Button>
+            </>
+          ) : null}
           {props.capability?.binding === undefined ? (
             <Button variant="primary" onClick={props.onChooseWindow}>
               {T.titlebar.chooseWindow}
