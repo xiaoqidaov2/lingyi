@@ -452,14 +452,16 @@ export async function runComposition(args: {
     );
   }
 
+  // One source for the fence and for what the model may read back (#79).
+  const hostRoots = [...config.allowRoots];
   const dependencies: LoopDependencies = {
     ports: loopPortsOf(runtime, ports),
     model: ports.model,
     device: ports.device,
     observer: runtime.observer,
     host: ports.host,
-    artifacts: new FileArtifactStore(config.dataRoot),
-    hostPolicy: { allowedRoots: [...config.allowRoots] },
+    artifacts: new FileArtifactStore(config.dataRoot, { readableRoots: hostRoots }),
+    hostPolicy: { allowedRoots: hostRoots },
     ...(replay === undefined ? {} : { replay }),
   };
 
@@ -806,6 +808,8 @@ export async function runWorkComposition(args: {
     );
   };
 
+  // One source for the fence and for what the model may read back (#79).
+  const hostRoots = workspace.allowedRoots;
   const dependencies: LoopDependencies = {
     ports: {
       clock: ports.clock,
@@ -821,8 +825,8 @@ export async function runWorkComposition(args: {
     device: new NoDevicePort(),
     observer: { read: unavailable('observation port') },
     host: ports.host,
-    artifacts: new FileArtifactStore(config.dataRoot),
-    hostPolicy: { allowedRoots: [...workspace.allowedRoots], cwd: workspace.cwd },
+    artifacts: new FileArtifactStore(config.dataRoot, { readableRoots: hostRoots }),
+    hostPolicy: { allowedRoots: hostRoots, cwd: workspace.cwd },
     workspaceProbe: new FilesystemWorkspaceProbe(),
   };
 

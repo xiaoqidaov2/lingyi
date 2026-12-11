@@ -15,7 +15,7 @@
 | 截取目标窗口 | 有 | `screenshot`，Maa frame_pool |
 | 读窗口状态 | 有 | `queryState`、`queryWindowState` |
 | 枚举窗口 | 有 | `listWindows` |
-| **读文件** | 有 | `readFile`，允许根内、字节上限 1 MB、`offset`/`limit` 行范围；完整结果落 artifact，模型拿到头尾保留的摘要 |
+| **读文件** | 有 | `readFile`，允许根内、字节上限 1 MB、`offset`/`limit` 行范围；完整结果落 artifact（允许根内时带 `readPath` 供模型回读），模型拿到头尾保留的摘要 |
 | **列目录** | 有 | `listDir`，允许根内、最多 1000 条；完整列表落 artifact |
 | **搜索文件内容** | 有 | `searchFiles`，`glob` + 逐行正则，跳过符号链接/二进制/大文件；结果落 artifact |
 | **读剪贴板** | 有 | `clipboardRead` |
@@ -151,5 +151,5 @@
 - 外部审计早期的两条判断已过时：`osClick`/`osKey` 的前台授权已在组合根按 `foreground=true` 注入；工具白名单已覆盖全部 21 个动作，不是“只覆盖游戏动作”。
 - **Phase A/B 收口后重判（#40/#41/#43/#44/#46 已合并）**：文件编辑/搜索、工具结果尾部+artifact、Skill 运行时、CLI explore checkpoint、Radix/zustand、work 模式与历史已从“缺/部分”改为“有”；#47 摘要压缩、#56 electron-vite、#67 GUI checkpoint 重建入口、#72 GUI 工作入口随后已并入 main；仍余子任务/长期记忆/MCP（#48）。
 - #44（work 模式）：`RunMode=work`、无窗口观察、`workspace.ready`、历史层进 `DecisionPackage`/messages、`TraceStep.hostAction/toolResult`、`lingyi work` CLI；三轮同会话集成测试在 `test/integration/work-session.test.ts`。GUI 工作入口已接（#72）。
-- 已知边界：模型拿到的 artifact 只有相对 `dataRoot` 的 `relPath`，`readFile` 按进程 cwd 解析，回读完整结果不可靠（审计 #58）；在修复前不要把 artifact 当模型可读路径。
+- 已收口（#79）：artifact 在运行 `allowedRoots` 内时带绝对 `readPath`，模型可用 `readFile(readPath)` 回读完整结果；不在允许根内不带 `readPath`，仅人类可读。围栏与工具集未变（审计 #58 P2-1）。
 - 历史章节的 PRD §x 引用保留；Phase A 前的“无 searchFiles/applyPatch/checkpoint 只写不读”等描述已由上文替换。

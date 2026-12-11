@@ -67,6 +67,8 @@ test('the system prompt teaches patches, ranges, and tail-preserving results', (
   assert.match(prompt, /"offset":120,"limit":80/);
   assert.match(prompt, /Never rewrite a whole file/);
   assert.match(prompt, /keep the END/);
+  assert.match(prompt, /readFile\(readPath\)/);
+  assert.match(prompt, /an artifact without readPath is human-readable only/);
 });
 
 test('the budget line reports what is left, never subtracting usage a second time', () => {
@@ -93,6 +95,26 @@ test('the decision message carries the latest tool result and its artifact', () 
   assert.match(text, /last tool result #step-002 shell/);
   assert.match(text, /AssertionError: expected 1 to equal 2/);
   assert.match(text, /artifact tool-results\/run-1\/step-002\/shell\.json/);
+  assert.match(text, /no readPath: this artifact cannot be read with readFile/);
+  assert.doesNotMatch(text, /full result:/);
+});
+
+test('a readable artifact names the absolute path the model can readFile', () => {
+  const input = decisionInput();
+  const result = input.package.trajectory.toolResult;
+  assert.ok(result !== undefined);
+  assert.ok(result.artifact !== undefined);
+  result.artifact = {
+    ...result.artifact,
+    readPath: 'C:/work/.lingyi/tool-results/run-1/step-002/shell.json',
+  };
+
+  const text = buildUserText(input);
+  assert.match(
+    text,
+    /full result: C:\/work\/\.lingyi\/tool-results\/run-1\/step-002\/shell\.json \(read it with readFile\)/,
+  );
+  assert.doesNotMatch(text, /cannot be read with readFile/);
 });
 
 test('stage summaries and repeated steps reach the decision message', () => {

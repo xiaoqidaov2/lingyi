@@ -1146,7 +1146,8 @@ export async function runLoop(
             try {
               const stat = await raceAbort(host.statPath({ path: action.path }), signal);
               if (stat.mtimeMs === cached.result.mtimeMs && stat.size === cached.result.size) {
-                const summary = `cache hit: ${action.path} unchanged since ${cached.tool.stepId} (${stat.size}B, ${stat.mtimeMs}ms mtime); full result at ${cached.tool.artifact?.relPath ?? 'the earlier step'}`;
+                const artifactAt = cached.tool.artifact?.readPath ?? cached.tool.artifact?.relPath;
+                const summary = `cache hit: ${action.path} unchanged since ${cached.tool.stepId} (${stat.size}B, ${stat.mtimeMs}ms mtime); full result at ${artifactAt ?? 'the earlier step'}`;
                 lastToolResult = {
                   stepId,
                   actionKind: action.kind,
