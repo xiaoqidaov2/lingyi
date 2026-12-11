@@ -1,5 +1,7 @@
 # GUI 真实服务与运行配置（Issue #27）
 
+最后核对：2026-12-11，`main` @ `531f813`；历史描述与当前代码冲突时以代码为准。
+
 GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备、模型与运行循环。
 演示数据只在显式 `--demo` 下使用，任何未接线的能力都会返回带「未接线」说明的错误，
 不会回退到 `demo-fixtures.ts`。
@@ -139,7 +141,7 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
 恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作逐项确认）、窗口能力/列表/
 绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取与原子保存、候选审查
 （`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、资产查询与设置
-读写（`asset:list/get/versions`、`settings:get/set`，暂无界面入口）、真实识别引擎
+读写（`asset:list/get/versions`、`settings:get/set`，界面入口见下）、真实识别引擎
 （`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。窗口绑定后的输入
 探测也用同一条真实装配：识别运行时 → 断言求值器 → `StateChangeVerifier`；没有
 verifier 的 `WindowsDevice` 会把所有输入方式判成拒绝（Issue #92），GUI 不得再走那条路。
@@ -172,9 +174,10 @@ Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowRepla
 这条不是缺口，其余通道均已接线。
 
 `schedule:list` 返回 `schedules.json` 中的真实任务；创建/取消写同一文件并更新内存调度，
-空列表就是真实空列表。左栏 Workflow 库与资产/版本/日志/设置入口已移除：`asset:*` 与
-`settings:*` 通道已实现但还没有 Sheet，日志没有通道；按 TRD §7.10A，入口缺界面/验收时
-删除，缺口登记在 `docs/ui/GUI-IMPLEMENTATION.md` §5 第 5 项。
+空列表就是真实空列表。左栏 Workflow 列表与资产/版本/日志/设置四个次级入口已接线（#42）：
+`asset:list/get/versions`、`settings:get/set`、`logs:list/read` 均有 Sheet；Workflow 列表只读
+已发布且为当前版本的资产，失败显示错误与重试。界面差异与走查表见
+`docs/ui/GUI-IMPLEMENTATION.md` §5、§7。
 
 ## 定时任务（LY-13）
 

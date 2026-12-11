@@ -1,18 +1,25 @@
 # 灵弈（LingYi）
 
-灵弈是一个面向游戏界面的 Agent Harness。它不靠模型每一步临场发挥：一次成功操作会被沉淀为带断言的 Workflow，之后由确定性运行时复跑；失败时模型读取诊断、提出修复候选，经审查后发布。
+灵弈是一个面向游戏界面的 Agent Harness。它不靠模型每一步临场发挥：一次成功操作会被记录成 Trace，编译为带断言的 Workflow，之后由确定性运行时复跑；正常路径不调用模型。
 
-当前状态：Windows 原型已跑通核心链路，正在补齐通用 Work 能力与上下文管理，尚未正式发布。
+当前状态：0.1 候选（Windows x64），尚未发布。核心链路（录制 → 编译 → 确定性复跑）、work 模式与 checkpoint 恢复已在 Windows 11 真机验收；安装包未签名，Windows 10 干净机与端到端延迟测量（#108）未完成。
 
-## 开发计划
+## 0.1 能力（均有代码与验收证据）
 
-- 补齐通用 Work 能力：文件增删改查、搜索、补丁与命令执行
-- 会话复用与历史进模型，补上下文压缩和提示词缓存优化
-- 重做工具结果回填，避免截断关键信息
-- 完善 Skill 自进化，发布前须经审查确认
-- 完成干净机验证与合规记录后正式发布
+- 录制 → 编译：被动钩子记录真实输入为 Trace，`lingyi compile` 生成带断言的 Workflow 候选。
+- 确定性复跑：已发布 Workflow 按版本与内容哈希复跑，正常路径 `modelCalls=0`（模型不在回路里）。
+- 可回放诊断：动作、断言、模型调用与证据帧落 Trace；事件流可按 `seq` 重放，运行报告落盘。
+- 危险动作授权：`shell`、写文件、补丁、删除、移动逐次确认；无人值守遇到危险或未确认步骤直接拒绝。
+- work 模式：不绑定游戏窗口，同一会话多轮文件/命令任务，历史进模型；命令行中断后可从 checkpoint 续跑。
 
-详细波次、负责人与逐项验收：`docs/UPDATE-PLAN-2026-12-11.md`（Issues #39–#48）。
+完整边界与未纳入项见 [`docs/RELEASE-0.1.md`](docs/RELEASE-0.1.md)。
+
+## 后续（不在 0.1）
+
+- 端到端单步延迟 p50/p95 实测（#108）
+- 定时任务复用绑定 Workflow 的 rerun 与危险步骤检查（#106）
+- 发布验证改执行器自动复跑，去掉手填 `--runs` / `--pass-rate`（#107）
+- 子任务、跨运行长期记忆、MCP/插件（#48）
 
 ## 文档
 
@@ -20,6 +27,7 @@
 |---|---|
 | `docs/archive/` | 历史文档 |
 | `docs/PROCESS.md` | 工作流：Issue 驱动、阶段门里程碑、派活与收口约定 |
+| `docs/RELEASE-0.1.md` | 0.1 发版说明：能力边界、未纳入项、已知限制与发布前检查 |
 | `docs/CHECKPOINT-RESUME.md` | checkpoint 恢复：CLI `--resume`、GUI 回执与完整性校验 |
 | `CONTRIBUTING.md` | 贡献指南：分支与提交、PR 门槛、发布与安装走查 |
 
@@ -48,7 +56,7 @@ npm run package     # NSIS 安装包（Windows x64）
 
 依赖按阶段锁定，不一次性铺满：
 
-| 包 | 版本 | 阶段 | 用途 |
+| 包 | 版本 | 引入阶段 | 用途 |
 |---|---|---|---|
 | `zod` | 4.6.7 | G1 | 跨模块契约校验 |
 | `@maaxyz/maa-node` | 5.14.2 | G0 | 设备层 MaaFramework 绑定（LGPL-3.0） |
@@ -57,7 +65,7 @@ npm run package     # NSIS 安装包（Windows x64）
 | `@radix-ui/react-dialog` / `react-dropdown-menu` / `react-tooltip` / `react-slot` / `react-toggle-group` | 1.3.4 / 2.2.4 / 1.4.4 / 1.5.3 / 1.2.4 | G4 | shadcn/ui 基础件（Radix） |
 | `zustand` | 5.1.0 | G4 | 渲染进程状态容器 |
 | `electron` | 45.6.1 | G4 | 桌面壳（开发依赖） |
-| `electron-vite` / `vite` | 5.0.0 / 7.3.8 | G4 | main/preload/renderer 构建（开发依赖，PRD §14） |
+| `electron-vite` / `vite` | 5.0.0 / 7.3.8 | G4 | main/preload/renderer 构建（开发依赖） |
 | `electron-builder` | 26.18.0 | G4 | NSIS 打包（开发依赖） |
 
 shadcn/ui（Radix）与 zustand 已接入；构建由 `electron-vite`（`electron.vite.config.ts`）统一接管 main/preload/renderer：渲染层打包成单文件 `dist/renderer/app.js`，仍由 `<script src>` 加载（ES 模块脚本，不内联、不 eval），CSP 与 `sandbox`/`contextIsolation` 不变；preload 产出 `dist/preload/main/preload.cjs`（CJS），main 产出 `dist/src/main/main.js`。`tsc -p tsconfig.build.json` 仍负责 CLI 与 Node 侧模块。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
@@ -66,7 +74,7 @@ shadcn/ui（Radix）与 zustand 已接入；构建由 `electron-vite`（`electro
 
 ```text
 src/contracts/     Zod schema 与类型，跨模块唯一来源
-src/core/          运行时、编译、修复、进化、上下文、护栏、存储、调度
+src/core/          运行时循环、编译、Workflow 复跑、会话、调度、Skill 相关性注入、Trace、护栏、存储
 src/device/        DevicePort、Maa 宿主客户端、探测、Mock
 src/model/         ModelPort、OpenAI 兼容适配器、FakeModel
 src/app/           应用服务层（GUI 与 CLI 共用）
