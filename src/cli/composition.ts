@@ -1281,6 +1281,11 @@ export type WorkPortsOptions = {
   readonly foreground?: boolean;
   /** 值守时的确认回调；缺省表示没有人可问。 */
   readonly confirm?: (request: AuthorizationRequest) => Promise<boolean>;
+  /**
+   * 已有授权门（GUI 的授权卡）。给了就不再按 `unattended/confirm` 新建，
+   * 危险动作仍逐次走同一个门。
+   */
+  readonly authorization?: AuthorizationGate;
 };
 
 export type CreatedWorkPorts = {
@@ -1343,10 +1348,12 @@ export async function createWorkPorts(options: WorkPortsOptions): Promise<Create
     ports: {
       host,
       model,
-      authorization: new PolicyAuthorizationGate({
-        unattended: options.unattended,
-        ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
-      }),
+      authorization:
+        options.authorization ??
+        new PolicyAuthorizationGate({
+          unattended: options.unattended,
+          ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
+        }),
       clock: options.clock,
       events: options.events,
     },

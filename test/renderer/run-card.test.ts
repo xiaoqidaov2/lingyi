@@ -295,3 +295,29 @@ test('运行卡键盘可达：停止与更多是原生按钮，证据展开可 T
   assert.match(html, /展开证据|收起证据/);
   assert.match(html, /role="progressbar"/);
 });
+
+test('work 运行卡：标工作区路径与任务徽标，展开证据不出现截图', () => {
+  const started: RunEvent = {
+    runId: 'run-work',
+    stepId: '',
+    state: 'Probing',
+    timestamp: START,
+    type: 'run.started',
+    mode: 'work',
+    budgetPolicy: { maxSteps: 6, maxDurationMs: 60000, maxTokens: 30000 },
+    workspace: {
+      root: 'C:/projects/lingyi',
+      cwd: 'C:/projects/lingyi',
+      allowedRoots: ['C:/projects/lingyi'],
+    },
+  };
+  const state = feed(initialAppState(), 'run-work', [started]);
+  const run = runOf(state, 'run-work');
+  assert.equal(run.workspaceRoot, 'C:/projects/lingyi');
+
+  const html = renderRun(state, 'run-work', true);
+  assert.match(html, /工作区任务/);
+  assert.match(html, /C:\/projects\/lingyi/);
+  assert.match(html, /工作模式不截图/);
+  assert.doesNotMatch(html, /当前帧截图/);
+});

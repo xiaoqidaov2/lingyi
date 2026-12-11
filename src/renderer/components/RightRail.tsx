@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { RunMode } from '../../contracts/common.js';
 import type { ActivitySummary, CapabilitySnapshot, ScheduleSummary } from '../../contracts/ipc.js';
 import type { ErrorCode } from '../../contracts/errors.js';
 import type { BudgetPolicy, BudgetSnapshot } from '../../contracts/run.js';
@@ -14,6 +15,9 @@ import { Badge, Button } from './ui.js';
  */
 export type RightRailProps = {
   collapsed: boolean;
+  mode: RunMode;
+  /** Chosen work folder; the connection section shows it instead of a window. */
+  workspacePath: string | undefined;
   capability: CapabilitySnapshot | undefined;
   run: RunCardView | undefined;
   budget: { policy: BudgetPolicy; snapshot: BudgetSnapshot } | undefined;
@@ -58,13 +62,25 @@ export function RightRail(props: RightRailProps): ReactNode {
         <div className="section-head">
           <h2>{T.rightRail.connection}</h2>
           <span className="titlebar-spacer" />
-          {props.capability?.binding === undefined ? (
+          {props.mode === 'work' ? (
+            <Badge tone="info">{T.rightRail.workMode}</Badge>
+          ) : props.capability?.binding === undefined ? (
             <Badge tone="warning">{T.rightRail.unbound}</Badge>
           ) : (
             <Badge tone="accent">{T.rightRail.bound}</Badge>
           )}
         </div>
         <div className="section-body">
+          {props.mode === 'work' ? (
+            <>
+              <div className="kv">
+                <span>{T.workspace.label}</span>
+                <span>{props.workspacePath ?? '—'}</span>
+              </div>
+              <div className="composer-hint">{T.rightRail.workIdle}</div>
+            </>
+          ) : (
+            <>
           {props.runtimeConfigMissing ? (
             <>
               <div className="banner" data-severity="warning" role="status">
@@ -147,6 +163,8 @@ export function RightRail(props: RightRailProps): ReactNode {
                   {T.rightRail.markAnomaly}
                 </Button>
               </div>
+            </>
+          )}
             </>
           )}
         </div>

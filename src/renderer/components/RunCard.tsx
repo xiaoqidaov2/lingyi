@@ -170,7 +170,9 @@ export function RunCard(props: RunCardProps): ReactNode {
           view.recovery.blockedReason === 'pending_side_effect') ? (
           <Badge tone="danger">{T.runStatus.pending_side_effect}</Badge>
         ) : null}
-        <Badge>{view.workflowLabel ?? T.runCard.modelExplore}</Badge>
+        <Badge>
+          {view.workflowLabel ?? (view.mode === 'work' ? T.runCard.workBadge : T.runCard.modelExplore)}
+        </Badge>
         {view.mode === undefined ? null : <Badge tone="info">{T.modes[view.mode]}</Badge>}
         {view.resumedFrom === undefined ? null : (
           <Badge tone="info">
@@ -256,6 +258,12 @@ export function RunCard(props: RunCardProps): ReactNode {
 
       {view.recovery === undefined ? (
         <>
+      {view.mode === 'work' && view.workspaceRoot !== undefined ? (
+        <div className="card-meta" data-workspace={view.workspaceRoot}>
+          <span>{T.runCard.workspace}</span>
+          <code>{view.workspaceRoot}</code>
+        </div>
+      ) : null}
       {view.pendingSideEffects.length === 0 ? (
         <PhaseBar barIndex={view.barIndex} status={view.status} />
       ) : (
@@ -376,11 +384,17 @@ export function RunCard(props: RunCardProps): ReactNode {
 
       {props.expanded ? (
         <div className="evidence">
-          <div>
-            {T.runCard.evidence} · 当前帧{' '}
-            <code>{shortHash(view.lastFrameSha256)}</code>
-          </div>
-          <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
+          {view.mode === 'work' ? (
+            <div>{T.runCard.workNoFrame}</div>
+          ) : (
+            <>
+              <div>
+                {T.runCard.evidence} · 当前帧{' '}
+                <code>{shortHash(view.lastFrameSha256)}</code>
+              </div>
+              <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
+            </>
+          )}
           {view.pendingSideEffects.map((pending) => (
             <div key={`${pending.stepId}:${pending.actionDigest}`}>
               {pending.stepId} · {pending.status === 'possibly_executed' ? T.runCard.sideEffectPossibly : T.runCard.sideEffectUnknown}

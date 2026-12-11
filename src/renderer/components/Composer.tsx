@@ -24,6 +24,8 @@ export type ComposerProps = {
   onSubmit: (text: string) => void;
   onStop: () => void;
   rerunSelected: boolean;
+  /** work only: the chosen folder passed the main-process fence check. */
+  workReady: boolean;
   blockedHint: string | undefined;
   picker: ReactNode;
   budget: string | undefined;
@@ -33,6 +35,7 @@ const MODES: readonly { mode: RunMode; label: string; hint: string }[] = [
   { mode: 'explore', label: T.modes.explore, hint: T.modes.exploreHint },
   { mode: 'record', label: T.modes.record, hint: T.modes.recordHint },
   { mode: 'rerun', label: T.modes.rerun, hint: T.modes.rerunHint },
+  { mode: 'work', label: T.modes.work, hint: T.modes.workHint },
 ];
 
 export function Composer(props: ComposerProps): ReactNode {
@@ -44,9 +47,11 @@ export function Composer(props: ComposerProps): ReactNode {
         ? T.composer.goalPlaceholder
         : props.mode === 'record'
           ? T.composer.recordPlaceholder
-          : props.rerunSelected
-            ? T.composer.rerunNotePlaceholder
-            : T.composer.rerunPlaceholder;
+          : props.mode === 'work'
+            ? T.composer.workPlaceholder
+            : props.rerunSelected
+              ? T.composer.rerunNotePlaceholder
+              : T.composer.rerunPlaceholder;
 
   const sendLabel = props.running
     ? T.composer.sendCorrection
@@ -54,11 +59,15 @@ export function Composer(props: ComposerProps): ReactNode {
       ? T.composer.recordSend
       : props.mode === 'rerun'
         ? T.composer.rerunSend
-        : T.composer.send;
+        : props.mode === 'work'
+          ? T.composer.workSend
+          : T.composer.send;
 
   const missingText = props.mode !== 'rerun' && props.draft.trim().length === 0;
   const missingWorkflow = props.mode === 'rerun' && !props.rerunSelected;
-  const disabled = props.unbound || props.recording || missingText || missingWorkflow;
+  const missingWorkspace = props.mode === 'work' && !props.workReady;
+  const disabled =
+    props.unbound || props.recording || missingText || missingWorkflow || missingWorkspace;
 
   return (
     <form
@@ -127,7 +136,9 @@ export function Composer(props: ComposerProps): ReactNode {
       </div>
 
       <div className="composer-foot">
-        <span>{props.blockedHint ?? T.composer.hint}</span>
+        <span>
+          {props.blockedHint ?? (props.mode === 'work' ? T.composer.workHint : T.composer.hint)}
+        </span>
         {props.running ? (
           <button
             type="button"

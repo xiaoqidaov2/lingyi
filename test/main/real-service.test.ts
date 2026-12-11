@@ -107,6 +107,7 @@ function liveProgress(
   fingerprint: RunProgress['envFingerprint'],
   pendingSideEffects: PendingSideEffect[] = [],
 ): RunProgress {
+  if (!('gameProfileRef' in args.config)) throw new Error('explore needs a window config');
   return {
     schemaVersion: 1,
     runId: args.runId,

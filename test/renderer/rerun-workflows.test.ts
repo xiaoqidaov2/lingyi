@@ -154,6 +154,25 @@ test('rerun 提交载荷带 workflowRef，不带 explore 预算', () => {
   assert.deepEqual(explore.budget, { maxSteps: 8, maxDurationMs: 300000, maxTokens: 60000 });
 });
 
+test('work 提交带工作区路径与会话 id，不带窗口字段或模型预算', () => {
+  const payload = buildGoalSubmitRequest({
+    text: '第二轮：跑 npm test',
+    mode: 'work',
+    workspaceRoot: 'C:/projects/lingyi',
+    sessionId: 'ses-work',
+  });
+
+  assert.deepEqual(payload, {
+    text: '第二轮：跑 npm test',
+    mode: 'work',
+    workspaceRoot: 'C:/projects/lingyi',
+    sessionId: 'ses-work',
+  });
+  assert.equal('gameProfileRef' in payload, false);
+  assert.equal('windowBindingId' in payload, false);
+  assert.equal('budget' in payload, false);
+});
+
 test('选择器渲染：加载、空态、错误与服务错误码', () => {
   const loading = renderToStaticMarkup(
     WorkflowPicker({

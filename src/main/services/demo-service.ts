@@ -87,6 +87,20 @@ export class DemoGuiService implements GuiService {
     };
   }
 
+  /** 演示模式没有文件夹对话框；工作区校验只按形状回答，不冒充真实磁盘检查。 */
+  checkWorkspace(
+    payload: InvokeRequestOf<'lingyi:workspace:check'>,
+  ): InvokeResponseOf<'lingyi:workspace:check'> {
+    const absolute = payload.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(payload.path);
+    return absolute ? { ok: true, path: payload.path } : { ok: false, reason: 'not_absolute' };
+  }
+
+  chooseWorkspace(
+    _payload: InvokeRequestOf<'lingyi:workspace:choose'>,
+  ): InvokeResponseOf<'lingyi:workspace:choose'> {
+    return { path: 'C:/Games/SlayTheSpire2' };
+  }
+
   /**
    * 演示数据里没有真实钩子：开始录制显式失败，绝不返回一段假 trace。
    * 状态如实回答「没有录制」，界面照常轮询不会炸。
