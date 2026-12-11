@@ -594,8 +594,9 @@ type PendingAuthorization = {
  *
  * 循环只在 `move('authorization_required')` 之后调用授权门，因此这里发出的
  * `authorization.required` 事件带有真实的运行状态（`AwaitingAuthorization`）。
- * 循环在拿到决定后还会再发一次同名事件；服务层按 `authId` 丢弃重复的那条，
- * 否则界面上已确认的卡片会被重置回 pending。
+ * 首条事件必须先真正转发进 broker，之后才能登记为该门「已发出」；循环在拿到
+ * 决定后还会再发一次同名事件，服务层按 `authId` 丢弃重复的那条，否则界面上
+ * 已确认的卡片会被重置回 pending。登记顺序反了会把首条也当重复丢掉（Issue #81）。
  */
 class GuiAuthorizationGate implements AuthorizationGate {
   private sequence = 0;
@@ -624,7 +625,6 @@ class GuiAuthorizationGate implements AuthorizationGate {
 
     this.sequence += 1;
     const authId = `auth-${request.runId}-${request.stepId}-${this.sequence}`;
-    this.emitted.add(authId);
     const emitted = this.deps.emit({
       runId: request.runId,
       stepId: request.stepId,
@@ -639,9 +639,10 @@ class GuiAuthorizationGate implements AuthorizationGate {
         : { workflowVersion: this.deps.workflowVersion }),
     });
     if (!emitted) {
-      this.emitted.delete(authId);
       return { authId, granted: false, reason: 'event_rejected' };
     }
+    // 只有真正转发进 broker 后才登记；否则 emitRunEvent 会把首条当重复丢弃。
+    this.emitted.add(authId);
 
     const decision = Promise.withResolvers<boolean>();
     this.pending.set(authId, {
