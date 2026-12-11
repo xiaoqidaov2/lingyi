@@ -393,8 +393,13 @@ export function describeEvent(event: RunEvent): string {
       return `root=${event.root} allowedRoots=${event.allowedRoots.join('|')}`;
     case 'run.state':
       return `${event.from} -> ${event.to}${event.reason === undefined ? '' : ` (${event.reason})`}`;
-    case 'probe.completed':
-      return `input=${event.inputMode} capture=${event.captureMode} cacheHit=${String(event.cacheHit)}`;
+    case 'probe.completed': {
+      const recovery =
+        event.recovery === undefined
+          ? ''
+          : ` recovery=${event.recovery.strategy}:${event.recovery.recovered ? 'recovered' : 'not_recovered'}`;
+      return `input=${event.inputMode} capture=${event.captureMode} cacheHit=${String(event.cacheHit)}${recovery}`;
+    }
     case 'window.readiness':
       return `phase=${event.phase} elapsedMs=${event.elapsedMs} polls=${event.polls} budget=${event.timeoutMs}`;
     case 'observe.completed': {

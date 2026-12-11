@@ -2399,6 +2399,7 @@ type InputProbeResult = {
   before?: { frame: FrameRef; window: WindowState };
   after?: { frame: FrameRef; window: WindowState };
   anchoredTouchSideEffect?: { flashObserved: boolean; recovered: boolean; note?: string };
+  recovery?: { attempted: boolean; recovered: boolean; strategy: 'auto' | 'restore_click'; note?: string };
   decidedAt: string;
 };
 
@@ -2570,7 +2571,11 @@ PRD v3.0 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 
 2. 未命中或缓存失效：选择安全目标，截图并记录 `WindowState` 基线。
 3. 按候选顺序逐个尝试：以该方式发送探测点击（`click`）→ 等待状态变化（估算 ≤3000ms）→ 用 `ProbeVerifier` 求值 `expectChange` 断言 → 截图并再次记录 `WindowState` → 对比。
 4. 判定接受：断言通过且出现目标的可逆变化；同时记录光标是否移动、前台窗口是否变化、Z-order/不透明度/图层样式是否变化。
-5. 按 `recover` 恢复目标状态并记录；无法恢复时写入探测日志并告知用户（PRD §5.1），不是探测失败。
+5. 按 `recover` 恢复目标状态并记录为 `InputProbeResult.recovery = { attempted, recovered, strategy, note? }`：
+   - `restore_click`：用已接受的 `inputMode` 点击 `restorePoint`；坐标必填，缺失时 `attempted=false` 并写明原因，不伪造发送；
+   - `auto`：键盘通道可用时先按一次 Escape，仍无可观察变化再试 `restorePoint`（若有）；
+   - `timeoutMs` 是等待可观察变化的上限；最多恢复一次，不循环。`recovered` 的判据是恢复输入后画面与探测后帧不同。
+   无法恢复时写入探测日志并告知用户（PRD §5.1），**不是探测失败**：probe 的 `status` 保持 `verified`。这与 §6.9A 的窗口副作用恢复不同：`anchored_touch` 的 Z-order/不透明度未恢复仍停用该方式。
 6. 第一个被接受的指针方式写入缓存；截图方式取最近一次成功的模式；键盘通道按上表规则确定。
 7. 全部方式被拒且用户未同意前台 → `no_accepted_mode`，本次运行停止（`ENVIRONMENT_UNSUPPORTED` / `input_not_accepted`，PRD §8.2-3）。若失败原因是宿主完整性级别低于游戏进程，改记 `input_requires_elevation`，引导提升宿主权限后重探，不写永久不支持缓存。
 8. 写探测日志：每个方式的 `ProbeAttempt`、前后帧引用、窗口状态快照、恢复结果、版本与时间；结果经 `AssetStore` 以 `cacheKeyHash` 为键持久化（存储键格式见 09 章）。
@@ -2794,6 +2799,8 @@ G0 的交付是"参考任务、设备探针、依赖验证"（PRD §12.2）。�
 | G0-7 | 崩溃/超时/进程退出可捕获（§8.3） | 杀游戏进程；杀设备宿主（独立进程形态）；注入挂起与超时 | 上层进入 `Failed`/`Aborted` 并带错误码；无僵尸进程；Trace 保留 | 运行报告、事件日志 |
 | G0-8 | LGPL G0 草案（§8.3、§14） | 按 6.6 字段表填写：分发路径判定、集成形式、源码提供方式、替换/重新链接验证路径 | 字段齐全、结论可复核；替换路径在 G0 可执行（G4 实做） | 合规记录草案 |
 | G0-9 | 探测副作用为 0（§12.1） | 汇总 G0-2/G0-3/G0-5 的全部探测：前后对比游戏状态账本与窗口状态 | 非预期变化数为 0；`anchored_touch` 闪烁单列且已恢复 | 对比汇总表 |
+
+**探测后恢复（G0-2/G0-3 共用）**：探测判定 `verified` 后按档案 `recover` 恢复目标状态。`restore_click` 用已接受方式点击 `restorePoint`；`auto` 先按一次 Escape，仍无变化再试 `restorePoint`；最多一次，`timeoutMs` 为等待上限。恢复结果写入 `InputProbeResult.recovery`；恢复失败只记录并告知用户，不改写 `verified`（§6.4 第 5 步），也不计入 §6.9A 的窗口副作用停用——后者只针对 `anchored_touch` 的 Z-order/不透明度恢复。
 
 **证据留存**：JSON 探测报告、断言结果与版本锚定表提交到 `docs/g0-evidence/`（G0 时新建），每个证据文件带 sha256；原始截图可能含游戏画面与账号信息，默认不入库，仅本地留存并在索引中记录哈希与说明（PRD §10.3）。
 

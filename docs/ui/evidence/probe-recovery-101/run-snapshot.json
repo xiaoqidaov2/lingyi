@@ -1,0 +1,506 @@
+{
+  "requestId": "lingyi:run:snapshot#18",
+  "ok": true,
+  "data": {
+    "report": {
+      "schemaVersion": 2,
+      "runId": "run-mxixm2dx-1",
+      "sessionId": "ses-mxixm2dw-1",
+      "mode": "explore",
+      "gameProfileRef": {
+        "id": "game.slay-the-spire-2",
+        "version": "0.107.1",
+        "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+      },
+      "startedAt": "2026-12-11T11:57:55.221Z",
+      "endedAt": "2026-12-11T11:59:02.144Z",
+      "terminal": "Done",
+      "modelCalls": 1,
+      "steps": {
+        "total": 1,
+        "succeeded": 1,
+        "failed": 0,
+        "interrupted": 0,
+        "skipped": 0
+      },
+      "budget": {
+        "stepsUsed": 1,
+        "durationMs": 66168,
+        "tokensUsed": 2008,
+        "costUsed": 0.0007589999999999999
+      },
+      "envFingerprint": {
+        "schemaVersion": 1,
+        "gameProfileRef": {
+          "id": "game.slay-the-spire-2",
+          "version": "0.107.1",
+          "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+        },
+        "exeIdentity": {
+          "pathStem": "SlayTheSpire2.exe",
+          "version": "1.0.0.0"
+        },
+        "windowClass": "Engine",
+        "windowMode": "borderless",
+        "clientArea": {
+          "width": 1922,
+          "height": 1080
+        },
+        "dpi": 96,
+        "screenshotSpace": {
+          "width": 1281,
+          "height": 720
+        },
+        "captureMode": "frame_pool",
+        "displayHandleResolution": "matched",
+        "monitorTopologySignature": "monitor:0,0,1920x1080;primary=yes",
+        "contentProtected": false,
+        "inputMode": "post_message",
+        "maaFrameworkVersion": {
+          "major": 5,
+          "minor": 14,
+          "patch": 2
+        },
+        "piVersion": "5.14.2",
+        "binding": {
+          "package": "@maaxyz/maa-node",
+          "version": "5.14.2"
+        },
+        "hostIntegrity": "medium",
+        "gameIntegrity": "medium",
+        "windowsBuild": "10.0.26300",
+        "recordedAt": "2026-12-11T11:58:02.252Z"
+      },
+      "traceRef": {
+        "traceId": "run-mxixm2dx-1",
+        "path": "C:\\Users\\qq289\\AppData\\Local\\Temp\\lingyi-101-e2e\\data\\traces\\run-mxixm2dx-1\\trace.jsonl"
+      },
+      "pendingSideEffects": []
+    },
+    "lastSeq": 19,
+    "recent": [
+      {
+        "seq": 1,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "",
+          "state": "Probing",
+          "timestamp": "2026-12-11T11:58:02.254Z",
+          "type": "run.state",
+          "from": "Idle",
+          "to": "Probing",
+          "reason": "request validated and the window run lock is held"
+        }
+      },
+      {
+        "seq": 2,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "",
+          "state": "Probing",
+          "timestamp": "2026-12-11T11:58:02.255Z",
+          "type": "run.started",
+          "mode": "explore",
+          "modelProfileId": "local-endpoint:remote-magpie/auto/deepseek-v4.1-flash",
+          "budgetPolicy": {
+            "maxSteps": 3,
+            "maxDurationMs": 180000,
+            "maxTokens": 80000
+          },
+          "envFingerprint": {
+            "schemaVersion": 1,
+            "gameProfileRef": {
+              "id": "game.slay-the-spire-2",
+              "version": "0.107.1",
+              "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+            },
+            "exeIdentity": {
+              "pathStem": "SlayTheSpire2.exe",
+              "version": "1.0.0.0"
+            },
+            "windowClass": "Engine",
+            "windowMode": "borderless",
+            "clientArea": {
+              "width": 1922,
+              "height": 1080
+            },
+            "dpi": 96,
+            "screenshotSpace": {
+              "width": 1281,
+              "height": 720
+            },
+            "captureMode": "frame_pool",
+            "displayHandleResolution": "matched",
+            "monitorTopologySignature": "monitor:0,0,1920x1080;primary=yes",
+            "contentProtected": false,
+            "inputMode": "post_message",
+            "maaFrameworkVersion": {
+              "major": 5,
+              "minor": 14,
+              "patch": 2
+            },
+            "piVersion": "5.14.2",
+            "binding": {
+              "package": "@maaxyz/maa-node",
+              "version": "5.14.2"
+            },
+            "hostIntegrity": "medium",
+            "gameIntegrity": "medium",
+            "windowsBuild": "10.0.26300",
+            "recordedAt": "2026-12-11T11:58:02.252Z"
+          }
+        }
+      },
+      {
+        "seq": 3,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "",
+          "state": "Probing",
+          "timestamp": "2026-12-11T11:58:02.255Z",
+          "type": "probe.completed",
+          "inputMode": "post_message",
+          "captureMode": "frame_pool",
+          "cacheHit": false,
+          "evidenceRefs": [
+            {
+              "frameSha256": "c9ffec936d3fffba028bb6ad58fff5839a053b229c2dd2103245c9f62d4530bc"
+            },
+            {
+              "frameSha256": "4141575f63f3156f44e1bd760ea835897be2bb4f538b2fb8a95a1db63c07c2b8"
+            }
+          ],
+          "recovery": {
+            "attempted": true,
+            "recovered": true,
+            "strategy": "restore_click"
+          }
+        }
+      },
+      {
+        "seq": 4,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "",
+          "state": "Probing",
+          "timestamp": "2026-12-11T11:58:02.263Z",
+          "type": "checkpoint.written",
+          "seq": 0,
+          "ledgerHash": "119372d29b702cc28cec043592c9dbab64d8b3bb89bd259d59b9c9b813ffca95",
+          "budget": {
+            "stepsUsed": 0,
+            "durationMs": 6377,
+            "tokensUsed": 0,
+            "costUsed": null
+          }
+        }
+      },
+      {
+        "seq": 5,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "",
+          "state": "Observing",
+          "timestamp": "2026-12-11T11:58:02.263Z",
+          "type": "run.state",
+          "from": "Probing",
+          "to": "Observing",
+          "reason": "probe cache hit or probe passed"
+        }
+      },
+      {
+        "seq": 6,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Observing",
+          "timestamp": "2026-12-11T11:58:02.394Z",
+          "type": "observe.completed",
+          "frameRef": {
+            "sha256": "bc4d30bceaf325dd02e210afd3148e5c04e75ff5dd09f404e4e388d34bb66285",
+            "relPath": "blobs/sha256/bc/bc4d30bceaf325dd02e210afd3148e5c04e75ff5dd09f404e4e388d34bb66285.png",
+            "width": 1281,
+            "height": 720,
+            "space": "screenshot",
+            "kind": "full",
+            "capturedAt": "2026-12-11T11:58:02.337Z"
+          },
+          "assertions": [
+            {
+              "index": 0,
+              "kind": "pixel",
+              "passed": false,
+              "elapsedMs": 24,
+              "confidence": 0,
+              "ledgerField": "screen.settings_open",
+              "failure": {
+                "reason": "pixel: matched ratio 0.0000 below required 0.02"
+              }
+            }
+          ],
+          "ledgerDiff": []
+        }
+      },
+      {
+        "seq": 7,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Deciding",
+          "timestamp": "2026-12-11T11:58:02.395Z",
+          "type": "run.state",
+          "from": "Observing",
+          "to": "Deciding",
+          "reason": "capture, assertions and ledger update completed"
+        }
+      },
+      {
+        "seq": 8,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Deciding",
+          "timestamp": "2026-12-11T11:58:02.395Z",
+          "type": "context.assembled",
+          "layerTokens": {
+            "constraints": 126,
+            "goal": 76,
+            "skill": 0,
+            "ledger": 14,
+            "observation": 1170,
+            "trajectory": 7,
+            "history": 0
+          },
+          "totalTokens": 1393,
+          "compressed": false,
+          "degraded": false
+        }
+      },
+      {
+        "seq": 9,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Deciding",
+          "timestamp": "2026-12-11T11:59:00.818Z",
+          "type": "model.called",
+          "purpose": "act",
+          "callId": "cli-call-1",
+          "latencyMs": 58421,
+          "usage": {
+            "inputTokens": 1834,
+            "outputTokens": 174,
+            "imageCount": null,
+            "costUsd": 0.0007589999999999999,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0
+          },
+          "outcome": "ok",
+          "cache": {
+            "mode": "none",
+            "status": "unsupported"
+          },
+          "estimate": {
+            "inputTokens": 2229,
+            "rawInputTokens": 2229,
+            "factor": 1
+          }
+        }
+      },
+      {
+        "seq": 10,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Deciding",
+          "timestamp": "2026-12-11T11:59:00.819Z",
+          "type": "decision.ready",
+          "source": "model",
+          "action": {
+            "kind": "tap",
+            "expectedPost": [
+              {
+                "kind": "not",
+                "of": {
+                  "kind": "pixel",
+                  "mode": "point",
+                  "color": "#d8c8b0",
+                  "region": {
+                    "x": 0.35,
+                    "y": 0.75,
+                    "width": 0.1,
+                    "height": 0.1
+                  },
+                  "point": {
+                    "x": 0.4,
+                    "y": 0.794
+                  }
+                }
+              }
+            ],
+            "sideEffect": "reversible",
+            "reason": "Click the Settings button on the main menu to open the settings page.",
+            "target": {
+              "strategy": "normalized",
+              "x": 0.4,
+              "y": 0.794
+            }
+          },
+          "callId": "cli-call-1",
+          "usage": {
+            "inputTokens": 1834,
+            "outputTokens": 174,
+            "imageCount": null,
+            "costUsd": 0.0007589999999999999,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0
+          }
+        }
+      },
+      {
+        "seq": 11,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Guarding",
+          "timestamp": "2026-12-11T11:59:00.820Z",
+          "type": "run.state",
+          "from": "Deciding",
+          "to": "Guarding",
+          "reason": "decision produced and parsed against the action contract"
+        }
+      },
+      {
+        "seq": 12,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Acting",
+          "timestamp": "2026-12-11T11:59:00.821Z",
+          "type": "run.state",
+          "from": "Guarding",
+          "to": "Acting",
+          "reason": "all five guard checks passed"
+        }
+      },
+      {
+        "seq": 13,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Acting",
+          "timestamp": "2026-12-11T11:59:00.917Z",
+          "type": "action.dispatched",
+          "inputMode": "post_message",
+          "sideEffect": "reversible",
+          "dispatchMs": 95
+        }
+      },
+      {
+        "seq": 14,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Verifying",
+          "timestamp": "2026-12-11T11:59:00.918Z",
+          "type": "run.state",
+          "from": "Acting",
+          "to": "Verifying",
+          "reason": "input dispatched or read-only action completed"
+        }
+      },
+      {
+        "seq": 15,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Verifying",
+          "timestamp": "2026-12-11T11:59:02.012Z",
+          "type": "verify.completed",
+          "passed": true,
+          "assertions": [
+            {
+              "index": 1,
+              "kind": "pixel",
+              "passed": false,
+              "elapsedMs": 28,
+              "failure": {
+                "reason": "pixel: #21262a at (512,571) is outside #d8c8b0 ± 16 per channel"
+              }
+            },
+            {
+              "index": 0,
+              "kind": "not",
+              "passed": true,
+              "elapsedMs": 28
+            }
+          ],
+          "attempt": 0,
+          "frameStability": {
+            "stable": false,
+            "observedChange": true,
+            "polls": 9,
+            "elapsedMs": 1052
+          }
+        }
+      },
+      {
+        "seq": 16,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Verifying",
+          "timestamp": "2026-12-11T11:59:02.031Z",
+          "type": "checkpoint.written",
+          "seq": 1,
+          "ledgerHash": "119372d29b702cc28cec043592c9dbab64d8b3bb89bd259d59b9c9b813ffca95",
+          "budget": {
+            "stepsUsed": 1,
+            "durationMs": 66145,
+            "tokensUsed": 2008,
+            "costUsed": 0.0007589999999999999
+          }
+        }
+      },
+      {
+        "seq": 17,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Verifying",
+          "timestamp": "2026-12-11T11:59:02.032Z",
+          "durationMs": 66146,
+          "type": "budget.updated",
+          "stepsUsed": 1,
+          "tokensUsed": 2008,
+          "costUsed": 0.0007589999999999999
+        }
+      },
+      {
+        "seq": 18,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Done",
+          "timestamp": "2026-12-11T11:59:02.053Z",
+          "type": "run.state",
+          "from": "Verifying",
+          "to": "Done",
+          "reason": "goal assertions evaluated true by the runtime, not by the model or the device"
+        }
+      },
+      {
+        "seq": 19,
+        "event": {
+          "runId": "run-mxixm2dx-1",
+          "stepId": "step-001",
+          "state": "Done",
+          "timestamp": "2026-12-11T11:59:02.053Z",
+          "type": "run.ended",
+          "terminal": "Done"
+        }
+      }
+    ],
+    "pendingSideEffects": []
+  }
+}

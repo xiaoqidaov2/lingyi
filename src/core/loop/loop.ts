@@ -1776,6 +1776,7 @@ export async function runLoop(
       captureMode: probe.captureMode,
       cacheHit: probe.cacheHit,
       evidenceRefs: probe.evidenceRefs,
+      ...(probe.recovery !== undefined ? { recovery: probe.recovery } : {}),
     });
   }
   try {

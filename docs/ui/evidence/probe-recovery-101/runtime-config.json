@@ -1,0 +1,29 @@
+{
+  "executable": "C:/Users/qq289/Game/Slay the Spire 2 v0.107.1/SlayTheSpire2.exe",
+  "executableArgs": ["--rendering-driver", "opengl3"],
+  "gameProfilePath": "C:/Users/qq289/.openmausbot/task-workspaces/c5b6fbe4-f943-42b9-856c-660dc2ae2f6e/1ee3698d-f8cc-4ff4-9d0d-4ad3c3376fa7/lingyi-101/docs/g0-evidence/game-profile.json",
+  "allowRoots": ["C:/Users/qq289/Game/Slay the Spire 2 v0.107.1"],
+  "hostIntegrity": "medium",
+  "recognizer": "none",
+  "taskGoalType": "custom",
+  "goalAssertions": [
+    {
+      "kind": "pixel",
+      "mode": "ratio",
+      "color": "#7b1b15",
+      "region": { "x": 0, "y": 0.66, "width": 0.09, "height": 0.1 },
+      "ratio": 0.02,
+      "ledgerField": "screen.settings_open"
+    }
+  ],
+  "budget": { "maxSteps": 2, "maxDurationMs": 180000, "maxTokens": 80000 },
+  "modelTimeoutMs": 120000,
+  "model": {
+    "baseUrl": "http://127.0.0.1:3425/v1",
+    "endpointId": "local-endpoint",
+    "modelId": "auto",
+    "apiKeyFile": "C:/Users/qq289/.openmausbot/task-workspaces/c5b6fbe4-f943-42b9-856c-660dc2ae2f6e/1ee3698d-f8cc-4ff4-9d0d-4ad3c3376fa7/lingyi/.secrets/model-key"
+  },
+  "settleMs": 0,
+  "foreground": false
+}

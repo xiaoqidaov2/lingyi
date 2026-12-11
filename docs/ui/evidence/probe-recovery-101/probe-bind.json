@@ -1,0 +1,98 @@
+{
+  "capturedAt": "2026-12-11T12:01:39.077Z",
+  "binding": {
+    "windowTitle": "Slay the Spire 2",
+    "windowClass": "Engine",
+    "clientArea": {
+      "width": 1922,
+      "height": 1080
+    },
+    "dpi": 96,
+    "windowMode": "borderless"
+  },
+  "probe": {
+    "status": "verified",
+    "inputMode": "post_message",
+    "keyMode": "post_message",
+    "captureMode": "frame_pool",
+    "cacheHit": false,
+    "cacheKeyHash": "78fb027e2f3f079143a1b59905bde1f3c8da869bceb4a87464d87653580be6ad",
+    "anchoredTouch": "disabled",
+    "attempts": [
+      {
+        "mode": "post_message",
+        "accepted": true,
+        "stateChanged": true,
+        "foregroundChanged": false,
+        "cursorMoved": false,
+        "unexpectedWindowChanges": []
+      }
+    ],
+    "before": {
+      "frame": {
+        "sha256": "86f8e3176d6a7af910977f92d50ee0c77e80359fb77083982d99e35c0280cead",
+        "relPath": "device/frames/86f8e3176d6a7af910977f92d50ee0c77e80359fb77083982d99e35c0280cead.png",
+        "width": 1281,
+        "height": 720,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-11T11:57:13.542Z"
+      },
+      "window": {
+        "windowExists": true,
+        "minimized": false,
+        "foregroundHwndHex": "0x000B0A58",
+        "topmost": false,
+        "zOrderKey": "normal:prev=0x01650678:next=0x014E0568",
+        "layered": false,
+        "opacity": null,
+        "cursor": {
+          "x": 567,
+          "y": 144
+        },
+        "clientArea": {
+          "width": 1922,
+          "height": 1080
+        },
+        "dpi": 96,
+        "sampledAt": "2026-12-11T11:57:13.564Z"
+      }
+    },
+    "after": {
+      "frame": {
+        "sha256": "37e2d031b0aa07e4670f66445a9d24393ed3b18285fa2c3dc4d4634d05947e51",
+        "relPath": "device/frames/37e2d031b0aa07e4670f66445a9d24393ed3b18285fa2c3dc4d4634d05947e51.png",
+        "width": 1281,
+        "height": 720,
+        "space": "screenshot",
+        "kind": "full",
+        "capturedAt": "2026-12-11T11:57:14.711Z"
+      },
+      "window": {
+        "windowExists": true,
+        "minimized": false,
+        "foregroundHwndHex": "0x000B0A58",
+        "topmost": false,
+        "zOrderKey": "normal:prev=0x01650678:next=0x014E0568",
+        "layered": false,
+        "opacity": null,
+        "cursor": {
+          "x": 567,
+          "y": 144
+        },
+        "clientArea": {
+          "width": 1922,
+          "height": 1080
+        },
+        "dpi": 96,
+        "sampledAt": "2026-12-11T11:57:14.727Z"
+      }
+    },
+    "recovery": {
+      "attempted": true,
+      "recovered": true,
+      "strategy": "restore_click"
+    },
+    "decidedAt": "2026-12-11T11:57:19.891Z"
+  }
+}

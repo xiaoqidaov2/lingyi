@@ -13,6 +13,7 @@ import {
   envFingerprintSchema,
   foregroundConsentSchema,
   inputModeSchema,
+  probeRecoveryResultSchema,
 } from './device.js';
 import { errorCodeSchema } from './errors.js';
 import { gameProfileRefSchema } from './game.js';
@@ -558,6 +559,8 @@ export const probeCompletedEventSchema = z.strictObject({
   captureMode: captureModeSchema,
   cacheHit: z.boolean(),
   evidenceRefs: z.array(evidenceRefSchema),
+  /** 探测后的目标恢复结果；缓存命中时缺省。 */
+  recovery: probeRecoveryResultSchema.optional(),
 });
 
 export const observeCompletedEventSchema = z.strictObject({

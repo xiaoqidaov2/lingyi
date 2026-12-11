@@ -1,0 +1,5 @@
+Windows 会话 1 锁屏状态（WTSQuerySessionInformation, WTSSessionInfoEx）
+SessionFlags: 0=unlock, 1=lock
+
+2026-12-11 19:44 +08:00  session=1 level=1 sid=1 state=0 flags=1
+2026-12-11 20:00 +08:00  session=1 level=1 sid=1 state=0 flags=1
