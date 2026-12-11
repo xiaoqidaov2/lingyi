@@ -28,12 +28,14 @@ import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import type {
   ActOutput,
   AgentAction,
+  CacheObservation,
   CallOptions,
   DecisionInput,
   ModelPort,
   ModelProfile,
   SummaryInput,
   SummaryOutput,
+  TokenEstimate,
   Usage,
 } from '../../src/contracts/model.js';
 import type {
@@ -189,21 +191,37 @@ export class FakeModel implements ModelPort {
   readonly profile: ModelProfile;
   readonly inputs: DecisionInput[] = [];
   readonly options: CallOptions[] = [];
+  readonly summaryInputs: SummaryInput[] = [];
   calls = 0;
   actAttempts = 0;
   summarizeCalls = 0;
   private readonly steps: ModelStep[];
   private readonly usage: Usage;
   private readonly onAct: ((call: number) => void) | undefined;
+  private readonly summaryResult: { text?: string; degraded?: boolean; error?: Error } | undefined;
+  private readonly cache: CacheObservation | undefined;
+  private readonly estimate: TokenEstimate | undefined;
 
   constructor(
     steps: ModelStep[],
-    options: { usage?: Usage; onAct?: (call: number) => void; profile?: ModelProfile } = {},
+    options: {
+      usage?: Usage;
+      onAct?: (call: number) => void;
+      profile?: ModelProfile;
+      /** Stage-summary behaviour for Issue #47 tests. */
+      summary?: { text?: string; degraded?: boolean; error?: Error };
+      /** Prompt-cache and token-estimate evidence returned by every act call. */
+      cache?: CacheObservation;
+      estimate?: TokenEstimate;
+    } = {},
   ) {
     this.steps = steps;
     this.usage = options.usage ?? EMPTY_USAGE;
     this.onAct = options.onAct;
     this.profile = options.profile ?? PROFILE;
+    this.summaryResult = options.summary;
+    this.cache = options.cache;
+    this.estimate = options.estimate;
   }
 
   async act(input: DecisionInput, opts: CallOptions): Promise<ActOutput> {
@@ -220,6 +238,8 @@ export class FakeModel implements ModelPort {
           rawText: JSON.stringify(step.action),
           usage: step.usage ?? this.usage,
           callId: `call-${this.calls}`,
+          ...(this.cache === undefined ? {} : { cache: this.cache }),
+          ...(this.estimate === undefined ? {} : { estimate: this.estimate }),
         };
       case 'parse-failed': {
         // The adapter owns the single parse retry (TRD §4.8).
@@ -240,9 +260,16 @@ export class FakeModel implements ModelPort {
     }
   }
 
-  async summarize(_input: SummaryInput, _opts: CallOptions): Promise<SummaryOutput> {
+  async summarize(input: SummaryInput, _opts: CallOptions): Promise<SummaryOutput> {
     this.summarizeCalls += 1;
-    return { text: 'summary', usage: this.usage, callId: 'sum-1', degraded: false };
+    this.summaryInputs.push(input);
+    if (this.summaryResult?.error !== undefined) throw this.summaryResult.error;
+    return {
+      text: this.summaryResult?.text ?? 'stage summary',
+      usage: this.usage,
+      callId: `sum-${this.summarizeCalls}`,
+      degraded: this.summaryResult?.degraded ?? false,
+    };
   }
 }
 

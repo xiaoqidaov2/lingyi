@@ -14,7 +14,10 @@ import type {
 } from '../../contracts/model.js';
 import { EMPTY_HISTORY_LAYER } from '../../contracts/model.js';
 import type { LayerTokens, LedgerDiff, StateLedger } from '../../contracts/run.js';
+import { estimateImageTokens, estimateTextTokens } from '../../contracts/tokens.js';
 import type { AssertionResult } from '../../contracts/workflow.js';
+
+export { estimateTextTokens } from '../../contracts/tokens.js';
 
 /**
  * Decision-package assembly (TRD §4.9, LY-19/LY-20).
@@ -26,16 +29,16 @@ import type { AssertionResult } from '../../contracts/workflow.js';
  * constraints or goal and never pretends the package fits.
  *
  * Token counts are conservative estimates (ASCII ≈ 4 chars/token, non-ASCII ≈
- * 1 token/char, one full frame ≈ 1000 tokens). They are deterministic so tests
- * and budgets are reproducible; calibration against a real endpoint belongs to
- * the model adapter, not to this pure assembler.
+ * 1 token/char, image tokens by frame-size table). They are deterministic so
+ * tests and budgets are reproducible; calibration against a real endpoint
+ * belongs to the model adapter, not to this pure assembler.
  */
 
-const ASCII_CHARS_PER_TOKEN = 4;
-const FULL_FRAME_TOKENS = 1000;
-const CROP_FRAME_TOKENS = 300;
 const MAX_TRAJECTORY_SUMMARIES = 2;
 const MAX_SUMMARY_TOKENS = 300;
+/** Exported for the loop's stage-summary trigger (Issue #47). */
+export const MAX_STAGE_SUMMARY_TOKENS = MAX_SUMMARY_TOKENS;
+export const MAX_STAGE_SUMMARIES = MAX_TRAJECTORY_SUMMARIES;
 const MAX_STEP_BRIEF_TOKENS = 200;
 const MAX_TOOL_RESULT_TOKENS = 2000;
 const MAX_HISTORY_FRAMES = 4;
@@ -91,21 +94,23 @@ export type ContextResult = {
   report: ContextReport;
 };
 
-export function estimateTextTokens(text: string): number {
-  let units = 0;
-  for (const char of text) {
-    units += (char.codePointAt(0) ?? 0) > 0x7f ? 1 : 1 / ASCII_CHARS_PER_TOKEN;
-  }
-  return Math.ceil(units);
-}
-
 function estimateJsonTokens(value: unknown): number {
   return estimateTextTokens(JSON.stringify(value) ?? 'null');
 }
 
 function estimateObservationTokens(layer: ObservationLayer): number {
+  const frame = layer.frame;
   const imageTokens =
-    layer.frame === null ? 0 : layer.frame.kind === 'crop' ? CROP_FRAME_TOKENS : FULL_FRAME_TOKENS;
+    frame === null
+      ? 0
+      : estimateImageTokens(
+          frame.kind === 'crop' && frame.region !== undefined
+            ? Math.max(1, Math.round(frame.width * frame.region.width))
+            : frame.width,
+          frame.kind === 'crop' && frame.region !== undefined
+            ? Math.max(1, Math.round(frame.height * frame.region.height))
+            : frame.height,
+        );
   return (
     imageTokens +
     estimateJsonTokens({

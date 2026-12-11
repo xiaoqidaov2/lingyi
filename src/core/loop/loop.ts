@@ -14,12 +14,14 @@ import type {
   ActOutput,
   AgentAction,
   AnchorHit,
+  CacheObservation,
   ConstraintsLayer,
   GoalLayer,
   HistoryLayer,
   ModelPort,
   OcrHit,
   SkillLayer,
+  TokenEstimate,
   ToolName,
   ToolResult,
   TrajectoryStep,
@@ -48,6 +50,8 @@ import { type BudgetExhaustedBy, BudgetMeter } from './budget.js';
 import {
   assembleDecisionPackage,
   type ContextResult,
+  MAX_STAGE_SUMMARIES,
+  MAX_STAGE_SUMMARY_TOKENS,
   type ObservationRecord,
   truncateText,
 } from './context.js';
@@ -182,6 +186,11 @@ export type LoopRunOptions = {
   noProgressWindowSteps?: number;
   maxDispatchRetries?: number;
   trajectoryLimit?: number;
+  /**
+   * Stage compression: once at least this many steps have fallen out of the
+   * recent window, summarize them (Issue #47). Defaults to `trajectoryLimit`.
+   */
+  summaryEverySteps?: number;
   systemPolicy?: string;
   skill?: SkillLayer;
   /** Earlier rounds of this session (TRD §4.9); window modes leave it empty. */
@@ -658,7 +667,8 @@ export async function runLoop(
   const settleMs = options.settleMs ?? 0;
   const stableFrameTimeoutMs = options.stableFrameTimeoutMs ?? 1_000;
   const maxDispatchRetries = options.maxDispatchRetries ?? 1;
-  const trajectoryLimit = options.trajectoryLimit ?? 8;
+  const trajectoryLimit = Math.max(1, options.trajectoryLimit ?? 8);
+  const summaryEverySteps = Math.max(1, options.summaryEverySteps ?? trajectoryLimit);
   const control = options.control;
   const resume = options.resume;
   const resumedFrom = resume?.checkpoint.traceSeq;
@@ -726,6 +736,10 @@ export async function runLoop(
   };
   const history: ObservationRecord[] = [];
   const trajectorySteps: TrajectoryStep[] = [];
+  /** Stage summaries of steps older than the recent window (max two). */
+  let trajectorySummaries: string[] = [];
+  /** How many committed steps are already covered by `trajectorySummaries`. */
+  let summarizedThrough = 0;
 
   control?.bind(
     {
@@ -892,22 +906,124 @@ export async function runLoop(
     return 'resumed';
   };
 
-  const traceModelCall = async (callId: string, usage: Usage): Promise<void> => {
+  const traceModelCall = async (
+    callId: string,
+    usage: Usage,
+    purpose: 'act' | 'summarize',
+    extras: { cache?: CacheObservation; estimate?: TokenEstimate } = {},
+  ): Promise<void> => {
     await raceAbort(
       ports.trace.appendModelCall({
         callId,
-        purpose: 'act',
+        purpose,
         usage: {
           // Trace's record cannot express "unknown"; 0 is the only representable
           // value, and the event's usage keeps the nulls.
           inputTokens: usage.inputTokens ?? 0,
           outputTokens: usage.outputTokens ?? 0,
+          ...(usage.cacheReadTokens === undefined || usage.cacheReadTokens === null
+            ? {}
+            : { cacheReadTokens: usage.cacheReadTokens }),
+          ...(usage.cacheWriteTokens === undefined || usage.cacheWriteTokens === null
+            ? {}
+            : { cacheWriteTokens: usage.cacheWriteTokens }),
         },
+        ...(extras.estimate === undefined
+          ? {}
+          : { estimatedInputTokens: extras.estimate.inputTokens }),
+        ...(extras.cache === undefined ? {} : { cache: extras.cache }),
         ...(usage.costUsd === null ? {} : { cost: usage.costUsd }),
         at: timestamp(),
       }),
       signal,
     );
+  };
+
+  /**
+   * Stage compression (Issue #47, TRD §4.9): once `summaryEverySteps` steps have
+   * fallen out of the recent window, ask the model for one stage summary. A
+   * failure or an empty result never fabricates text; those steps are simply
+   * dropped by the deterministic window, as before.
+   */
+  const summarizeTrajectory = async (): Promise<'ok' | 'aborted'> => {
+    const recentStart = Math.max(0, trajectorySteps.length - trajectoryLimit);
+    if (recentStart - summarizedThrough < summaryEverySteps) return 'ok';
+    const steps = trajectorySteps.slice(summarizedThrough, recentStart);
+    summarizedThrough = recentStart;
+    if (steps.length === 0) return 'ok';
+
+    const callStarted = clock.now();
+    const callId = `summary-${stepId}-${summarizedThrough}`;
+    let outcome: 'ok' | 'timeout' | 'request_failed' | 'capability_unsupported' | 'aborted' =
+      'request_failed';
+    try {
+      const output = await raceWithTimeout(
+        model.summarize(
+          {
+            steps,
+            previousSummaries: trajectorySummaries,
+            maxTokens: MAX_STAGE_SUMMARY_TOKENS,
+          },
+          {
+            signal,
+            timeoutMs: modelTimeoutMs,
+            parseRetries: 0,
+            sessionId: request.sessionId,
+          },
+        ),
+        modelTimeoutMs,
+        signal,
+        ERROR.MODEL_TIMEOUT,
+        `model summary exceeded ${modelTimeoutMs}ms`,
+      );
+      meter.recordUsage(output.usage);
+      if (!output.degraded) {
+        const text = truncateText(output.text.trim(), MAX_STAGE_SUMMARY_TOKENS);
+        if (text.length > 0) {
+          trajectorySummaries = [...trajectorySummaries, text].slice(-MAX_STAGE_SUMMARIES);
+          outcome = 'ok';
+        }
+      }
+      try {
+        await traceModelCall(output.callId, output.usage, 'summarize', {
+          ...(output.cache === undefined ? {} : { cache: output.cache }),
+          ...(output.estimate === undefined ? {} : { estimate: output.estimate }),
+        });
+      } catch (error) {
+        // A summary is an optimization; a trace write failure here must not
+        // discard the decision round. The act call below keeps its strict path.
+        if (isAbort(error, signal)) return 'aborted';
+      }
+      emit({
+        ...base(),
+        type: 'model.called',
+        purpose: 'summarize',
+        callId: output.callId,
+        latencyMs: Math.max(0, clock.now() - callStarted),
+        usage: output.usage,
+        outcome,
+        ...(output.cache === undefined ? {} : { cache: output.cache }),
+        ...(output.estimate === undefined ? {} : { estimate: output.estimate }),
+      });
+    } catch (error) {
+      if (isAbort(error, signal)) return 'aborted';
+      outcome = 'request_failed';
+      const failure = error instanceof LingyiError ? error : undefined;
+      if (failure?.code === ERROR.MODEL_TIMEOUT) outcome = 'timeout';
+      else if (failure?.code === ERROR.MODEL_CAPABILITY_UNSUPPORTED) {
+        outcome = 'capability_unsupported';
+      }
+      emit({
+        ...base(),
+        type: 'model.called',
+        purpose: 'summarize',
+        callId,
+        latencyMs: Math.max(0, clock.now() - callStarted),
+        usage: emptyUsage(),
+        outcome,
+      });
+    }
+    return 'ok';
   };
 
   const inputOptions = (probe: ProbeOutcome): InputOptions => ({
@@ -1772,6 +1888,8 @@ export async function runLoop(
       });
       move('decision_ready');
     } else {
+      const summaryState = await summarizeTrajectory();
+      if (summaryState === 'aborted') return abortNow();
       const decisionTools: readonly ToolName[] = isWork ? WORK_TOOL_NAMES : TOOL_NAMES;
       const constraints: ConstraintsLayer = {
         systemPolicy:
@@ -1812,7 +1930,7 @@ export async function runLoop(
           ...(options.history === undefined ? {} : { sessionHistory: options.history }),
           trajectory: {
             steps: trajectorySteps.slice(-trajectoryLimit),
-            summaries: [],
+            summaries: trajectorySummaries,
             ...(lastToolResult === undefined ? {} : { toolResult: lastToolResult }),
           },
         });
@@ -1847,7 +1965,7 @@ export async function runLoop(
               budgetRemaining: meter.remaining(),
               ...(lastVerify === undefined ? {} : { lastResult: lastVerify }),
             },
-            { signal, timeoutMs: modelTimeoutMs, parseRetries: 1 },
+            { signal, timeoutMs: modelTimeoutMs, parseRetries: 1, sessionId: request.sessionId },
           ),
           modelTimeoutMs,
           signal,
@@ -1874,7 +1992,10 @@ export async function runLoop(
       correction = undefined;
       meter.recordUsage(output.usage);
       try {
-        await traceModelCall(output.callId, output.usage);
+        await traceModelCall(output.callId, output.usage, 'act', {
+          ...(output.cache === undefined ? {} : { cache: output.cache }),
+          ...(output.estimate === undefined ? {} : { estimate: output.estimate }),
+        });
       } catch (error) {
         if (isAbort(error, signal)) return abortNow();
         move('decision_parse_failed', undefined, messageOf(error));
@@ -1895,6 +2016,8 @@ export async function runLoop(
         latencyMs: Math.max(0, clock.now() - callStarted),
         usage: output.usage,
         outcome: parsedAction === undefined ? 'parse_failed' : 'ok',
+        ...(output.cache === undefined ? {} : { cache: output.cache }),
+        ...(output.estimate === undefined ? {} : { estimate: output.estimate }),
       });
       if (parsedAction === undefined) {
         const failure = invalid ?? { code: ERROR.MODEL_PARSE_FAILED };
@@ -2308,19 +2431,32 @@ export async function runLoop(
       costUsed: budget.costUsed,
     });
     publishProgress();
-    trajectorySteps.push({
-      stepId,
-      seq: traceSeq,
-      actionKind: action.kind,
-      result: status,
-      brief: truncateText(
-        lastHostSummary === undefined
-          ? `${action.kind}: ${action.reason}`
-          : `${action.kind}: ${lastHostSummary}`,
-        200,
-      ),
-      evidence: [{ stepId, seq: traceSeq }],
-    });
+    const brief = truncateText(
+      lastHostSummary === undefined
+        ? `${action.kind}: ${action.reason}`
+        : `${action.kind}: ${lastHostSummary}`,
+      200,
+    );
+    const previousStep = trajectorySteps.at(-1);
+    if (
+      previousStep !== undefined &&
+      previousStep.actionKind === action.kind &&
+      previousStep.result === status &&
+      previousStep.brief === brief
+    ) {
+      // Polling and repeated cache-hit reads carry the same line; one entry
+      // with a count costs less than N identical entries (Issue #47).
+      previousStep.repeatCount = (previousStep.repeatCount ?? 1) + 1;
+    } else {
+      trajectorySteps.push({
+        stepId,
+        seq: traceSeq,
+        actionKind: action.kind,
+        result: status,
+        brief,
+        evidence: [{ stepId, seq: traceSeq }],
+      });
+    }
 
     // 7. Terminate check: goal, budget, no-progress, then next round.
     if (fatalError !== undefined) {

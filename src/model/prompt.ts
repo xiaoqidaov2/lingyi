@@ -101,11 +101,29 @@ function describeTrajectory(input: DecisionInput): string {
   const trajectory = input.package.trajectory;
   const steps = trajectory.steps;
   const lines: string[] = [];
+  if (trajectory.summaries.length > 0) {
+    lines.push(
+      '  Stage summaries of earlier steps:',
+      ...trajectory.summaries.map((summary) =>
+        summary
+          .split('\n')
+          .map((line) => `    ${line}`)
+          .join('\n'),
+      ),
+      '',
+    );
+  }
   lines.push(
+    '  Recent steps:',
     steps.length === 0
-      ? '  (no steps yet)'
+      ? '    (no steps yet)'
       : steps
-          .map((step) => `  #${step.seq} ${step.actionKind} -> ${step.result}: ${step.brief}`)
+          .map(
+            (step) =>
+              `    #${step.seq} ${step.actionKind} -> ${step.result}: ${step.brief}${
+                (step.repeatCount ?? 1) > 1 ? ` (×${step.repeatCount})` : ''
+              }`,
+          )
           .join('\n'),
   );
   const toolResult = trajectory.toolResult;

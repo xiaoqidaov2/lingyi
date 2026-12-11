@@ -3,7 +3,7 @@ import { frameRefSchema, regionSchema, sideEffectLevelSchema } from './common.js
 import { envFingerprintSchema } from './device.js';
 import { gameProfileRefSchema } from './game.js';
 import { hostActionKindSchema } from './host.js';
-import { toolResultSchema } from './model.js';
+import { cacheObservationSchema, toolResultSchema } from './model.js';
 import { workspaceContextSchema } from './run.js';
 import { assertionResultSchema, assertionSchema, workflowRefSchema } from './workflow.js';
 
@@ -154,7 +154,14 @@ export const modelCallRecordSchema = z.strictObject({
   usage: z.strictObject({
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
+    /** Prompt-cache reads/writes when the provider reports them (Issue #47). */
+    cacheReadTokens: z.number().int().nonnegative().optional(),
+    cacheWriteTokens: z.number().int().nonnegative().optional(),
   }),
+  /** The request-token estimate recorded before the call (Issue #47). */
+  estimatedInputTokens: z.number().int().nonnegative().optional(),
+  /** What the adapter asked for and what the provider reported (Issue #47). */
+  cache: cacheObservationSchema.optional(),
   cost: z.number().nonnegative().nullable().optional(),
   at: z.iso.datetime(),
 });

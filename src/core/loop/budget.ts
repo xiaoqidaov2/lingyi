@@ -58,9 +58,14 @@ export class BudgetMeter {
   /**
    * Add one model call. `usage.costUsd` is `null` when the endpoint reports no
    * price; those calls leave the cost dimension unknown instead of adding 0.
+   * Prompt-cache reads and writes consume context too, so they count as tokens.
    */
   recordUsage(usage: Usage): void {
-    this.tokens += (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+    this.tokens +=
+      (usage.inputTokens ?? 0) +
+      (usage.outputTokens ?? 0) +
+      (usage.cacheReadTokens ?? 0) +
+      (usage.cacheWriteTokens ?? 0);
     if (usage.costUsd !== null) {
       this.cost += usage.costUsd;
       this.hasCost = true;

@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import type {
   AssistantMessage,
   Context,
   ImageContent,
   Message,
+  Model,
   TextContent,
 } from '@earendil-works/pi-ai';
 import { hasApi } from '@earendil-works/pi-ai';
@@ -11,21 +13,31 @@ import { ERROR, LingyiError } from '../contracts/errors.js';
 import type {
   ActOutput,
   AgentAction,
+  CacheObservation,
   CallOptions,
   DecisionInput,
   ModelPort,
   ModelProfile,
   SummaryInput,
   SummaryOutput,
+  TokenEstimate,
   Usage,
 } from '../contracts/model.js';
+import { estimateImageTokens } from '../contracts/tokens.js';
 import {
   buildHistoryMessages,
   buildSummaryText,
   buildSystemPrompt,
   buildUserText,
 } from './prompt.js';
+import {
+  classifyProviderFailure,
+  DEFAULT_RETRY_POLICY,
+  type RetryPolicy,
+  retryDelayMs,
+} from './retry.js';
 import type { ModelChoice, ModelRuntime } from './runtime.js';
+import { estimateContextTokens, TokenCalibration } from './tokens.js';
 
 /**
  * `ModelPort` 的真实实现（TRD §5.7）：走标准 OpenAI 兼容协议。
@@ -33,6 +45,13 @@ import type { ModelChoice, ModelRuntime } from './runtime.js';
  * 端点形状：`POST {base}/chat/completions`，`messages` 里 user 的 content 是
  * 「文本 + 一张 `data:<mime>;base64,...` 图片」的 parts。解析失败只重试一次
  * （TRD §4.8），第二次仍失败就报 `MODEL_PARSE_FAILED`，不静默降级。
+ *
+ * Issue #47 补三层成本与可靠性能力：
+ *   1. prompt cache：静态 system 在前，按 pi-ai 的端点能力传 `cache_control`
+ *      或 `prompt_cache_key`；命中只认 provider 的 `cacheRead`，不伪造。
+ *   2. token 校准：每次请求前记下确定性估算，收到 usage 后按模型修正系数。
+ *   3. 网络重试：429/5xx/网络错误指数退避 + 抖动，尊重 Retry-After；
+ *      401/403 立即失败，abort 立即中断。
  *
  * 密钥只在这个类里被读取；`profile` 里只有引用名，没有值。
  */
@@ -45,21 +64,61 @@ export type PiModelPortOptions = {
   /** 生成稳定的调用 id；注入以便测试确定。 */
   nextCallId: () => string;
   /** 估算成本用；缺省不报成本（`costUsd: null`，不伪造 0）。 */
-  pricing?: { inputPerMTok: number; outputPerMTok: number };
+  pricing?: {
+    inputPerMTok: number;
+    outputPerMTok: number;
+    cacheReadPerMTok?: number;
+    cacheWritePerMTok?: number;
+  };
+  /** Test seam: override retry policy (delays, attempts, jitter). */
+  retry?: Partial<RetryPolicy>;
+  /** Test seam: share a calibration across ports of the same model. */
+  calibration?: TokenCalibration;
 };
+
+type CacheMode = CacheObservation['mode'];
+
+/** What this endpoint/model can actually use; `none` means nothing was configured. */
+function cacheModeOf(model: Model<'openai-completions'>): CacheMode {
+  const compat = model.compat;
+  // pi-ai's compat flags are the endpoint's own declaration; the port does not
+  // guess a provider capability from its host or model id.
+  if (compat?.cacheControlFormat !== undefined) return 'cache_control';
+  if (compat?.promptCacheKeyMode === 'enabled') return 'prompt_cache_key';
+  return 'none';
+}
+
+/** Cache evidence is provider-reported. Nothing is inferred from configuration. */
+function cacheObservationOf(mode: CacheMode, usage: AssistantMessage['usage']): CacheObservation {
+  if (usage.cacheRead > 0) return { mode, status: 'hit' };
+  return { mode, status: mode === 'none' ? 'unsupported' : 'miss' };
+}
 
 function toUsage(message: AssistantMessage, pricing?: PiModelPortOptions['pricing']): Usage {
   const usage = message.usage;
-  const costUsd =
-    pricing === undefined
-      ? null
-      : (usage.input / 1_000_000) * pricing.inputPerMTok +
-        (usage.output / 1_000_000) * pricing.outputPerMTok;
+  let costUsd: number | null = null;
+  if (pricing !== undefined) {
+    const readRate = pricing.cacheReadPerMTok;
+    const writeRate = pricing.cacheWritePerMTok;
+    // A cache token without its price would make the cost a fabricated number.
+    if (
+      (usage.cacheRead === 0 || readRate !== undefined) &&
+      (usage.cacheWrite === 0 || writeRate !== undefined)
+    ) {
+      costUsd =
+        (usage.input / 1_000_000) * pricing.inputPerMTok +
+        (usage.output / 1_000_000) * pricing.outputPerMTok +
+        (usage.cacheRead / 1_000_000) * (readRate ?? 0) +
+        (usage.cacheWrite / 1_000_000) * (writeRate ?? 0);
+    }
+  }
   return {
     inputTokens: usage.input,
     outputTokens: usage.output,
     imageCount: null,
     costUsd,
+    cacheReadTokens: usage.cacheRead,
+    cacheWriteTokens: usage.cacheWrite,
   };
 }
 
@@ -145,6 +204,11 @@ function historyAssistantMessage(text: string, timestamp: number): AssistantMess
   };
 }
 
+/** Session ids are provider-scoped routing hints, not secrets; clamp to 64 chars. */
+function cacheKeyOf(sessionId: string): string {
+  return `lingyi-${createHash('sha256').update(sessionId).digest('hex').slice(0, 32)}`;
+}
+
 export class PiModelPort implements ModelPort {
   readonly profile: ModelProfile;
   private readonly runtime: ModelRuntime;
@@ -152,6 +216,8 @@ export class PiModelPort implements ModelPort {
   private readonly frameBytes: PiModelPortOptions['frameBytes'];
   private readonly nextCallId: () => string;
   private readonly pricing: PiModelPortOptions['pricing'];
+  private readonly retry: RetryPolicy;
+  private readonly calibration: TokenCalibration;
 
   constructor(options: PiModelPortOptions) {
     this.runtime = options.runtime;
@@ -159,6 +225,8 @@ export class PiModelPort implements ModelPort {
     this.frameBytes = options.frameBytes;
     this.nextCallId = options.nextCallId;
     this.pricing = options.pricing;
+    this.retry = { ...DEFAULT_RETRY_POLICY, ...options.retry };
+    this.calibration = options.calibration ?? new TokenCalibration();
     this.profile = {
       id: `${options.runtime.config.endpointId}:${options.choice.id}`,
       endpointId: options.runtime.config.endpointId,
@@ -178,6 +246,12 @@ export class PiModelPort implements ModelPort {
             pricing: {
               inputPerMTok: options.pricing.inputPerMTok,
               outputPerMTok: options.pricing.outputPerMTok,
+              ...(options.pricing.cacheReadPerMTok === undefined
+                ? {}
+                : { cacheReadPerMTok: options.pricing.cacheReadPerMTok }),
+              ...(options.pricing.cacheWritePerMTok === undefined
+                ? {}
+                : { cacheWritePerMTok: options.pricing.cacheWritePerMTok }),
               currency: 'USD' as const,
             },
           }),
@@ -190,6 +264,7 @@ export class PiModelPort implements ModelPort {
     // 没有图时用纯字符串 content：那是 OpenAI 兼容端点最普遍的形态，少一层
     // parts 解析的歧义。有图才升级成 parts 数组。
     let userContent: string | (TextContent | ImageContent)[] = text;
+    let imageTokens = 0;
 
     const frame = input.package.observation.frame;
     if (frame !== null && this.choice.imageInput) {
@@ -203,6 +278,7 @@ export class PiModelPort implements ModelPort {
             mimeType: 'image/png',
           },
         ];
+        imageTokens = estimateImageTokens(frame.width, frame.height);
       }
     }
 
@@ -231,7 +307,8 @@ export class PiModelPort implements ModelPort {
     const attempts = 1 + opts.parseRetries;
     let lastText = '';
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const message = await this.complete(context, opts);
+      const estimate = this.estimateOf(context, imageTokens);
+      const { message, cache } = await this.callOnce(context, opts, imageTokens);
       lastText = textOf(message);
 
       if (message.errorMessage !== undefined) {
@@ -245,6 +322,8 @@ export class PiModelPort implements ModelPort {
           rawText: lastText,
           usage: toUsage(message, this.pricing),
           callId,
+          cache,
+          estimate,
         };
       }
       if (attempt + 1 === attempts) {
@@ -273,7 +352,8 @@ export class PiModelPort implements ModelPort {
     const context: Context = {
       messages: [{ role: 'user', content: buildSummaryText(input), timestamp: Date.now() }],
     };
-    const message = await this.complete(context, opts);
+    const estimate = this.estimateOf(context, 0);
+    const { message, cache } = await this.callOnce(context, opts, 0);
     const text = textOf(message);
     return {
       text,
@@ -281,46 +361,109 @@ export class PiModelPort implements ModelPort {
       callId: this.nextCallId(),
       // 空摘要等于没压缩：调用方应退化为确定性裁剪（§4.9）。
       degraded: text.length === 0,
+      cache,
+      estimate,
     };
   }
 
-  private async complete(context: Context, opts: CallOptions): Promise<AssistantMessage> {
+  private estimateOf(context: Context, imageTokens: number): TokenEstimate {
+    const raw = estimateContextTokens(context, imageTokens);
+    return {
+      rawInputTokens: raw,
+      inputTokens: this.calibration.estimate(raw),
+      factor: this.calibration.current,
+    };
+  }
+
+  /**
+   * One logical model call, with provider-side cache options and the network
+   * retry loop. Retries are only for 429/5xx/network failures; auth errors and
+   * aborts fail immediately.
+   */
+  private async callOnce(
+    context: Context,
+    opts: CallOptions,
+    imageTokens: number,
+  ): Promise<{ message: AssistantMessage; cache: CacheObservation }> {
+    const model = this.runtime.modelFor(this.choice);
+    // AnyModel 里还可能是图像/分类模型；会话模型必须走 chat API。
+    if (!hasApi(model, 'openai-completions')) {
+      throw new LingyiError(
+        ERROR.MODEL_CAPABILITY_UNSUPPORTED,
+        `model ${this.choice.id} is not an OpenAI-completions chat model`,
+      );
+    }
+    const cacheMode = cacheModeOf(model);
+    const wireOptions = {
+      signal: opts.signal,
+      ...(cacheMode === 'none'
+        ? {}
+        : {
+            cacheRetention: 'short' as const,
+            ...(opts.sessionId === undefined ? {} : { sessionId: cacheKeyOf(opts.sessionId) }),
+          }),
+    };
+
+    for (let attempt = 0; ; attempt += 1) {
+      let message: AssistantMessage;
+      try {
+        message = await this.attemptComplete(model, context, wireOptions, opts);
+      } catch (error) {
+        if (opts.signal.aborted) {
+          throw new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'model call aborted', { cause: error });
+        }
+        const failure = classifyProviderFailure(error);
+        if (!failure.retryable || attempt >= this.retry.maxRetries) {
+          throw new LingyiError(failure.code, failure.message, {
+            cause: error,
+            retryable: failure.retryable,
+          });
+        }
+        const delay = retryDelayMs(failure, attempt, this.retry);
+        if (delay === undefined) {
+          throw new LingyiError(
+            failure.code,
+            `${failure.message}; server-requested retry delay exceeds ${this.retry.maxRetryAfterMs}ms`,
+            { cause: error },
+          );
+        }
+        try {
+          await this.retry.sleep(delay, opts.signal);
+        } catch (sleepError) {
+          throw new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'model call aborted', {
+            cause: sleepError,
+          });
+        }
+        continue;
+      }
+
+      const usage = message.usage;
+      this.calibration.observe(
+        estimateContextTokens(context, imageTokens),
+        usage.input + usage.cacheRead + usage.cacheWrite,
+      );
+      return { message, cache: cacheObservationOf(cacheMode, usage) };
+    }
+  }
+
+  private async attemptComplete(
+    model: Model<'openai-completions'>,
+    context: Context,
+    wireOptions: Record<string, unknown>,
+    opts: CallOptions,
+  ): Promise<AssistantMessage> {
     const { promise: timeout, reject: rejectTimeout } = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
       rejectTimeout(
         new LingyiError(ERROR.MODEL_TIMEOUT, `model call exceeded ${opts.timeoutMs}ms`),
       );
     }, opts.timeoutMs);
-    opts.signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        rejectTimeout(new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'model call aborted'));
-      },
-      { once: true },
-    );
+    const onAbort = (): void => {
+      rejectTimeout(new LingyiError(ERROR.MODEL_REQUEST_FAILED, 'model call aborted'));
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
 
-    const call = (async (): Promise<AssistantMessage> => {
-      const model = this.runtime.modelFor(this.choice);
-      // AnyModel 里还可能是图像/分类模型；会话模型必须走 chat API。
-      if (!hasApi(model, 'openai-completions')) {
-        throw new LingyiError(
-          ERROR.MODEL_CAPABILITY_UNSUPPORTED,
-          `model ${this.choice.id} is not an OpenAI-completions chat model`,
-        );
-      }
-      try {
-        return await this.runtime.models.complete(model, context, { signal: opts.signal });
-      } catch (error) {
-        if (error instanceof LingyiError) throw error;
-        const message = error instanceof Error ? error.message : String(error);
-        // 401/403 归为鉴权失败，其余归为请求失败；两者都不重试。
-        if (/401|403|unauthori[sz]ed|invalid.*key/i.test(message)) {
-          throw new LingyiError(ERROR.MODEL_AUTH_FAILED, message);
-        }
-        throw new LingyiError(ERROR.MODEL_REQUEST_FAILED, message);
-      }
-    })();
+    const call = this.runtime.models.complete(model, context, wireOptions);
 
     // 成功或失败都必须清掉定时器：一个已 settle 的调用不该把进程挂到 timeoutMs。
     // 之前漏了这一步，CLI 每次成功调用后都要空等到超时才退出。
@@ -328,6 +471,7 @@ export class PiModelPort implements ModelPort {
       return await Promise.race([call, timeout]);
     } finally {
       clearTimeout(timer);
+      opts.signal.removeEventListener('abort', onAbort);
     }
   }
 }

@@ -25,6 +25,9 @@ export type ModelChoice = {
   readonly imageInput: boolean;
   readonly inputPerMTok: number | null;
   readonly outputPerMTok: number | null;
+  /** Prompt-cache prices when the catalog knows them; null otherwise. */
+  readonly cacheReadPerMTok: number | null;
+  readonly cacheWritePerMTok: number | null;
 };
 
 /** `auto` 的偏好顺序：先找视觉 + 大上下文的，再退到任意可用模型。 */
@@ -48,7 +51,7 @@ function toChoice(model: AnyModel): ModelChoice {
     contextWindow: number;
     maxTokens: number;
     input?: readonly string[];
-    cost?: { input?: number; output?: number };
+    cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
   };
   return {
     id: chat.id,
@@ -58,6 +61,8 @@ function toChoice(model: AnyModel): ModelChoice {
     imageInput: (chat.input ?? []).includes('image'),
     inputPerMTok: chat.cost?.input ?? null,
     outputPerMTok: chat.cost?.output ?? null,
+    cacheReadPerMTok: chat.cost?.cacheRead ?? null,
+    cacheWritePerMTok: chat.cost?.cacheWrite ?? null,
   };
 }
 
