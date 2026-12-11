@@ -1,0 +1,629 @@
+{
+  "schemaVersion": 1,
+  "id": "wf.latency.settings-tour",
+  "version": "1.0.0",
+  "name": "Settings tour latency reference",
+  "compatibility": {
+    "platform": "windows",
+    "gameProfileRef": {
+      "id": "game.slay-the-spire-2",
+      "version": "0.107.1",
+      "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+    },
+    "windowMode": [
+      "windowed"
+    ],
+    "referenceClientArea": {
+      "width": 1912,
+      "height": 1032
+    },
+    "aspectRatio": "239:129",
+    "dpi": 96,
+    "locale": "latency_reference",
+    "screenshotSpace": {
+      "width": 1334,
+      "height": 720
+    }
+  },
+  "params": [],
+  "steps": [
+    {
+      "stepId": "s0-0-c012e89e",
+      "name": "click-1",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.4,
+          "y": 0.7875
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.4,
+            "y": 0.7875
+          },
+          "region": {
+            "x": 0.35,
+            "y": 0.7375,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#7b1b15",
+          "region": {
+            "x": 0,
+            "y": 0.66,
+            "width": 0.09,
+            "height": 0.1
+          },
+          "ratio": 0.02,
+          "timeoutMs": 2000,
+          "ledgerField": "screen"
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s1-0-e4aacad8",
+      "name": "click-2",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.4348,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.4348,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.3848,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#7f3247",
+          "region": {
+            "x": 0.6,
+            "y": 0.79,
+            "width": 0.15,
+            "height": 0.09
+          },
+          "ratio": 0.05,
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s2-0-4e63842f",
+      "name": "click-3",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.5645,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.5645,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.5145,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#da9638",
+          "region": {
+            "x": 0.64,
+            "y": 0.2,
+            "width": 0.06,
+            "height": 0.05
+          },
+          "ratio": 0.02,
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s3-0-92ea0e5b",
+      "name": "click-4",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.3036,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.3036,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.2536,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#2c434f",
+          "region": {
+            "x": 0.585,
+            "y": 0.19,
+            "width": 0.165,
+            "height": 0.06
+          },
+          "ratio": 0.5,
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s4-0-bd180602",
+      "name": "click-5",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.057,
+          "y": 0.725
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.057,
+            "y": 0.725
+          },
+          "region": {
+            "x": 0.007,
+            "y": 0.675,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "not",
+          "of": {
+            "kind": "pixel",
+            "mode": "ratio",
+            "color": "#7b1b15",
+            "region": {
+              "x": 0,
+              "y": 0.66,
+              "width": 0.09,
+              "height": 0.1
+            },
+            "ratio": 0.02,
+            "timeoutMs": 2000,
+            "ledgerField": "screen"
+          },
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s5-0-c012e89e",
+      "name": "click-6",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.4,
+          "y": 0.7875
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.4,
+            "y": 0.7875
+          },
+          "region": {
+            "x": 0.35,
+            "y": 0.7375,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#7b1b15",
+          "region": {
+            "x": 0,
+            "y": 0.66,
+            "width": 0.09,
+            "height": 0.1
+          },
+          "ratio": 0.02,
+          "timeoutMs": 2000,
+          "ledgerField": "screen"
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s6-0-e4aacad8",
+      "name": "click-7",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.4348,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.4348,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.3848,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#7f3247",
+          "region": {
+            "x": 0.6,
+            "y": 0.79,
+            "width": 0.15,
+            "height": 0.09
+          },
+          "ratio": 0.05,
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s7-0-4e63842f",
+      "name": "click-8",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.5645,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.5645,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.5145,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#da9638",
+          "region": {
+            "x": 0.64,
+            "y": 0.2,
+            "width": 0.06,
+            "height": 0.05
+          },
+          "ratio": 0.02,
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s8-0-92ea0e5b",
+      "name": "click-9",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.3036,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.3036,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.2536,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#2c434f",
+          "region": {
+            "x": 0.585,
+            "y": 0.19,
+            "width": 0.165,
+            "height": 0.06
+          },
+          "ratio": 0.5,
+          "timeoutMs": 2000
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    },
+    {
+      "stepId": "s9-0-91d57af9",
+      "name": "click-10",
+      "action": {
+        "kind": "click",
+        "target": {
+          "strategy": "normalized",
+          "x": 0.6935,
+          "y": 0.1333
+        }
+      },
+      "preconditions": [
+        {
+          "kind": "element",
+          "state": "appears",
+          "target": {
+            "strategy": "normalized",
+            "x": 0.6935,
+            "y": 0.1333
+          },
+          "region": {
+            "x": 0.6435,
+            "y": 0.0833,
+            "width": 0.1,
+            "height": 0.1
+          }
+        }
+      ],
+      "postconditions": [
+        {
+          "kind": "pixel",
+          "mode": "ratio",
+          "color": "#7fff00",
+          "region": {
+            "x": 0.25,
+            "y": 0.225,
+            "width": 0.25,
+            "height": 0.05
+          },
+          "ratio": 0.005,
+          "timeoutMs": 2000,
+          "ledgerField": "dialog"
+        }
+      ],
+      "ledgerWrites": [],
+      "timeoutMs": 3000,
+      "maxRetries": 0,
+      "backoff": {
+        "baseMs": 500,
+        "factor": 2,
+        "maxMs": 8000
+      },
+      "sideEffect": "reversible",
+      "unattendedAllowed": true,
+      "onFailure": "stop"
+    }
+  ],
+  "entryAssertions": [
+    {
+      "kind": "not",
+      "of": {
+        "kind": "pixel",
+        "mode": "ratio",
+        "color": "#7b1b15",
+        "region": {
+          "x": 0,
+          "y": 0.66,
+          "width": 0.09,
+          "height": 0.1
+        },
+        "ratio": 0.02,
+        "timeoutMs": 2000
+      },
+      "timeoutMs": 2000
+    }
+  ],
+  "goalAssertions": [
+    {
+      "kind": "pixel",
+      "mode": "ratio",
+      "color": "#7fff00",
+      "region": {
+        "x": 0.25,
+        "y": 0.225,
+        "width": 0.25,
+        "height": 0.05
+      },
+      "ratio": 0.005,
+      "timeoutMs": 2000,
+      "ledgerField": "dialog"
+    }
+  ],
+  "progressFields": [
+    "screen",
+    "dialog"
+  ],
+  "noProgressWindowSteps": 5
+}

@@ -1,0 +1,60 @@
+{
+  "candidateId": "cand_55418c0555c9e63d880f278263239580",
+  "published": {
+    "id": "wf.latency.settings-tour",
+    "version": "1.0.0",
+    "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9",
+    "publishedAt": "2026-12-11T16:24:34.945Z",
+    "publishBlockers": [],
+    "candidateId": "cand_55418c0555c9e63d880f278263239580",
+    "publishAudit": {
+      "schemaVersion": 1,
+      "auditId": "pub_3e6220ee2a760f31d90d84ff",
+      "assetId": "wf.latency.settings-tour",
+      "version": "1.0.0",
+      "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9",
+      "executableHash": "ef9ba4465f940e52f9ceab5d6256c1b02a45ac9dbbed58e8be6bcdb3db3ba4d9",
+      "publishedAt": "2026-12-11T16:24:34.945Z",
+      "candidateId": "cand_55418c0555c9e63d880f278263239580",
+      "reviewRef": "review_054f9c89b7e454f3372542a7",
+      "reviewerId": "测试发布工程师",
+      "validation": {
+        "runs": 3,
+        "passRate": 1,
+        "performedAt": "2026-12-11T16:24:34.928Z"
+      },
+      "acknowledgedBadges": [
+        "not_golden_validated"
+      ]
+    }
+  },
+  "readback": {
+    "assetId": "wf.latency.settings-tour",
+    "version": "1.0.0",
+    "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9",
+    "status": "published",
+    "createdAt": "2026-12-11T16:21:51.476Z",
+    "files": [
+      {
+        "path": "compile-report.json",
+        "sha256": "bbbd9b59578c3b9f86c83c32d653e2aee4cc782a362606684b88a35cfae717f0",
+        "bytes": 496
+      },
+      {
+        "path": "diff.json",
+        "sha256": "2f9593fcb9bf45035011dc45585027681589847f4f1ab30b3e4ae2169a9ba1b3",
+        "bytes": 13626
+      },
+      {
+        "path": "workflow.json",
+        "sha256": "c8c9ba5d0f4a48cd7634e2a5b969b87351258aee1c4de2be40956c84f1330162",
+        "bytes": 13555
+      },
+      {
+        "path": "candidate.json",
+        "sha256": "c2965d54bf00aa5ad26c03e063cd35d499441e149af84ae10338c0636d4fa068",
+        "bytes": 32440
+      }
+    ]
+  }
+}

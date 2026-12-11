@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 1,
+  "kind": "g4-latency",
+  "workflow": {
+    "id": "wf.latency.settings-tour",
+    "version": "1.0.0",
+    "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9",
+    "steps": 10
+  },
+  "environment": {
+    "capturedAt": "2026-12-11T16:26:10.825Z",
+    "windows": "Windows_NT",
+    "node": "v25.8.0",
+    "gameProfile": "杀戮尖塔2 / Slay the Spire 2",
+    "gameVersion": "0.107.1",
+    "screenshotSpace": {
+      "width": 1334,
+      "height": 720
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "startedAt": "2026-12-11T16:24:48.378Z",
+      "endedAt": "2026-12-11T16:25:14.739Z",
+      "elapsedMs": 26361,
+      "terminal": "Done",
+      "reason": null,
+      "errorCode": null,
+      "modelCalls": 0,
+      "steps": 10,
+      "actions": 10,
+      "workflowRef": {
+        "id": "wf.latency.settings-tour",
+        "version": "1.0.0",
+        "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9"
+      }
+    },
+    {
+      "run": 2,
+      "startedAt": "2026-12-11T16:25:16.621Z",
+      "endedAt": "2026-12-11T16:25:42.823Z",
+      "elapsedMs": 26202,
+      "terminal": "Done",
+      "reason": null,
+      "errorCode": null,
+      "modelCalls": 0,
+      "steps": 10,
+      "actions": 10,
+      "workflowRef": {
+        "id": "wf.latency.settings-tour",
+        "version": "1.0.0",
+        "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9"
+      }
+    },
+    {
+      "run": 3,
+      "startedAt": "2026-12-11T16:25:44.698Z",
+      "endedAt": "2026-12-11T16:26:10.774Z",
+      "elapsedMs": 26076,
+      "terminal": "Done",
+      "reason": null,
+      "errorCode": null,
+      "modelCalls": 0,
+      "steps": 10,
+      "actions": 10,
+      "workflowRef": {
+        "id": "wf.latency.settings-tour",
+        "version": "1.0.0",
+        "contentHash": "23b7395184dc664b5771017baace7c244920c3096b1825a788a4e77eeaf59fc9"
+      }
+    }
+  ],
+  "validation": {
+    "runs": 3,
+    "passRate": 1
+  },
+  "samples": {
+    "steps": 30,
+    "runs": 3,
+    "perStepDurationMs": {
+      "samples": 30,
+      "min": 2513,
+      "p50": 2586,
+      "p95": 2620,
+      "max": 2677,
+      "mean": 2582
+    },
+    "dispatchMs": {
+      "samples": 30,
+      "min": 90,
+      "p50": 99,
+      "p95": 106,
+      "max": 108,
+      "mean": 99
+    },
+    "stableElapsedMs": {
+      "samples": 30,
+      "min": 1001,
+      "p50": 1076,
+      "p95": 1101,
+      "max": 1102,
+      "mean": 1067
+    },
+    "stableCaptureMs": {
+      "samples": 30,
+      "min": 32,
+      "p50": 35,
+      "p95": 55,
+      "max": 57,
+      "mean": 40
+    },
+    "observeCaptureMs": {
+      "samples": 30,
+      "min": 27,
+      "p50": 47,
+      "p95": 56,
+      "max": 71,
+      "mean": 45
+    },
+    "perStepIndexDurationMs": {
+      "1": {
+        "samples": 3,
+        "min": 2513,
+        "p50": 2566,
+        "p95": 2584,
+        "max": 2584,
+        "mean": 2554
+      },
+      "2": {
+        "samples": 3,
+        "min": 2586,
+        "p50": 2614,
+        "p95": 2677,
+        "max": 2677,
+        "mean": 2626
+      },
+      "3": {
+        "samples": 3,
+        "min": 2543,
+        "p50": 2586,
+        "p95": 2620,
+        "max": 2620,
+        "mean": 2583
+      },
+      "4": {
+        "samples": 3,
+        "min": 2534,
+        "p50": 2587,
+        "p95": 2609,
+        "max": 2609,
+        "mean": 2577
+      },
+      "5": {
+        "samples": 3,
+        "min": 2573,
+        "p50": 2591,
+        "p95": 2620,
+        "max": 2620,
+        "mean": 2595
+      },
+      "6": {
+        "samples": 3,
+        "min": 2599,
+        "p50": 2605,
+        "p95": 2609,
+        "max": 2609,
+        "mean": 2604
+      },
+      "7": {
+        "samples": 3,
+        "min": 2534,
+        "p50": 2574,
+        "p95": 2589,
+        "max": 2589,
+        "mean": 2566
+      },
+      "8": {
+        "samples": 3,
+        "min": 2550,
+        "p50": 2567,
+        "p95": 2585,
+        "max": 2585,
+        "mean": 2567
+      },
+      "9": {
+        "samples": 3,
+        "min": 2579,
+        "p50": 2588,
+        "p95": 2615,
+        "max": 2615,
+        "mean": 2594
+      },
+      "10": {
+        "samples": 3,
+        "min": 2527,
+        "p50": 2529,
+        "p95": 2596,
+        "max": 2596,
+        "mean": 2551
+      }
+    }
+  },
+  "modelCalls": 0
+}

@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "kind": "g4-latency-frames",
+  "window": {
+    "hwnd": "0x012F0918"
+  },
+  "count": 100,
+  "captureMs": {
+    "samples": 100,
+    "min": 32,
+    "p50": 60,
+    "p95": 80,
+    "max": 482,
+    "mean": 63
+  },
+  "wallMs": {
+    "samples": 100,
+    "min": 86,
+    "p50": 125,
+    "p95": 154,
+    "max": 566,
+    "mean": 129
+  },
+  "stable": {
+    "samples": 10,
+    "elapsedMs": {
+      "samples": 10,
+      "min": 1004,
+      "p50": 1048,
+      "p95": 1149,
+      "max": 1149,
+      "mean": 1062
+    },
+    "polls": {
+      "samples": 10,
+      "min": 6,
+      "p50": 8,
+      "p95": 9,
+      "max": 9,
+      "mean": 7
+    },
+    "captureMs": {
+      "samples": 10,
+      "min": 41,
+      "p50": 51,
+      "p95": 77,
+      "max": 77,
+      "mean": 53
+    },
+    "stableCount": 0,
+    "observedChangeCount": 10
+  }
+}
