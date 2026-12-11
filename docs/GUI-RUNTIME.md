@@ -138,7 +138,9 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
 绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取与原子保存、候选审查
 （`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、资产查询与设置
 读写（`asset:list/get/versions`、`settings:get/set`，暂无界面入口）、真实识别引擎
-（`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。
+（`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。窗口绑定后的输入
+探测也用同一条真实装配：识别运行时 → 断言求值器 → `StateChangeVerifier`；没有
+verifier 的 `WindowsDevice` 会把所有输入方式判成拒绝（Issue #92），GUI 不得再走那条路。
 
 手动复跑（`goal:submit` 的 `rerun`）：按 `workflowRef{id,version,contentHash}` 解析已发布
 Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowReplay`，`modelCalls=0`。

@@ -4,12 +4,15 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { buildEnvFingerprint, buildProbeCacheKey } from '../../app/probe.js';
+import { StateChangeVerifier } from '../../app/probe-verifier.js';
 import { snapshotFromProgress } from '../../app/run-progress.js';
 import {
   assertRecognitionReady,
   type CliModelOptions,
   type RunConfig as CompositionRunConfig,
+  type CreatedRecognizer,
   createCliPorts,
+  createRecognizer,
   createWorkPorts,
   gameProfileRefOf,
   type RecognitionSummary,
@@ -26,6 +29,7 @@ import type {
   DevicePort,
   Frame,
   IntegrityLevel,
+  ProbeVerifier,
   ScreenshotOptions,
   StableFrame,
   StableScreenshotOptions,
@@ -76,6 +80,7 @@ import { RunController, type RunHandle } from '../../core/loop/controller.js';
 import { ledgerDigest } from '../../core/loop/integrity.js';
 import type { LoopResult } from '../../core/loop/loop.js';
 import type {
+  AssertionEvaluator,
   AuthorizationDecision,
   AuthorizationGate,
   AuthorizationRequest,
@@ -99,6 +104,7 @@ import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
 import { assertCheckpointResumable } from '../../core/trace/resume.js';
 import { FileTraceSink, readTrace } from '../../core/trace/trace-sink.js';
+import { createAssertionEvaluator } from '../../core/verify/assertions.js';
 import { buildRerunRequest, DEFAULT_RERUN_BUDGET } from '../../core/workflow/runner.js';
 import {
   createPowerShellHookLauncher,
@@ -106,7 +112,7 @@ import {
   type RecordingResult,
   WindowsInputRecorder,
 } from '../../device/windows/input-recorder.js';
-import { Win32Query } from '../../device/windows/win32-query.js';
+import { Win32Query, type WindowQueryBackend } from '../../device/windows/win32-query.js';
 import { WindowsDevice } from '../../device/windows/windows-device.js';
 import type { EventSink, GuiService } from './gui-service.js';
 import { RunEventBroker } from './run-broker.js';
@@ -994,12 +1000,33 @@ export type GuiRecordingSeams = {
   readonly gameIntegrity?: (binding: WindowBinding) => Promise<IntegrityLevel | null>;
 };
 
+/**
+ * GUI 服务级设备的探测装配接缝。真实路径与 CLI `createCliPorts` 相同：
+ * 识别运行时 → 断言求值器 → `StateChangeVerifier` → `WindowsDevice`。测试注入
+ * 假识别/求值/设备，验证 verifier 真的接到设备上，而不是靠 Mock 的 acceptedModes。
+ */
+export type GuiDeviceSeams = {
+  readonly createRecognizer?: typeof createRecognizer;
+  readonly createEvaluator?: (options: {
+    readonly recognizer: CreatedRecognizer['recognizer'];
+    readonly clock: Clock;
+  }) => AssertionEvaluator;
+  readonly createDevice?: (options: {
+    readonly query: WindowQueryBackend;
+    readonly verifier: ProbeVerifier;
+  }) => DevicePortLike;
+};
+
 export type RealGuiServiceOptions = {
   readonly sink: EventSink;
   readonly dataRoot: string;
   readonly clock?: Clock;
   /** 测试注入设备；缺省时才创建 `WindowsDevice`（真实 Maa 绑定）。 */
   readonly device?: DevicePortLike;
+  /** 测试注入只读窗口查询；缺省真实 Win32 查询宿主（非 Windows 返回 null）。 */
+  readonly query?: WindowQueryBackend;
+  /** 测试注入探测装配；缺省真实识别 + 真实断言求值 + `WindowsDevice`。 */
+  readonly deviceSeams?: GuiDeviceSeams;
   readonly executor?: GuiRunExecutor;
   /** 测试注入配置；缺省时从 `<dataRoot>/gui-runtime.json` 读取。 */
   readonly runtimeConfig?: GuiRuntimeConfig;
@@ -1097,8 +1124,12 @@ export class RealGuiService implements GuiService {
   private workConfigPromise: Promise<GuiWorkConfig> | undefined;
   private readonly chooseWorkspaceDialog: (() => Promise<string | undefined>) | undefined;
   private device: DevicePortLike | undefined;
+  private devicePromise: Promise<DevicePortLike> | undefined;
+  private recognitionRuntime: CreatedRecognizer | undefined;
   private readonly injectedDevice: DevicePortLike | undefined;
-  private query: Win32Query | undefined;
+  private readonly injectedQuery: WindowQueryBackend | undefined;
+  private readonly deviceSeams: GuiDeviceSeams;
+  private query: WindowQueryBackend | undefined;
   private rawBinding: WindowBinding | undefined;
   private binding: InvokeResponseOf<'lingyi:capability:get'>['binding'];
   private lastProbe: InvokeResponseOf<'lingyi:capability:get'>['probe'];
@@ -1118,6 +1149,8 @@ export class RealGuiService implements GuiService {
     this.clock = options.clock ?? { now: () => Date.now() };
     this.executor = options.executor ?? defaultGuiRunExecutor;
     this.injectedDevice = options.device;
+    this.injectedQuery = options.query;
+    this.deviceSeams = options.deviceSeams ?? {};
     this.injectedConfig = options.runtimeConfig;
     this.chooseWorkspaceDialog = options.chooseWorkspace;
     this.resolveWorkflowOverride = options.resolveWorkflow;
@@ -1427,7 +1460,7 @@ export class RealGuiService implements GuiService {
       );
     }
 
-    const device = this.deviceOrThrow();
+    const device = await this.deviceOrCreate();
     const capture = device.screenshot?.bind(device);
     if (capture === undefined) {
       throw new LingyiError(
@@ -2374,7 +2407,7 @@ export class RealGuiService implements GuiService {
   async getCapability(): Promise<CapabilitySnapshot> {
     let probeDevice: DevicePortLike;
     try {
-      probeDevice = this.deviceOrThrow();
+      probeDevice = await this.deviceOrCreate();
       probeDevice.capabilities();
       // 设备恢复只清除设备自身的错误；探测失败要留到下一次探测成功。
       if (this.lastCapabilityErrorSource === 'device') {
@@ -2409,7 +2442,8 @@ export class RealGuiService implements GuiService {
       config === null ? payload : { ...payload, gameProfileRef: config.gameProfileRef };
     let windows: WindowSummary[];
     try {
-      windows = await this.deviceOrThrow().listWindows(filter);
+      const device = await this.deviceOrCreate();
+      windows = await device.listWindows(filter);
     } catch (error) {
       if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_NOT_FOUND) {
         return [];
@@ -2432,7 +2466,7 @@ export class RealGuiService implements GuiService {
     const config = await this.configOrNull();
     const target =
       config === null ? payload : { ...payload, gameProfileRef: config.gameProfileRef };
-    const binding = await this.deviceOrThrow().bind(target);
+    const binding = await (await this.deviceOrCreate()).bind(target);
     this.rawBinding = binding;
     this.binding = {
       windowTitle: binding.title,
@@ -3298,13 +3332,50 @@ export class RealGuiService implements GuiService {
     };
   }
 
-  private deviceOrThrow(): DevicePortLike {
-    if (this.injectedDevice !== undefined) return this.injectedDevice;
-    this.device ??= new WindowsDevice();
-    return this.device;
+  /**
+   * GUI 服务级设备。真实路径必须和 CLI `createCliPorts` 一样注入
+   * `StateChangeVerifier`：`WindowsDevice` 没有 verifier 时把每一次探测都判成
+   * `stateChanged=false`（#92 的结构性误报），所以设备与 verifier 在这里一起装配。
+   */
+  private deviceOrCreate(): Promise<DevicePortLike> {
+    if (this.injectedDevice !== undefined) return Promise.resolve(this.injectedDevice);
+    this.devicePromise ??= this.createDefaultDevice();
+    return this.devicePromise;
   }
 
-  private queryOrCreate(): Win32Query {
+  private async createDefaultDevice(): Promise<DevicePortLike> {
+    const config = await this.configOrNull();
+    const recognizer = (this.deviceSeams.createRecognizer ?? createRecognizer)(
+      config?.recognizer ?? 'maa',
+      { dataRoot: this.dataRoot },
+    ).catch((error: unknown) => {
+      // 失败不缓存：配置或原生依赖修好后下一次能力读取仍可恢复。
+      this.devicePromise = undefined;
+      throw error;
+    });
+    const recognition = await recognizer;
+    try {
+      const evaluate = this.deviceSeams.createEvaluator ?? createAssertionEvaluator;
+      const verifier = new StateChangeVerifier({
+        evaluator: evaluate({ recognizer: recognition.recognizer, clock: this.clock }),
+      });
+      const query = this.queryOrCreate();
+      const device =
+        this.deviceSeams.createDevice === undefined
+          ? new WindowsDevice({ query, verifier })
+          : this.deviceSeams.createDevice({ query, verifier });
+      this.recognitionRuntime = recognition;
+      this.device = device;
+      return device;
+    } catch (error) {
+      recognition.dispose();
+      this.devicePromise = undefined;
+      throw error;
+    }
+  }
+
+  private queryOrCreate(): WindowQueryBackend {
+    if (this.injectedQuery !== undefined) return this.injectedQuery;
     this.query ??= new Win32Query();
     return this.query;
   }
@@ -3320,7 +3391,7 @@ export class RealGuiService implements GuiService {
       return;
     }
     try {
-      const device = this.deviceOrThrow();
+      const device = await this.deviceOrCreate();
       const capabilities = device.capabilities();
       const facts = await this.queryOrCreate().query(binding.hwndHex);
       const gameIntegrity = facts?.integrity ?? config.hostIntegrity;
@@ -3434,7 +3505,9 @@ export class RealGuiService implements GuiService {
     }
     this.activeRuns.clear();
     this.broker.dispose();
+    await this.devicePromise?.catch(() => undefined);
     await this.query?.close().catch(() => undefined);
     await this.device?.dispose().catch(() => undefined);
+    this.recognitionRuntime?.dispose();
   }
 }
