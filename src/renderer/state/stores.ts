@@ -10,6 +10,7 @@ import type {
   Notice,
   ProgressLine,
   PublishedRef,
+  RunEvidenceStep,
   RunRecovery,
   SequencedRunEvent,
   SessionSummary,
@@ -170,6 +171,10 @@ export type RunViewState = {
   resumedFrom: number | undefined;
   /** 进程重启后、尚未收到 `run.started` 的恢复卡；一旦事件到达即清除。 */
   recovery: RunRecoveryView | undefined;
+  /** 运行卡证据抽屉：Trace 工具结果摘要，展开时按需读取。 */
+  evidence: RunEvidenceStep[] | undefined;
+  evidenceLoading: boolean;
+  evidenceError: string | undefined;
   counters: RunCounters;
 };
 
@@ -224,6 +229,9 @@ export type RunCardView = {
   lastFrameSha256: string | undefined;
   resumedFrom: number | undefined;
   recovery: RunRecoveryView | undefined;
+  evidence: RunEvidenceStep[] | undefined;
+  evidenceLoading: boolean;
+  evidenceError: string | undefined;
   canStop: boolean;
   canPause: boolean;
   canInterruptStep: boolean;
@@ -280,6 +288,9 @@ export function deriveRunCard(run: RunViewState): RunCardView {
     lastFrameSha256: run.lastFrameSha256,
     resumedFrom: run.resumedFrom,
     recovery,
+    evidence: run.evidence,
+    evidenceLoading: run.evidenceLoading,
+    evidenceError: run.evidenceError,
     canStop: STOPPABLE[status] === true,
     canPause: status === 'running',
     canInterruptStep: status === 'running',
@@ -469,6 +480,9 @@ export function initialRunView(runId: string): RunViewState {
     lastCheckpointSeq: undefined,
     resumedFrom: undefined,
     recovery: undefined,
+    evidence: undefined,
+    evidenceLoading: false,
+    evidenceError: undefined,
     counters: { decisions: 0, modelCalls: 0, guardRejections: 0, dispatches: 0, verifyFailures: 0 },
   };
 }
@@ -496,11 +510,31 @@ export function initialGuiState(): GuiState {
 
 /* ------------------------------------------------------- session store reducers */
 
-export function setSessions(
+/**
+ * 会话摘要按 `sessionId` 合并（Issue #82）：后到的同 ID 摘要只在更新时覆盖。
+ *
+ * 首次提交、`session:list` 刷新与慢启动的初始列表会交错到达；整体替换会让刚创建的
+ * work 会话从网络上消失。会话没有删除语义，合并比替换更接近主进程事实。
+ */
+export function mergeSessions(
   state: SessionStoreState,
-  sessions: readonly SessionSummary[],
+  incoming: readonly SessionSummary[],
 ): SessionStoreState {
-  return { ...state, sessions: [...sessions] };
+  const merged = new Map(state.sessions.map((session) => [session.sessionId, session]));
+  for (const session of incoming) {
+    const existing = merged.get(session.sessionId);
+    if (existing === undefined || existing.updatedAt <= session.updatedAt) {
+      merged.set(session.sessionId, session);
+    }
+  }
+  const sessions = [...merged.values()].sort((left, right) =>
+    right.updatedAt.localeCompare(left.updatedAt),
+  );
+  const currentSessionId =
+    state.currentSessionId !== undefined && merged.has(state.currentSessionId)
+      ? state.currentSessionId
+      : sessions[0]?.sessionId;
+  return { ...state, sessions, currentSessionId };
 }
 
 export function setCurrentSession(

@@ -98,7 +98,7 @@ import { FileFrameStore } from '../../core/trace/frame-store.js';
 import { isErrnoCode, writeFileAtomic } from '../../core/trace/fs-utils.js';
 import { isRecord } from '../../core/trace/json.js';
 import { assertCheckpointResumable } from '../../core/trace/resume.js';
-import { FileTraceSink } from '../../core/trace/trace-sink.js';
+import { FileTraceSink, readTrace } from '../../core/trace/trace-sink.js';
 import { buildRerunRequest, DEFAULT_RERUN_BUDGET } from '../../core/workflow/runner.js';
 import {
   createPowerShellHookLauncher,
@@ -164,6 +164,9 @@ const DEFAULT_BUDGET: BudgetPolicy = {
   maxDurationMs: 600_000,
   maxTokens: 200_000,
 };
+
+/** 运行卡证据抽屉的步骤上限（TRD §7.5.1「最近 20 步」）。 */
+const MAX_EVIDENCE_STEPS = 20;
 
 export const RUNTIME_CONFIG_FILE = 'gui-runtime.json';
 
@@ -1034,9 +1037,10 @@ export function resolveDefaultHookScript(
     const packaged = path.join(resourcesPath, 'input-hook', 'hook.ps1');
     if (existsSync(packaged)) return packaged;
   }
-  // 两种已知布局：tsc 的 `dist/src/main/services`（上溯四层）与 electron-vite 的单文件
-  // `dist/src/main/main.js`（上溯三层）。都不命中时按 cwd 兜底（npm 脚本在仓库根运行）。
-  for (const depth of ['../../../../', '../../../']) {
+  // 两种已知布局：electron-vite 的单文件 `dist/src/main/main.js`（上溯三层）与 tsc 的
+  // `dist/src/main/services`（上溯四层）。按由近到远取第一个存在的 `resources`，避免
+  // 嵌套检出（worktree 的父仓库也有 resources）时越过本仓库根。都不命中时按 cwd 兜底。
+  for (const depth of ['../../../', '../../../../']) {
     const candidate = fileURLToPath(new URL(`${depth}resources/input-hook/hook.ps1`, moduleUrl));
     if (existsSync(candidate)) return candidate;
   }
@@ -1171,10 +1175,19 @@ export class RealGuiService implements GuiService {
     const activeRun = active === undefined ? undefined : this.liveSnapshotOf(active);
     const runs = await Promise.all(
       session.runs.map(async (run) => {
-        // 活跃运行由快照恢复；已结束但摘要未回写的运行也不给重建入口。
-        const terminated = session.runExtras[run.runId]?.terminated !== undefined;
-        if (run.terminal !== undefined || terminated || run.runId === active?.runId) {
-          return { ...run };
+        const extras = session.runExtras[run.runId];
+        const terminated = extras?.terminated;
+        // 已完成运行：只读重建所需的终止信息与冻结预算随摘要返回（Issue #82）。
+        const frozen =
+          terminated === undefined
+            ? {}
+            : {
+                budget: terminated.budget,
+                ...(terminated.reason === undefined ? {} : { terminalReason: terminated.reason }),
+                ...(terminated.errorCode === undefined ? {} : { errorCode: terminated.errorCode }),
+              };
+        if (run.terminal !== undefined || terminated !== undefined || run.runId === active?.runId) {
+          return { ...run, ...frozen };
         }
         return { ...run, recovery: await this.recoveryOf(run.runId, run.mode) };
       }),
@@ -1987,6 +2000,44 @@ export class RealGuiService implements GuiService {
       pendingSideEffects: [...extras.terminated.pendingSideEffects],
     };
     return snapshot;
+  }
+
+  /**
+   * 运行卡「展开证据」（Issue #82）：只读 Trace，返回最近步骤的工具结果摘要。
+   *
+   * 完整输出仍在 artifact；这里最多 20 步、只带 `ToolResult.summary` 与审计字段。
+   * 活跃运行的 Trace 边写边读，读取器会忽略未提交的尾行。
+   */
+  async runEvidence(
+    payload: InvokeRequestOf<'lingyi:run:evidence'>,
+  ): Promise<InvokeResponseOf<'lingyi:run:evidence'>> {
+    const session = await this.findRunSession(payload.runId);
+    if (session === undefined) {
+      throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '运行不存在');
+    }
+    const tracePath =
+      session.runExtras[payload.runId]?.terminated?.tracePath ??
+      this.activeRuns.get(payload.runId)?.tracePath ??
+      path.join(this.dataRoot, 'traces', payload.runId, 'trace.jsonl');
+    const steps = (await readTrace(tracePath)).slice(-MAX_EVIDENCE_STEPS);
+    return {
+      runId: payload.runId,
+      steps: steps.map((step) => {
+        const result = step.toolResult;
+        return {
+          seq: step.seq,
+          ...(result === undefined ? {} : { stepId: result.stepId }),
+          actionKind: result?.actionKind ?? step.action.kind,
+          status: step.status,
+          sideEffect: step.action.sideEffect,
+          durationMs: step.durationMs,
+          startedAt: step.startedAt,
+          ...(result === undefined || result.summary.length === 0
+            ? {}
+            : { summary: result.summary, truncated: result.truncated }),
+        };
+      }),
+    };
   }
 
   async stopRun(payload: InvokeRequestOf<'lingyi:run:stop'>): Promise<StopReceipt> {

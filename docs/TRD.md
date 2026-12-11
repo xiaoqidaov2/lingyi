@@ -2923,6 +2923,7 @@ preload 为每次 `invoke` 生成 `requestId` 并包成 `IpcRequest<payload>`；
 | `lingyi:goal:submit` | invoke | `GoalSubmitRequest` → `GoalAcceptance` | 一句话目标 + 模式；探索/工作必须带预算 |
 | `lingyi:run:subscribe` | invoke | `{ runId, fromSeq }` → `{ lastSeq }` | 订阅后续事件；`fromSeq` 用于重放 |
 | `lingyi:run:snapshot` | invoke | `{ runId }` → `RunSnapshot` | 报告 + 最近事件 + `lastSeq` + `pendingSideEffects`；事件缺口时全量重建 |
+| `lingyi:run:evidence` | invoke | `{ runId }` → `RunEvidence` | Trace 最近 20 步的工具结果摘要；展开证据时按需读取，完整内容仍在 artifact |
 | `lingyi:run:event` | event | `RunEventBatch` | 运行事件流（04 §4.2 事件表） |
 | `lingyi:run:correct` | invoke | `CorrectionRequest` → `CorrectionReceipt` | 运行中纠正；回执标明生效边界 |
 | `lingyi:run:stop` | invoke | `{ runId }` → `StopReceipt` | 取消整个 Loop |
@@ -3355,7 +3356,7 @@ type RunViewState = {
 
 - 事件应用是纯函数：`applyRunEvent(state, event): RunViewState`，按 `(runId, seq)` 幂等；重复事件不重复渲染，乱序事件缓冲到缺口补齐。
 - 缺口无法补齐（缓存已淘汰）时调用 `run:snapshot` 全量重建；重建以运行报告为准，卡片按 `runId` 原位替换。
-- 窗口重开：`session:open` 恢复会话与卡片骨架；若存在活跃运行，先 `run:snapshot` 取报告、最近事件与 `lastSeq`，再从该 `lastSeq` 订阅后续事件；重建期间显示「恢复中」，快照失败则只读显示最后已知状态。若没有活跃快照但 `runs[]` 有未终止运行，按 `recovery` 建「已中断」卡：可重建时显示「从检查点重建」，待确认副作用或 checkpoint 不可用时禁用并显示原因；重建成功先收起恢复卡，再由新分段的 `run.started` 接管。
+- 窗口重开：`session:open` 恢复会话与卡片骨架；若存在活跃运行，先 `run:snapshot` 取报告、最近事件与 `lastSeq`，再从该 `lastSeq` 订阅后续事件；重建期间显示「恢复中」，快照失败则只读显示最后已知状态。若没有活跃快照但 `runs[]` 有未终止运行，按 `recovery` 建「已中断」卡：可重建时显示「从检查点重建」，待确认副作用或 checkpoint 不可用时禁用并显示原因；重建成功先收起恢复卡，再由新分段的 `run.started` 接管。`runs[]` 里已终止的运行用摘要（含冻结预算）重建只读卡，展开证据时经 `run:evidence` 读 Trace 摘要。
 - 用户操作采用「待确认 + 权威回执」：点击停止/中断/纠正后先显示 pending chip，收到回执或事件后才落定；不在本地伪造终止态。
 - 帧不进 store：只存 `FrameRef`/`frameSha256`；组件通过 `lingyi-frame://` 加载并交给浏览器 HTTP 缓存与渲染进程 LRU。
 - 本地持久化只允许 UI 偏好与会话草稿，不持久化候选、Trace、密钥或模型配置。

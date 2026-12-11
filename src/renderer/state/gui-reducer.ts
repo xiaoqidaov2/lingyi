@@ -4,6 +4,7 @@ import type {
   ConversationItem,
   ProgressLine,
   RunEventBatch,
+  RunEvidenceStep,
   RunSnapshot,
   SessionView,
 } from '../../contracts/ipc.js';
@@ -22,11 +23,11 @@ import {
   type GuiState,
   initialGuiState,
   initialRunView,
+  mergeSessions,
   type RunRecoveryBlockedReason,
   type RunRecoveryView,
   type RunViewState,
   setCurrentSession,
-  setSessions,
   upsertCandidateCard,
   upsertConversationItem,
 } from './stores.js';
@@ -101,11 +102,45 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
     }
   }
 
-  // 进程重启后没有活跃快照：带 `recovery` 的未终止运行用 checkpoint 摘要恢复成
-  // 可重建的运行卡。没有 recovery 的旧响应/演示数据保持原样，不伪造「无检查点」。
+  // 进程重启后没有活跃快照：已完成的 run 用摘要重建只读卡（Issue #82）；
+  // 带 `recovery` 的未终止运行仍走 #62 的可重建卡，两者互斥。
   for (const summary of view.runs) {
-    if (summary.terminal !== undefined || summary.recovery === undefined) continue;
     if (runs[summary.runId] !== undefined) continue;
+    if (summary.terminal !== undefined) {
+      runs[summary.runId] = {
+        ...initialRunView(summary.runId),
+        mode: summary.mode,
+        startedAt: summary.startedAt,
+        phase: summary.terminal,
+        barIndex: 6,
+        budget: summary.budget,
+        terminal: {
+          state: summary.terminal,
+          errorCode: summary.errorCode,
+          reason: summary.terminalReason,
+          reportRef: summary.reportRef,
+        },
+      };
+      if (
+        !items.some(
+          (item) =>
+            item.kind === 'card' &&
+            item.cardRef.cardType === 'run' &&
+            item.cardRef.id === summary.runId,
+        )
+      ) {
+        items = [
+          ...items,
+          {
+            kind: 'card',
+            itemId: `card-run-${summary.runId}`,
+            cardRef: { cardType: 'run', id: summary.runId },
+          },
+        ];
+      }
+      continue;
+    }
+    if (summary.recovery === undefined) continue;
     const recovery: RunRecoveryView = {
       available: summary.recovery.available,
       resumedFrom: summary.recovery.resumedFrom,
@@ -163,17 +198,16 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
     }
   }
 
+  const session = setCurrentSession(
+    mergeSessions(state.gui.session, [view.session]),
+    view.session.sessionId,
+  );
   return {
     ...state,
     ready: true,
     gui: {
       ...state.gui,
-      session: {
-        ...setSessions(state.gui.session, [view.session]),
-        ...setCurrentSession(state.gui.session, view.session.sessionId),
-        items,
-        draft: state.gui.session.draft,
-      },
+      session: { ...session, items, draft: state.gui.session.draft },
       run: { ...state.gui.run, runs },
       candidate: { ...state.gui.candidate, cards: candidates },
     },
@@ -455,6 +489,36 @@ export function blockRunRecovery(
           },
         },
   );
+}
+
+/** 展开证据：先置忙，避免同一卡重复派发读取。 */
+export function markRunEvidenceLoading(state: GuiAppState, runId: string): GuiAppState {
+  return withRun(state, runId, (run) =>
+    run.evidenceLoading ? run : { ...run, evidenceLoading: true, evidenceError: undefined },
+  );
+}
+
+/** Trace 工具结果摘要到达；只替换证据字段，不改运行状态。 */
+export function applyRunEvidence(
+  state: GuiAppState,
+  runId: string,
+  steps: readonly RunEvidenceStep[],
+): GuiAppState {
+  return withRun(state, runId, (run) => ({
+    ...run,
+    evidence: [...steps],
+    evidenceLoading: false,
+    evidenceError: undefined,
+  }));
+}
+
+/** 证据读取失败：保留卡片与已有证据，显示错误；下次展开可重试。 */
+export function failRunEvidence(state: GuiAppState, runId: string, message: string): GuiAppState {
+  return withRun(state, runId, (run) => ({
+    ...run,
+    evidenceLoading: false,
+    evidenceError: message,
+  }));
 }
 
 export function upsertItem(state: GuiAppState, item: ConversationItem): GuiAppState {

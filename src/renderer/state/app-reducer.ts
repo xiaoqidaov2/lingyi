@@ -12,16 +12,20 @@ import {
   applyPublished,
   applyRejected,
   applyRunBatch,
+  applyRunEvidence,
   applySessionView,
   applySnapshot,
   blockRunRecovery,
+  failRunEvidence,
   type GuiAppState,
+  markRunEvidenceLoading,
   markRunRebuilding,
   setDialog,
   setDraft,
   settleRunRebuilt,
   toggleExpanded,
 } from './gui-reducer.js';
+import { mergeSessions } from './stores.js';
 
 /**
  * GUI 应用动作与纯 reducer（TRD §7.8）。
@@ -54,6 +58,9 @@ export type AppAction =
       reason: Parameters<typeof blockRunRecovery>[2];
       detail: string | undefined;
     }
+  | { kind: 'evidenceStart'; runId: string }
+  | { kind: 'evidence'; runId: string; steps: Parameters<typeof applyRunEvidence>[2] }
+  | { kind: 'evidenceFailed'; runId: string; message: string }
   | { kind: 'toggle'; id: string }
   | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
   | { kind: 'draft'; text: string }
@@ -66,7 +73,7 @@ export function reduceAppState(state: GuiAppState, action: AppAction): GuiAppSta
     case 'sessions':
       return {
         ...state,
-        gui: { ...state.gui, session: { ...state.gui.session, sessions: [...action.sessions] } },
+        gui: { ...state.gui, session: mergeSessions(state.gui.session, action.sessions) },
       };
     case 'runBatch':
       return applyRunBatch(state, action.batch).state;
@@ -90,6 +97,12 @@ export function reduceAppState(state: GuiAppState, action: AppAction): GuiAppSta
       return settleRunRebuilt(state, action.runId, action.resumedFrom);
     case 'rebuildBlocked':
       return blockRunRecovery(state, action.runId, action.reason, action.detail);
+    case 'evidenceStart':
+      return markRunEvidenceLoading(state, action.runId);
+    case 'evidence':
+      return applyRunEvidence(state, action.runId, action.steps);
+    case 'evidenceFailed':
+      return failRunEvidence(state, action.runId, action.message);
     case 'toggle':
       return toggleExpanded(state, action.id);
     case 'dialog':

@@ -49,6 +49,9 @@ export type GuiService = {
   runSnapshot(
     payload: InvokeRequestOf<'lingyi:run:snapshot'>,
   ): Awaitable<InvokeResponseOf<'lingyi:run:snapshot'>>;
+  runEvidence(
+    payload: InvokeRequestOf<'lingyi:run:evidence'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:run:evidence'>>;
   correctRun(
     payload: InvokeRequestOf<'lingyi:run:correct'>,
   ): Awaitable<InvokeResponseOf<'lingyi:run:correct'>>;
@@ -139,6 +142,7 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:record:status': 'recordingStatus',
   'lingyi:run:subscribe': 'subscribeRun',
   'lingyi:run:snapshot': 'runSnapshot',
+  'lingyi:run:evidence': 'runEvidence',
   'lingyi:run:correct': 'correctRun',
   'lingyi:run:stop': 'stopRun',
   'lingyi:run:interruptStep': 'interruptStep',

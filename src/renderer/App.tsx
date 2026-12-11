@@ -17,6 +17,7 @@ import type {
   RecordStatusResponse,
   RecordStopResponse,
   RunSnapshot,
+  RunEvidence,
   RuntimeConfigGetResponse,
   RuntimeConfigSaveResponse,
   ScheduleSummary,
@@ -821,6 +822,38 @@ export function App(): ReactNode {
         : `${capability.lastError.code}|${capability.lastError.message}`;
   }, [snapshot.capability]);
 
+  /** 运行卡「展开证据」：按需读 Trace，只拿工具结果摘要（完整内容留在 artifact）。 */
+  const loadEvidence = useCallback(
+    (runId: string): void => {
+      if (bridge === undefined) return;
+      dispatch({ kind: 'evidenceStart', runId });
+      void (async () => {
+        const result = await bridge.invoke('lingyi:run:evidence', { runId });
+        if (!result.ok) {
+          dispatch({ kind: 'evidenceFailed', runId, message: result.message });
+          return;
+        }
+        dispatch({
+          kind: 'evidence',
+          runId,
+          steps: (result.data as RunEvidence).steps,
+        });
+      })();
+    },
+    [bridge],
+  );
+
+  /** 运行结束后刷新左栏摘要（状态与时间）；合并式更新不会清掉当前会话。 */
+  const refreshSessionList = useCallback((): void => {
+    if (bridge === undefined) return;
+    void (async () => {
+      const listed = await bridge.invoke('lingyi:session:list', {});
+      if (listed.ok) {
+        dispatch({ kind: 'sessions', sessions: listed.data as SessionSummary[] });
+      }
+    })();
+  }, [bridge]);
+
   useEffect(() => {
     if (bridge === undefined) return;
     let cancelled = false;
@@ -846,10 +879,13 @@ export function App(): ReactNode {
     })();
 
     const offRun = bridge.on('lingyi:run:event', (payload) => {
-      dispatch({
-        kind: 'runBatch',
-        batch: payload as Extract<AppAction, { kind: 'runBatch' }>['batch'],
-      });
+      const batch = payload as Extract<AppAction, { kind: 'runBatch' }>['batch'];
+      dispatch({ kind: 'runBatch', batch });
+      if (batch.events.some((entry) => entry.event.type === 'run.ended')) {
+        // run.ended 先于 finishRun 的会话落盘到达；立即刷一次，再补一次拿到终止摘要。
+        refreshSessionList();
+        window.setTimeout(refreshSessionList, 600);
+      }
     });
     const offCapability = bridge.on('lingyi:capability:event', (payload) => {
       const event = payload as CapabilityEvent;
@@ -872,7 +908,7 @@ export function App(): ReactNode {
       offRun();
       offCapability();
     };
-  }, [bridge, refreshCapability]);
+  }, [bridge, refreshCapability, refreshSessionList]);
 
   // 绑定/重新探测后没有事件可等时，用有界轮询收尾；探测结果一出现就停。
   useEffect(() => {
@@ -930,7 +966,12 @@ export function App(): ReactNode {
       },
       dangerStepsOf: (candidateId) => dangerStepsOf(state, candidateId),
       candidateCard: (candidateId) => state.gui.candidate.cards[candidateId],
-      toggleCard: (id) => dispatch({ kind: 'toggle', id }),
+      toggleCard: (id) => {
+        const expanding = state.expanded[id] !== true;
+        dispatch({ kind: 'toggle', id });
+        // 运行卡的证据按需读取；其它卡片（Candidate diff）只在本地位图展开。
+        if (expanding && state.gui.run.runs[id] !== undefined) loadEvidence(id);
+      },
       stopRun: (runId) => send('lingyi:run:stop', { runId }),
       pauseRun: (runId) => send('lingyi:run:pause', { runId }),
       resumeRun: (runId) => {
@@ -1068,7 +1109,7 @@ export function App(): ReactNode {
         dispatch({ kind: 'auth', runId: card.runId, authId, decision, at });
       },
     };
-  }, [bridge, state]);
+  }, [bridge, state, loadEvidence]);
 
   const session = state.gui.session.sessions.find(
     (entry) => entry.sessionId === state.gui.session.currentSessionId,
