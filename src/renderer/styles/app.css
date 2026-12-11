@@ -862,7 +862,7 @@
 
 .composer-input textarea:focus-visible {
   outline: none;
-  border-color: var(--accent-border);
+  border-color: var(--accent);
   box-shadow: 0 0 0 3px #0e7c6b1f;
 }
 
@@ -1464,7 +1464,7 @@
 
 .workspace-field input:focus-visible {
   outline: none;
-  border-color: var(--accent-border);
+  border-color: var(--accent);
   box-shadow: 0 0 0 3px #0e7c6b1f;
 }
 

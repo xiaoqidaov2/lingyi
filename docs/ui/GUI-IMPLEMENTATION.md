@@ -34,10 +34,10 @@
 | `surface` | `--surface` | `#FFFFFF` | 卡片、弹窗、输入区 |
 | `subtle` | `--subtle` | `#F2F5F3` | 搜索框、分段控件底 |
 | `border` | `--border` | `#E2E8E4` | 常规描边 |
-| `borderStrong` | `--border-strong` | `#D4DCD7` | 次级按钮、输入框 |
+| `borderStrong` | `--border-strong` | `#7A9083` | 次级按钮、输入框 |
 | `text1` | `--text-1` | `#0E1613` | 标题、正文 |
 | `text2` | `--text-2` | `#56635D` | 次要信息 |
-| `text3` | `--text-3` | `#65736C` | 元信息（≥9.5px） |
+| `text3` | `--text-3` | `#64726B` | 元信息（≥9.5px） |
 | `accent` | `--accent` | `#0E7C6B` | 运行中、主按钮 |
 | `accentSoft` / `accentBorder` | `--accent-soft` / `--accent-border` | `#E8F4EF` / `#BFE0D6` | 运行/成功徽标、激活会话 |
 | `amber` / `amberSoft` / `amberBorder` | `--amber` / `--amber-soft` / `--amber-border` | `#955700` / `#FBF2E1` / `#EFD5AC` | 警告、待确认 |
