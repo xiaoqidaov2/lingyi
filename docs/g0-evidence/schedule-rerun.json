@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "item": "schedule-rerun",
+  "title": "定时任务绑定已发布 Workflow 后按 rerun 触发；重启恢复 workflowRef 与危险步骤检查",
+  "status": "passed",
+  "mode": "real-device",
+  "observedAt": "2026-12-11T16:24:59Z",
+  "recordedAt": "2026-12-12T00:26:00+08:00",
+  "source": {
+    "issue": 106,
+    "issueUrl": "https://github.com/xiaoqidaov2/lingyi/issues/106",
+    "capturedBy": "RealGuiService + 真实 WindowsDevice/Maa OCR + AssetStore 已发布 Workflow（临时脚本，未入库）"
+  },
+  "environment": {
+    "os": "Windows 11 26H2 (10.0.26300)",
+    "game": "Slay the Spire 2 v0.107.1",
+    "gameProfileRef": {
+      "id": "game.slay-the-spire-2",
+      "version": "0.107.1",
+      "contentHash": "a9451f60a6fb65143eb26530886a970336639126ceb6956e923dbefceb7b9ac9"
+    },
+    "clientArea": { "width": 1912, "height": 1032 },
+    "screenshotSpace": { "width": 1334, "height": 720 },
+    "renderingDriver": "opengl3",
+    "note": "探测走真实 WindowsDevice.probeInput（post_message 命中）；证据 Workflow 只有一个只读 waitFor 步骤，点击目标来自档案的主菜单 Settings 探测点，recover 为 restore_click。"
+  },
+  "workflow": {
+    "ref": {
+      "id": "wf-106-rerun",
+      "version": "1.0.0",
+      "contentHash": "74f6dc946822e7bd1ecf20323783e64a935531b5df28e9a4c6d36a67c34be896"
+    },
+    "publishedAt": "2026-12-11T16:23:30.687Z",
+    "name": "设置页定时复跑",
+    "steps": [
+      {
+        "stepId": "s1",
+        "action": "waitFor",
+        "sideEffect": "readOnly",
+        "postconditions": "ocr contains \"Settings\" (0.33,0.75,0.16,0.10), threshold 0.8"
+      }
+    ],
+    "entryAssertions": ["ocr contains \"Settings\""],
+    "goalAssertions": ["ocr contains \"Settings\""]
+  },
+  "method": [
+    "AssetStore.save + publish 写入真实已是发布态 Workflow，再 createSchedule({ workflowRef })；创建后 cron='* * * * *'，用注入时钟推进 61s 到点触发，不等待真实一分钟。",
+    "触发路径调用 RealGuiService 的 schedulerController → beginRun({ mode: 'rerun', workflowRef })；没有把请求降级成 explore。",
+    "重启：dispose 后用同一 dataRoot 新建 RealGuiService，先 listSchedules() 触发加载解析 workflowRef，再推进时钟到点。",
+    "危险步骤：手写 schedules.json 绑定一个 dangerous 步骤的已发布 Workflow（绕过创建时校验），重启加载后到点触发。"
+  ],
+  "results": {
+    "trigger": {
+      "scheduleId": "sch-mxj73ma9-1",
+      "scheduledFor": "2026-12-11T16:24:00.000Z",
+      "startedAt": "2026-12-11T16:24:33.583Z",
+      "endedAt": "2026-12-11T16:24:45.680Z",
+      "outcome": "succeeded",
+      "terminal": "Done",
+      "runId": "sch-mxj73ma9-1-mxj74ysv",
+      "sessionId": "ses-mxj74ysz-1",
+      "sessionMode": "rerun",
+      "runMode": "rerun",
+      "trace": {
+        "file": "docs/g0-evidence/schedule-rerun-trigger-trace.jsonl",
+        "sha256": "c88952a576a80bb9cd55a03348c214db764278c6c177710cdaa8b65336dd5649",
+        "bytes": 1055,
+        "steps": 1,
+        "modelCalls": 0,
+        "step": {
+          "action": "wait",
+          "reason": "记录设置页状态 (poll 250ms)",
+          "assertion": "ocr contains \"Settings\" passed, confidence 0.995718"
+        }
+      }
+    },
+    "restart": {
+      "loadsSchedules": 1,
+      "loadNow": "2026-12-11T16:23:44.692Z",
+      "nextRunAt": "2026-12-11T16:24:00.000Z",
+      "tickNow": "2026-12-11T16:24:47.443Z",
+      "outcome": "succeeded",
+      "terminal": "Done",
+      "runId": "sch-mxj73ma9-1-mxj759hv",
+      "sessionId": "ses-mxj759hz-1",
+      "runMode": "rerun",
+      "trace": {
+        "file": "docs/g0-evidence/schedule-rerun-restart-trace.jsonl",
+        "sha256": "637651b6296422feffde9bf0f3b2887d77a9120d2721769d0c843d59899bae1e",
+        "bytes": 1054,
+        "steps": 1,
+        "modelCalls": 0
+      }
+    },
+    "dangerousAfterRestart": {
+      "loaded": 1,
+      "outcome": "blocked",
+      "errorCode": "AUTHORIZATION_REQUIRED",
+      "detail": "步骤 s1 的副作用为 dangerous",
+      "sessions": 0,
+      "note": "schedules.json 手写绑定 dangerous Workflow；加载恢复步骤后，findUnattendedViolation 在触发前拦截，没有创建会话或运行。"
+    }
+  },
+  "limits": [
+    "触发时间由注入时钟推进，不是真实等待；wall-clock 时间不能当延迟测量。",
+    "trace.jsonl 只记录 step/modelCall，没有运行级 mode 字段；mode 取自同一 run 的会话/运行记录（openSession），modelCalls 取自 trace 行数。",
+    "证据 Workflow 只有只读 waitFor，未验证带输入步骤的 rerun 在真实窗口上的可重复性（由核心 replay 测试覆盖）。"
+  ]
+}

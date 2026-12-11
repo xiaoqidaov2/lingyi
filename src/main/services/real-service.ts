@@ -72,7 +72,7 @@ import type {
   WorkspaceContext,
 } from '../../contracts/run.js';
 import { runRequestSchema, workspaceContextSchema } from '../../contracts/run.js';
-import type { Assertion, Workflow, WorkflowRef, WorkflowStep } from '../../contracts/workflow.js';
+import type { Assertion, Workflow, WorkflowRef } from '../../contracts/workflow.js';
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
 import { LocalLogReader } from '../../core/logs/log-reader.js';
 import type { LoopControlChannel } from '../../core/loop/control.js';
@@ -1204,15 +1204,20 @@ export class RealGuiService implements GuiService {
     this.scheduleStore = new ScheduleStore(path.join(this.dataRoot, 'schedules.json'));
     this.schedulerController = new RunController({
       clock: this.clock,
-      run: (args) =>
-        this.startReserved(() =>
+      run: (args) => {
+        const request = args.request;
+        // 绑定 Workflow 的定时任务按 rerun 触发：goal、断言与预算来自 Workflow，
+        // 执行体换成确定性回放，不经过模型。未绑定的任务仍是 explore。
+        return this.startReserved(() =>
           this.beginRun({
-            text: args.request.goal.text,
-            mode: 'explore',
-            budget: args.request.budget,
+            text: request.goal.text,
+            mode: request.mode === 'rerun' ? 'rerun' : 'explore',
+            ...(request.workflowRef === undefined ? {} : { workflowRef: request.workflowRef }),
+            budget: request.budget,
             ...(args.options.runId === undefined ? {} : { runId: args.options.runId }),
           }),
-        ).then((started) => started.done),
+        ).then((started) => started.done);
+      },
     });
     this.scheduler = new Scheduler({
       controller: this.schedulerController,
@@ -2576,16 +2581,17 @@ export class RealGuiService implements GuiService {
   private async createScheduleLocked(
     payload: ScheduleCreateRequest,
   ): Promise<InvokeResponseOf<'lingyi:schedule:create'>> {
-    let steps: readonly WorkflowStep[] = [];
-    if (payload.workflowRef !== undefined) {
-      const workflow = await this.resolveWorkflow(payload.workflowRef);
+    const workflow =
+      payload.workflowRef === undefined
+        ? undefined
+        : await this.resolveWorkflow(payload.workflowRef);
+    if (workflow !== undefined) {
       const violation = findUnattendedViolation(workflow.steps);
       if (violation !== undefined) {
         throw new LingyiError(ERROR.AUTHORIZATION_REQUIRED, `定时任务未创建：${violation}`, {
           detail: 'dangerous_step_unconfirmed',
         });
       }
-      steps = workflow.steps;
     }
 
     const scheduleId = `sch-${this.clock.now().toString(36)}-${++this.scheduleSequence}`;
@@ -2601,7 +2607,7 @@ export class RealGuiService implements GuiService {
     };
 
     // `add` 会在这里校验 cron 与时区；失败时尚未写文件，不会留下半条任务。
-    const summary = this.scheduler.add(this.jobOf(record, steps));
+    const summary = this.scheduler.add(this.jobOf(record, workflow));
     const next = [...(this.schedules ?? []), record];
     try {
       await this.scheduleStore.save(next, this.nowIso());
@@ -2636,7 +2642,14 @@ export class RealGuiService implements GuiService {
     } catch (error) {
       // 写盘失败时恢复内存调度，避免界面显示已取消而重启后又回来。
       const record = previous.find((entry) => entry.scheduleId === scheduleId);
-      if (record !== undefined) this.scheduler.add(this.jobOf(record, []));
+      if (record !== undefined) {
+        try {
+          this.scheduler.add(this.jobOf(record, await this.resolveScheduledWorkflow(record)));
+        } catch (restoreError) {
+          // 恢复失败不掩盖写盘错误；下次加载会重新解析并显式报出同一个原因。
+          console.error(`[gui] 定时任务 ${scheduleId} 恢复失败`, restoreError);
+        }
+      }
       throw error;
     }
     this.schedules = next;
@@ -2990,11 +3003,13 @@ export class RealGuiService implements GuiService {
       const added: string[] = [];
       try {
         for (const record of stored) {
-          this.scheduler.add(this.jobOf(record, []));
+          const workflow = await this.resolveScheduledWorkflow(record);
+          this.scheduler.add(this.jobOf(record, workflow));
           added.push(record.scheduleId);
         }
       } catch (error) {
-        // 文件里只要有一条 cron/时区不合法，整个加载失败；不留下半份内存调度。
+        // 文件里只要有一条无法解析，整个加载失败；不留下半份内存调度，
+        // 也不把绑定 Workflow 的任务降级成 explore。
         for (const scheduleId of added) this.scheduler.remove(scheduleId);
         throw error;
       }
@@ -3011,14 +3026,39 @@ export class RealGuiService implements GuiService {
     return this.schedulesReady;
   }
 
-  private jobOf(record: StoredSchedule, steps: readonly WorkflowStep[]): ScheduleJob {
+  /**
+   * 重启加载时按 `workflowRef` 解析当前已发布 Workflow。解析失败必须显式报错：
+   * 调度器没有「降级 explore」分支，否则任务会带着空步骤绕过危险步骤检查。
+   */
+  private async resolveScheduledWorkflow(record: StoredSchedule): Promise<Workflow | undefined> {
+    const ref = record.workflowRef;
+    if (ref === undefined) return undefined;
+    try {
+      return await this.resolveWorkflow(ref);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new LingyiError(
+        error instanceof LingyiError ? error.code : ERROR.CONTRACT_VALIDATION_FAILED,
+        `定时任务「${record.name}」(${record.scheduleId}) 绑定的 Workflow ${ref.id}@${ref.version} 无法解析：${reason}`,
+        { cause: error, detail: 'schedule_workflow_unresolved' },
+      );
+    }
+  }
+
+  private jobOf(record: StoredSchedule, workflow: Workflow | undefined): ScheduleJob {
+    if (record.workflowRef !== undefined && workflow === undefined) {
+      throw new LingyiError(
+        ERROR.IPC_INTERNAL_ERROR,
+        `定时任务 ${record.scheduleId} 缺少已解析的 Workflow，拒绝注册`,
+      );
+    }
     return {
       id: record.scheduleId,
       name: record.name,
       cron: record.cron,
       timeZone: record.timeZone,
-      workflow: { steps },
-      request: this.scheduleRequest(record),
+      workflow: { steps: workflow?.steps ?? [] },
+      request: this.scheduleRequest(record, workflow),
       state: {
         inputSent: () => false,
         waiting: () => false,
@@ -3028,10 +3068,21 @@ export class RealGuiService implements GuiService {
   }
 
   /**
-   * 调度核心要求一个 `RunRequest` 才能取锁；首版触发仍由 `beginRun`
-   * 用真实 `gui-runtime.json` 重建请求，这里的字段只用于类型与历史留档。
+   * 调度核心要求一个 `RunRequest` 才能取锁；触发时 `beginRun` 会用真实
+   * `gui-runtime.json` 重建运行配置。绑定 Workflow 的任务在这里就用 Workflow 的
+   * goal/断言/预算构造 rerun 请求，触发路径不再猜一个 explore 目标。
    */
-  private scheduleRequest(record: StoredSchedule): RunRequest {
+  private scheduleRequest(record: StoredSchedule, workflow: Workflow | undefined): RunRequest {
+    if (record.workflowRef !== undefined && workflow !== undefined) {
+      return buildRerunRequest({
+        workflow,
+        workflowRef: record.workflowRef,
+        sessionId: `schedule:${record.scheduleId}`,
+        windowBindingId: 'scheduled',
+        gameProfileRef: { id: 'scheduled', version: '0.0.0', contentHash: '0'.repeat(64) },
+        ...(record.budget === undefined ? {} : { budget: record.budget }),
+      });
+    }
     return runRequestSchema.parse({
       schemaVersion: 1,
       sessionId: `schedule:${record.scheduleId}`,

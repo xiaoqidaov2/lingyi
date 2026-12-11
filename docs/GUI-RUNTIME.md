@@ -181,16 +181,20 @@ Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowRepla
 - 右栏「定时任务 → 管理」调用 `lingyi:schedule:create` / `lingyi:schedule:cancel`；列表来自
   `<dataRoot>/schedules.json`，写入走原子替换。
 - 创建参数：`name`、五段式 `cron`、显式 IANA `timeZone`、`goalText`、可选 `budget`。
-- 到点触发与 `goal:submit` 走同一个 `beginExploreRun`：同一个运行锁、事件代理、授权门与
-  `finishRun`；触发产生的会话标题就是 `goalText`。
+- 到点触发与 `goal:submit` 走同一个 `beginRun`：同一个运行锁、事件代理、授权门与
+  `finishRun`；未绑定 Workflow 的任务，触发产生的会话标题就是 `goalText`。
 - 与手动运行冲突：后到者立即得到 `RUN_ALREADY_ACTIVE`，不排队、不重试；调度历史记一条
   `outcome: "blocked"`，并写一条 warning 通知。
 - 当前 GUI 轮询间隔 15 秒；只在真实服务进程内启动，`--demo` 不启动。
-- 可选 `workflowRef`：创建时从本地资产库读取，只接受「已发布且为当前版本」的 Workflow，
-  先跑 `findUnattendedViolation`；含 `dangerous` 或 `unattendedAllowed=false` 的步骤直接拒绝
-  （`AUTHORIZATION_REQUIRED` / `dangerous_step_unconfirmed`），不写文件。
-- **首版执行范围**：到点运行使用 `goalText` 的探索模式；`workflowRef` 只做资格校验与留档，
-  定时触发还没有接复跑执行器（手动 `rerun` 已接线）。这是当前事实，不是隐藏回退。
+- 可选 `workflowRef`：创建与每次启动加载时都从本地资产库读取，只接受「已发布且为当前
+  版本」的 Workflow；创建时先跑 `findUnattendedViolation`，含 `dangerous` 或
+  `unattendedAllowed=false` 的步骤直接拒绝（`AUTHORIZATION_REQUIRED` /
+  `dangerous_step_unconfirmed`），不写文件。
+- 绑定 Workflow 的任务到点按 `rerun` 触发：goal 与断言来自该 Workflow，执行体是确定性
+  回放（`modelCalls=0`），预算缺省用 rerun 默认。重启加载时按 `workflowRef` 重新解析并恢复
+  步骤，`findUnattendedViolation` 对恢复后的步骤继续生效；解析失败保留原记录并显式报错，
+  不降级 explore。
+- 未绑定 Workflow 的任务仍按 `goalText` 走 explore。
 
 ## 证据帧协议（`lingyi-frame://`）
 
