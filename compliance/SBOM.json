@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:49efb03c-f13d-5c80-8845-1ff705511a6b",
+  "serialNumber": "urn:uuid:ab0ee0e8-b8c2-5aaf-923f-6eeaf006b33d",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-10T13:11:59.777Z",
+    "timestamp": "2026-12-11T00:28:22.189Z",
     "tools": [
       {
         "vendor": "lingyi",
@@ -27,7 +27,7 @@
       "properties": [
         {
           "name": "lingyi:commit",
-          "value": "60c1509c259491405a489ebe5653191d97f27ef6"
+          "value": "dae527e8d30c80ea484490015dafdfb2cff0d39f"
         },
         {
           "name": "lingyi:electron",
@@ -297,6 +297,1560 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/%40floating-ui/core@1.8.0",
+      "name": "@floating-ui/core",
+      "version": "1.8.0",
+      "purl": "pkg:npm/%40floating-ui/core@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "d02219e62b69b3ff31ec11bc744221b39dc1bc2507d8f0a8a20b5a930453badf80ae6e7cb09a2827402e6612f0d87258211e5c30b34f0524bbdbcb0f868da485"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@floating-ui/core"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/floating-ui/floating-ui.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40floating-ui/dom@1.8.0",
+      "name": "@floating-ui/dom",
+      "version": "1.8.0",
+      "purl": "pkg:npm/%40floating-ui/dom@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "c974abcde1d905365a74b3a57f28429091cd78b2671d19d1227c1d678d0bed989a02dac1c28625b03ad7defe7307552d93b08b7f370e5675555a85c4932ec27a"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@floating-ui/dom"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/floating-ui/floating-ui.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40floating-ui/react-dom@2.1.9",
+      "name": "@floating-ui/react-dom",
+      "version": "2.1.9",
+      "purl": "pkg:npm/%40floating-ui/react-dom@2.1.9",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "2438c41460a9226c43080ec924abe203433df91b6625d8f49bf35553920c8012be026668b80410efffb618b1f41975d8d18330f685cf07c84a75b3d883940b62"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@floating-ui/react-dom"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/floating-ui/floating-ui.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40floating-ui/utils@0.2.12",
+      "name": "@floating-ui/utils",
+      "version": "0.2.12",
+      "purl": "pkg:npm/%40floating-ui/utils@0.2.12",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "1e90a8f2d996ccb55a779b36775f44840cf9ceaaeb43ab3af6a77a9a83cc42f90eb92c034f562045f59256e7387a79eaae0bf7387a6988e18c43ba02d77c88c3"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@floating-ui/utils"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/floating-ui/floating-ui.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-arrow@1.1.20",
+      "name": "@radix-ui/react-arrow",
+      "version": "1.1.20",
+      "purl": "pkg:npm/%40radix-ui/react-arrow@1.1.20",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "851bb1a6263d6a4a4e15ed4b073497bd24f6feace8af93ce136713c9631cbe60ab229f846614a742ed759a5f7ee604b40348fb390d26d2e1ffbf63775460d43f"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-arrow"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-collection@1.2.3",
+      "name": "@radix-ui/react-collection",
+      "version": "1.2.3",
+      "purl": "pkg:npm/%40radix-ui/react-collection@1.2.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "072b835eb9d798491a3a3f9e299e419c00696de7573fc56be5faa368ec6aa96263c832ffdff688fad5e5746e7a337c58816dabc0362bc859552ce1b9737d4d40"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-collection"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-compose-refs@1.1.7",
+      "name": "@radix-ui/react-compose-refs",
+      "version": "1.1.7",
+      "purl": "pkg:npm/%40radix-ui/react-compose-refs@1.1.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "7ba83d6a87978246668578d002011811f669f4f9fbc6efd1aae248d92911f90bc0672eab30fdb351c649397726cc02f6fdaaf042bc7af4bfb729f909b2a346ed"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-compose-refs"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-context@1.3.2",
+      "name": "@radix-ui/react-context",
+      "version": "1.3.2",
+      "purl": "pkg:npm/%40radix-ui/react-context@1.3.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "a6113ad2d6deadc1e6c0deaecbc8911294c255c21125cdde8a18f7365c1b54f38be1c74ed335a5800bb90a5f6dac5cf69664615c65b66abd483f2be435cf37db"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-context"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-dialog@1.3.4",
+      "name": "@radix-ui/react-dialog",
+      "version": "1.3.4",
+      "purl": "pkg:npm/%40radix-ui/react-dialog@1.3.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "16bf5d251490444fe0cf5bf7cf9e15d0869432e99f9003df2bf7ccba1332a7bff122e8591d6b9329983ef249b6c1bebd3adb23467902a0f45a8b9f5f7bd81a49"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-dialog"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-direction@1.2.2",
+      "name": "@radix-ui/react-direction",
+      "version": "1.2.2",
+      "purl": "pkg:npm/%40radix-ui/react-direction@1.2.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "74d88d1cd7efb764f7cabe6a38d04d8b66bd281b98a216d6dd178cf05d74567398865e260c56b6a96b9451623bd1e6ebe327af093681fbbf3b182c5df926f458"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-direction"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-dismissable-layer@1.2.4",
+      "name": "@radix-ui/react-dismissable-layer",
+      "version": "1.2.4",
+      "purl": "pkg:npm/%40radix-ui/react-dismissable-layer@1.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "0e984257f14c0f50cf23dfa21bf747de8ed73e04d707a8449755044dc0eb18fd89b790d710f02b28c0bd86c493d93429d900f853e70d750056534b99e6fc7944"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-dismissable-layer"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-dropdown-menu@2.2.4",
+      "name": "@radix-ui/react-dropdown-menu",
+      "version": "2.2.4",
+      "purl": "pkg:npm/%40radix-ui/react-dropdown-menu@2.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "c64e66219b104bfa40e9d0dc2370d52c6a46d13b08965e7e9040a5520b844ab8985371b1d35a0b2265fc9154e21117f4b8fc19b846c5864c651f21acfcb2e59e"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-dropdown-menu"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-focus-guards@1.2.2",
+      "name": "@radix-ui/react-focus-guards",
+      "version": "1.2.2",
+      "purl": "pkg:npm/%40radix-ui/react-focus-guards@1.2.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "fcea1fc9b1f411e3065cc14c385d5d1258f449121b0898eae7832c1974802230e3bd45a82db7652ba6c2bb80ad5de3650ef3a0128c9f635dc5b249b24014b799"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-focus-guards"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-focus-scope@1.3.4",
+      "name": "@radix-ui/react-focus-scope",
+      "version": "1.3.4",
+      "purl": "pkg:npm/%40radix-ui/react-focus-scope@1.3.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "7483cb6164bfdf15f2238a6ce200e328356f272ae8852d232cda95f900994e5ed9c125af29823e7ead75593089bf0142beeef3808dd98b9939b37e80cb6975f8"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-focus-scope"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-id@1.1.6",
+      "name": "@radix-ui/react-id",
+      "version": "1.1.6",
+      "purl": "pkg:npm/%40radix-ui/react-id@1.1.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "25475a18a39e4ade936cbf6b55841b1b80ef7e6f387e66d4512e9c698a3d0fdf1335708da9cd9b7296237e9ecdbd5004e3871954ce2bfcf89357c70ea9438e3b"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-id"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-menu@2.2.4",
+      "name": "@radix-ui/react-menu",
+      "version": "2.2.4",
+      "purl": "pkg:npm/%40radix-ui/react-menu@2.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "583e7bfb31233431e4c246f820a1c6529a55fa2b476cb920ba6013e9c52c0d85c64806232a8b94a61fd06bdcf8522817b833767302453ab154caf926b23c174a"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-menu"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-popper@1.4.3",
+      "name": "@radix-ui/react-popper",
+      "version": "1.4.3",
+      "purl": "pkg:npm/%40radix-ui/react-popper@1.4.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "708f11284e2b5a1c698b1d53f5373a9481e84a2e241a416c2c2b52b045e6e2c5d943575eeeaf4c7e96045d878669987a5f6a88990bdaf29bcaf982f21c3dc16a"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-popper"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-portal@1.2.3",
+      "name": "@radix-ui/react-portal",
+      "version": "1.2.3",
+      "purl": "pkg:npm/%40radix-ui/react-portal@1.2.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "3c1f974863bf7fafcc729e2b3412d4546c1c88eafb1ac0b20b7a0cdfb29d81de9dbf52e640b9b89e4f87aa4cda442c45ee828c534828caf54b175e13b219cd73"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-portal"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-presence@1.1.13",
+      "name": "@radix-ui/react-presence",
+      "version": "1.1.13",
+      "purl": "pkg:npm/%40radix-ui/react-presence@1.1.13",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "f9ad321c8b737d1fa614cfcdd46d4b6321176a34952f683bb515e486c21312b04e425bf2fa0828af76d3ecd101cb09d7b4f4c8db789f3e6ae9bf36af576040c6"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-presence"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-primitive@2.2.3",
+      "name": "@radix-ui/react-primitive",
+      "version": "2.2.3",
+      "purl": "pkg:npm/%40radix-ui/react-primitive@2.2.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "663cd0e83cf363371d44362af48b80e6c8de7bb3cdf9ad3f5af1737d3ba1ad693c295499ce1797fbd14a8b9832b629c5d160dfef62cb3f9c65c8383a76576e22"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-primitive"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-roving-focus@1.2.4",
+      "name": "@radix-ui/react-roving-focus",
+      "version": "1.2.4",
+      "purl": "pkg:npm/%40radix-ui/react-roving-focus@1.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "713a57d899fee3264687a7f3c24ca551bb9f0838865583db9f24ff7c5e849cad3e2c09c95a09fe275b730d27e2f633fd721aa99919aba4b568d476d889657c53"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-roving-focus"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-slot@1.5.3",
+      "name": "@radix-ui/react-slot",
+      "version": "1.5.3",
+      "purl": "pkg:npm/%40radix-ui/react-slot@1.5.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "3d40b35fb3ccefd545b7e8cc2e264665ceb3518aec96b5af52de9aa83649987f3fe4996de2b8a8e9cb58ec845e0f75328e7f305b5d71a2b06ec17f1bbdbc4bd5"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-slot"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-toggle@1.2.4",
+      "name": "@radix-ui/react-toggle",
+      "version": "1.2.4",
+      "purl": "pkg:npm/%40radix-ui/react-toggle@1.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "f751f47a815a495222f07f71ada203c54ab74cad8542749ea7e9876029055388ad9bb63b9f79bf6bcde7d84fcbe957e20264f9e1bef91f5f4b2df28667b19149"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-toggle"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-toggle-group@1.2.4",
+      "name": "@radix-ui/react-toggle-group",
+      "version": "1.2.4",
+      "purl": "pkg:npm/%40radix-ui/react-toggle-group@1.2.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "5cb4047e0c313e1a1e2c98e42be14af1bb0a36025d7d7f3ac89f3dc489d79a1b19ff03657ad19697df2a5538b60a41855df86f969591dce5c5d4680a239959a8"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-toggle-group"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-tooltip@1.4.4",
+      "name": "@radix-ui/react-tooltip",
+      "version": "1.4.4",
+      "purl": "pkg:npm/%40radix-ui/react-tooltip@1.4.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "1a77d6a77f5ec9a392870d41a9714e9b3bba7f1b2555ec0a632044f28925a88ff95547faaa2ab6450570de6f4950c39ffe9651b86e492fcc30068b417f426a60"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-tooltip"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-use-callback-ref@1.1.7",
+      "name": "@radix-ui/react-use-callback-ref",
+      "version": "1.1.7",
+      "purl": "pkg:npm/%40radix-ui/react-use-callback-ref@1.1.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "c2eea5e326761059b8515981b34c83db262cbd3d67fdc395daddd104eef6a8eefa0ec40e245a1bb00180d72a1c30de1d60f4ef9ba42be854766a2bbebb19784e"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-use-callback-ref"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-use-controllable-state@1.3.3",
+      "name": "@radix-ui/react-use-controllable-state",
+      "version": "1.3.3",
+      "purl": "pkg:npm/%40radix-ui/react-use-controllable-state@1.3.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "edf84c154fdc1f40bfdfb5316b9b9743b381cbf25eeea0c470323f82395d1bd7dab08fe10d9a7fb695dd63d2d52eb521e35585a53e94bdb7239c07680a50d300"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-use-controllable-state"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-use-effect-event@0.0.7",
+      "name": "@radix-ui/react-use-effect-event",
+      "version": "0.0.7",
+      "purl": "pkg:npm/%40radix-ui/react-use-effect-event@0.0.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "b9c3dbcf37bc04e599ae1f8dd47bea45c0695b961f2f79ac2b28b248912b8c084f5750308f2c530e52b6ed3ca65e88920e543f0281c65260f03138e8ea019077"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-use-effect-event"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-use-is-hydrated@0.1.5",
+      "name": "@radix-ui/react-use-is-hydrated",
+      "version": "0.1.5",
+      "purl": "pkg:npm/%40radix-ui/react-use-is-hydrated@0.1.5",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "49689fba7015c7e46d1e215eb782ccbb7ec1e894c7e27005c4e2ecc343fb9defe8fced179b5ee31718e79e38cac6df05c3d2b649ce798d2cb1bb1fda57344f5d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-use-is-hydrated"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-use-layout-effect@1.1.6",
+      "name": "@radix-ui/react-use-layout-effect",
+      "version": "1.1.6",
+      "purl": "pkg:npm/%40radix-ui/react-use-layout-effect@1.1.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "9a747a40d77346099b41d194aac5fcec47ca0bee31630ace25c44d00907c3f81ab34e3c1a2f2c2fb444da980ac298f70572d9492520bf9d9ea47d83758110c0d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-use-layout-effect"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-use-size@1.1.7",
+      "name": "@radix-ui/react-use-size",
+      "version": "1.1.7",
+      "purl": "pkg:npm/%40radix-ui/react-use-size@1.1.7",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "49553c96974468d445808b653dbfbf8cfe4427df9b1461a59edb0710f8a955ad9e0d65f66a6d52141049cf4802e880840298a618ec1d81000f36780f69ef7f28"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-use-size"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/react-visually-hidden@1.2.16",
+      "name": "@radix-ui/react-visually-hidden",
+      "version": "1.2.16",
+      "purl": "pkg:npm/%40radix-ui/react-visually-hidden@1.2.16",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "3c72a6fc14f8e6b42063dc34b826173bdba7cb4f7ea1fa30c610545358782a3e887067ea5c7ff43e96f875574ebf39897b91a5ecdceba1f02c13368725520386"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/react-visually-hidden"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/%40radix-ui/utils@0.0.5",
+      "name": "@radix-ui/utils",
+      "version": "0.0.5",
+      "purl": "pkg:npm/%40radix-ui/utils@0.0.5",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "a160fc8abe24c2f8e75b7424e8d24b4526319f365e416b8b5f5b86bb95f7451dc85cca06206462a4a2e85405e9604d001a3648b37ac8408fcb4e337eeff66678"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/@radix-ui/utils"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/radix-ui/primitives.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/class-variance-authority@0.7.1",
+      "name": "class-variance-authority",
+      "version": "0.7.1",
+      "purl": "pkg:npm/class-variance-authority@0.7.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "29afbd4ebbadbfb1bc33a593e927a2456cfbf762b9a84a881841b35ca84013ac4e58063aa4f1fc53ef48637a0232fea4a9398bb2fed787fdb0d918a091e3ccb2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/class-variance-authority"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/joe-bell/cva.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/clsx@2.1.1",
+      "name": "clsx",
+      "version": "2.1.1",
+      "purl": "pkg:npm/clsx@2.1.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "7989b441606d52b0566561b4777f3a386030d7a67df793e2395a3607b6e35926c779d1a5e5ed1959aabae6438681448d7ac1080e407d2126d383f24af5d84264"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/clsx"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "lukeed/clsx"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/detect-node-es@1.1.0",
+      "name": "detect-node-es",
+      "version": "1.1.0",
+      "purl": "pkg:npm/detect-node-es@1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "ca9766254fd36c16f2d83c626eebfb64b5b706cd5012633b9c78c400d7e88492ef1345d5ba38ac9f5a8f25c67183ea83b9cb2bf9b3fa7cb0f5acf4b702127b11"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/detect-node-es"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/thekashey/detect-node"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/get-nonce@1.0.1",
+      "name": "get-nonce",
+      "version": "1.0.1",
+      "purl": "pkg:npm/get-nonce@1.0.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "1498584680da89ab5f12450af072a589c9aeff7486143e75ab78ad2831a8493cac4090677ce7315391b19e113513ab2807be8c6d3d0c06d9ca26e5f2031fbde9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/get-nonce"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git@github.com:theKashey/get-nonce.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/react@19.3.1",
       "name": "react",
       "version": "19.3.1",
@@ -322,6 +1876,18 @@
         {
           "name": "lingyi:bundledInto",
           "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/react"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/react/react.git"
         }
       ]
     },
@@ -352,6 +1918,396 @@
         {
           "name": "lingyi:bundledInto",
           "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/react-dom"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/react/react.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/react-remove-scroll@2.7.2",
+      "name": "react-remove-scroll",
+      "version": "2.7.2",
+      "purl": "pkg:npm/react-remove-scroll@2.7.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "22a6fd3630824ede877febce74d21919d4e21f5412aabdbb1ff124f6cbff6bdee07ee788ff9875b37c918b59e783331468e393a229f9748d5d5ca757885faed1"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/react-remove-scroll"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/theKashey/react-remove-scroll"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/react-remove-scroll-bar@2.3.9",
+      "name": "react-remove-scroll-bar",
+      "version": "2.3.9",
+      "purl": "pkg:npm/react-remove-scroll-bar@2.3.9",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "53a6f0e35cbec047d0d1c224a00b103a3261d57ef73b8400f47ba40d4637c05785c8559f28c1ede0fee5e3885f33a59eb1678e1f7811df31f22271cdbca29c5e"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/react-remove-scroll-bar"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/theKashey/react-remove-scroll-bar"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/react-style-singleton@2.2.3",
+      "name": "react-style-singleton",
+      "version": "2.2.3",
+      "purl": "pkg:npm/react-style-singleton@2.2.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "6fa8d2bf1bd59f2a6d0222e36e458b13f94e9d1e257d3b43025f9e502ed1672f9041673ac11cc8576084eb106e3260f1736a888a1b430990f934f38597b7d105"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/react-style-singleton"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/theKashey/react-style-singleton"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/scheduler@0.28.0",
+      "name": "scheduler",
+      "version": "0.28.0",
+      "purl": "pkg:npm/scheduler@0.28.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "8eea2b7c2988908c3cb53fa9e415d29ba3c98d017fc9c11898acb3511088b7f45a64884bf8fba56d0f58bb6cf51dd3890dda834e5c40d7ec4a0661d726c73303"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/scheduler"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/react/react.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/tailwind-merge@3.7.3",
+      "name": "tailwind-merge",
+      "version": "3.7.3",
+      "purl": "pkg:npm/tailwind-merge@3.7.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "9aca359c919e8698bee81f2f8f2db52aa4814621f4eceda04e885269fed38db353611b53f021ea289fba2329031217c4f1ed54a4a5fb0b1e568cbdd023b8dbad"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/tailwind-merge"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/dcastil/tailwind-merge.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/tslib@2.9.1",
+      "name": "tslib",
+      "version": "2.9.1",
+      "purl": "pkg:npm/tslib@2.9.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "0BSD"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "6b8531f552ae20c1ec392ec435b12aea12b66466084f6ed1b65d04e1e0fd2aac3184a89078c644ffdc5bdc8758c166923b220140b1318508170d3628882c6758"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/tslib"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/Microsoft/tslib.git"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/use-callback-ref@1.3.3",
+      "name": "use-callback-ref",
+      "version": "1.3.3",
+      "purl": "pkg:npm/use-callback-ref@1.3.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "8d02f79519e871a16dbb7574d094e8633ff8424356b30c628c368254d6518914cedc74032ec76ed59b66214bd5e323e9fabbd69b98f4cb44c6fd2eb572e8a34e"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/use-callback-ref"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/theKashey/use-callback-ref/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/use-sidecar@1.1.3",
+      "name": "use-sidecar",
+      "version": "1.1.3",
+      "purl": "pkg:npm/use-sidecar@1.1.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "15e770d1a66f921ca7a0f625039597acc080326fa7496759b7a973250ece93c4ba43e56c1e61e94569dd55127c05ed196e47cf7392d1607fb95ebcd770478b45"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/use-sidecar"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "https://github.com/theKashey/use-sidecar"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/zustand@5.1.0",
+      "name": "zustand",
+      "version": "5.1.0",
+      "purl": "pkg:npm/zustand@5.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "72225994fe3c3353d341b550abcd421951711d32e964dac58caab08ed094df8016b974d94ff8eb177a7df9f23ce027f579208c2daa71a81cbf48d4dfc0e06ea8"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lingyi:licenseSource",
+          "value": "package.json"
+        },
+        {
+          "name": "lingyi:bundledInto",
+          "value": "dist/renderer/app.js"
+        },
+        {
+          "name": "lingyi:bundleSha256",
+          "value": "242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5"
+        },
+        {
+          "name": "lingyi:packagePath",
+          "value": "node_modules/zustand"
+        },
+        {
+          "name": "lingyi:repository",
+          "value": "git+https://github.com/pmndrs/zustand.git"
         }
       ]
     },

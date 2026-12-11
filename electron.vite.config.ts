@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
+import { rendererBundleManifestPlugin } from './scripts/build/renderer-manifest.mjs';
 
 /**
  * electron-vite 构建（PRD §14、Issue #56）。
@@ -59,6 +60,8 @@ export default defineConfig({
   },
   renderer: {
     root: path.join(repoRoot, 'src', 'renderer'),
+    // Issue #69：记录实际进入 app.js 的 node_modules 包，供 SBOM/第三方声明复核。
+    plugins: [rendererBundleManifestPlugin({ repoRoot })],
     build: {
       outDir: path.join(repoRoot, 'dist', 'renderer'),
       emptyOutDir: true,

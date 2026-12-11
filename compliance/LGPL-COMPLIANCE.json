@@ -3,7 +3,7 @@
   "recordId": "lingyi-lgpl-g4",
   "status": "final",
   "stage": "G4",
-  "recordedAt": "2026-12-10T13:11:59.777Z",
+  "recordedAt": "2026-12-11T00:28:22.189Z",
   "reviewedBy": "测试发布工程师",
   "note": "G4 记录：文件哈希与 BUILD-INFO.json 同源；替换验证由 scripts/accept/replace-check.mjs 在打包产物上执行。",
   "component": {
@@ -181,7 +181,7 @@
   "replacementVerification": {
     "status": "passed",
     "evidence": "compliance/replacement-verification.json",
-    "performedAt": "2026-12-10T13:11:55.778Z",
+    "performedAt": "2026-12-11T00:28:17.917Z",
     "operator": "测试发布工程师",
     "originalSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",
     "replacementSha256": "339a933a2c10286acccd9eec4b2bb8d9ae80d25ab3dcb29959322a41f8c318b2",

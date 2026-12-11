@@ -1,7 +1,7 @@
 # 第三方声明（THIRD_PARTY_NOTICES）
 
 本文件由 `scripts/build/compliance.mjs` 从实际打包暂存目录生成；不要手工编辑。
-生成时间：2026-12-10T13:11:59.777Z；源码提交：`60c1509c259491405a489ebe5653191d97f27ef6`。
+生成时间：2026-12-11T00:28:22.189Z；源码提交：`dae527e8d30c80ea484490015dafdfb2cff0d39f`。
 
 ## 灵弈使用 MaaFramework（LGPL-3.0）
 
@@ -43,11 +43,67 @@ MaaFramework 受 **GNU Lesser General Public License v3.0** 约束；许可证�
 | `@earendil-works/pi-ai` | 1.8.0 | MIT | pkg:npm/%40earendil-works/pi-ai@1.8.0 |
 | `@earendil-works/pi-schema` | 1.8.0 | MIT | pkg:npm/%40earendil-works/pi-schema@1.8.0 |
 | `@earendil-works/pi-telemetry` | 1.8.0 | MIT | pkg:npm/%40earendil-works/pi-telemetry@1.8.0 |
-| `react` | 19.3.1 | MIT | pkg:npm/react@19.3.1 |
-| `react-dom` | 19.3.1 | MIT | pkg:npm/react-dom@19.3.1 |
 
 Electron 45.6.1（MIT）随包分发；其 Chromium/Node 第三方许可证见安装目录
 `LICENSES.chromium.html` 与 `LICENSE.electron.txt`。
+
+## 渲染进程内联依赖
+
+以下 npm 包由 Rollup 编译进 `dist/renderer/app.js`（单文件，安装包内不保留独立
+包目录）。清单来自构建期模块图，bundle sha256 为
+`242c16ad45e2b1508ff74501ca2da352a4b2ed96b2d57ac686aa1168e614ffa5`；逐项版本、许可证与哈希见 `SBOM.json`
+中带 `lingyi:bundledInto` 属性的组件。
+
+| 包 | 版本 | 许可证 | purl |
+|---|---|---|---|
+| `@floating-ui/core` | 1.8.0 | MIT | pkg:npm/%40floating-ui/core@1.8.0 |
+| `@floating-ui/dom` | 1.8.0 | MIT | pkg:npm/%40floating-ui/dom@1.8.0 |
+| `@floating-ui/react-dom` | 2.1.9 | MIT | pkg:npm/%40floating-ui/react-dom@2.1.9 |
+| `@floating-ui/utils` | 0.2.12 | MIT | pkg:npm/%40floating-ui/utils@0.2.12 |
+| `@radix-ui/react-arrow` | 1.1.20 | MIT | pkg:npm/%40radix-ui/react-arrow@1.1.20 |
+| `@radix-ui/react-collection` | 1.2.3 | MIT | pkg:npm/%40radix-ui/react-collection@1.2.3 |
+| `@radix-ui/react-compose-refs` | 1.1.7 | MIT | pkg:npm/%40radix-ui/react-compose-refs@1.1.7 |
+| `@radix-ui/react-context` | 1.3.2 | MIT | pkg:npm/%40radix-ui/react-context@1.3.2 |
+| `@radix-ui/react-dialog` | 1.3.4 | MIT | pkg:npm/%40radix-ui/react-dialog@1.3.4 |
+| `@radix-ui/react-direction` | 1.2.2 | MIT | pkg:npm/%40radix-ui/react-direction@1.2.2 |
+| `@radix-ui/react-dismissable-layer` | 1.2.4 | MIT | pkg:npm/%40radix-ui/react-dismissable-layer@1.2.4 |
+| `@radix-ui/react-dropdown-menu` | 2.2.4 | MIT | pkg:npm/%40radix-ui/react-dropdown-menu@2.2.4 |
+| `@radix-ui/react-focus-guards` | 1.2.2 | MIT | pkg:npm/%40radix-ui/react-focus-guards@1.2.2 |
+| `@radix-ui/react-focus-scope` | 1.3.4 | MIT | pkg:npm/%40radix-ui/react-focus-scope@1.3.4 |
+| `@radix-ui/react-id` | 1.1.6 | MIT | pkg:npm/%40radix-ui/react-id@1.1.6 |
+| `@radix-ui/react-menu` | 2.2.4 | MIT | pkg:npm/%40radix-ui/react-menu@2.2.4 |
+| `@radix-ui/react-popper` | 1.4.3 | MIT | pkg:npm/%40radix-ui/react-popper@1.4.3 |
+| `@radix-ui/react-portal` | 1.2.3 | MIT | pkg:npm/%40radix-ui/react-portal@1.2.3 |
+| `@radix-ui/react-presence` | 1.1.13 | MIT | pkg:npm/%40radix-ui/react-presence@1.1.13 |
+| `@radix-ui/react-primitive` | 2.2.3 | MIT | pkg:npm/%40radix-ui/react-primitive@2.2.3 |
+| `@radix-ui/react-roving-focus` | 1.2.4 | MIT | pkg:npm/%40radix-ui/react-roving-focus@1.2.4 |
+| `@radix-ui/react-slot` | 1.5.3 | MIT | pkg:npm/%40radix-ui/react-slot@1.5.3 |
+| `@radix-ui/react-toggle` | 1.2.4 | MIT | pkg:npm/%40radix-ui/react-toggle@1.2.4 |
+| `@radix-ui/react-toggle-group` | 1.2.4 | MIT | pkg:npm/%40radix-ui/react-toggle-group@1.2.4 |
+| `@radix-ui/react-tooltip` | 1.4.4 | MIT | pkg:npm/%40radix-ui/react-tooltip@1.4.4 |
+| `@radix-ui/react-use-callback-ref` | 1.1.7 | MIT | pkg:npm/%40radix-ui/react-use-callback-ref@1.1.7 |
+| `@radix-ui/react-use-controllable-state` | 1.3.3 | MIT | pkg:npm/%40radix-ui/react-use-controllable-state@1.3.3 |
+| `@radix-ui/react-use-effect-event` | 0.0.7 | MIT | pkg:npm/%40radix-ui/react-use-effect-event@0.0.7 |
+| `@radix-ui/react-use-is-hydrated` | 0.1.5 | MIT | pkg:npm/%40radix-ui/react-use-is-hydrated@0.1.5 |
+| `@radix-ui/react-use-layout-effect` | 1.1.6 | MIT | pkg:npm/%40radix-ui/react-use-layout-effect@1.1.6 |
+| `@radix-ui/react-use-size` | 1.1.7 | MIT | pkg:npm/%40radix-ui/react-use-size@1.1.7 |
+| `@radix-ui/react-visually-hidden` | 1.2.16 | MIT | pkg:npm/%40radix-ui/react-visually-hidden@1.2.16 |
+| `@radix-ui/utils` | 0.0.5 | MIT | pkg:npm/%40radix-ui/utils@0.0.5 |
+| `class-variance-authority` | 0.7.1 | Apache-2.0 | pkg:npm/class-variance-authority@0.7.1 |
+| `clsx` | 2.1.1 | MIT | pkg:npm/clsx@2.1.1 |
+| `detect-node-es` | 1.1.0 | MIT | pkg:npm/detect-node-es@1.1.0 |
+| `get-nonce` | 1.0.1 | MIT | pkg:npm/get-nonce@1.0.1 |
+| `react` | 19.3.1 | MIT | pkg:npm/react@19.3.1 |
+| `react-dom` | 19.3.1 | MIT | pkg:npm/react-dom@19.3.1 |
+| `react-remove-scroll` | 2.7.2 | MIT | pkg:npm/react-remove-scroll@2.7.2 |
+| `react-remove-scroll-bar` | 2.3.9 | MIT | pkg:npm/react-remove-scroll-bar@2.3.9 |
+| `react-style-singleton` | 2.2.3 | MIT | pkg:npm/react-style-singleton@2.2.3 |
+| `scheduler` | 0.28.0 | MIT | pkg:npm/scheduler@0.28.0 |
+| `tailwind-merge` | 3.7.3 | MIT | pkg:npm/tailwind-merge@3.7.3 |
+| `tslib` | 2.9.1 | 0BSD | pkg:npm/tslib@2.9.1 |
+| `use-callback-ref` | 1.3.3 | MIT | pkg:npm/use-callback-ref@1.3.3 |
+| `use-sidecar` | 1.1.3 | MIT | pkg:npm/use-sidecar@1.1.3 |
+| `zustand` | 5.1.0 | MIT | pkg:npm/zustand@5.1.0 |
 
 ## 原生组件
 
