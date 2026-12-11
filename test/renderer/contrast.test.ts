@@ -80,6 +80,9 @@ function documentedBackground(note: string): string {
   return cssName as string;
 }
 
+/** 非文本边界令牌（输入框、次级按钮）：WCAG 1.4.11 用 3:1。 */
+const BOUNDARY_TOKENS: Record<string, true> = { borderStrong: true };
+
 function designPairs(rows: readonly DesignRow[]): ContrastPair[] {
   return rows
     .filter((row) => row.ratio !== null)
@@ -87,7 +90,7 @@ function designPairs(rows: readonly DesignRow[]): ContrastPair[] {
       name: `${row.token} / ${documentedBackground(row.note)}`,
       fg: CSS_TOKEN[row.token] as string,
       bg: documentedBackground(row.note),
-      size: 'body' as const,
+      size: BOUNDARY_TOKENS[row.token] === true ? 'large' : 'body',
     }));
 }
 
@@ -108,11 +111,11 @@ test('tokens.css 的色值与 DESIGN.md 的颜色表一致', () => {
   }
 });
 
-test('正文配对达到 4.5:1，且实际比值与 DESIGN.md 记录一致', (t) => {
+test('配对达到各自门槛（正文 4.5:1 / 边界 3:1），且实际比值与 DESIGN.md 记录一致', (t) => {
   const tokens = parseColorTokens(readFileSync(TOKENS_PATH, 'utf8'));
   const rows = parseDesignRows(readFileSync(DESIGN_PATH, 'utf8'));
   const documented = new Map(
-    rows.filter((row) => row.ratio !== null).map((row) => [row.token, row]),
+    rows.filter((row) => row.ratio !== null).map((row) => [CSS_TOKEN[row.token] as string, row]),
   );
 
   const results = auditPairs(tokens, designPairs(rows));
@@ -126,14 +129,37 @@ test('正文配对达到 4.5:1，且实际比值与 DESIGN.md 记录一致', (t)
   }
 
   for (const result of results) {
-    const token = result.pair.fg === 'surface' ? 'ink' : result.pair.fg.replace('-', '');
-    const row = documented.get(token);
+    const row = documented.get(result.pair.fg);
     if (row?.ratio === null || row?.ratio === undefined) continue;
     assert.ok(
       Math.abs(result.ratio - row.ratio) <= 0.3,
       `${result.pair.name} 计算值 ${result.ratio.toFixed(2)} 与 DESIGN.md 的 ${row.ratio} 不符`,
     );
   }
+});
+
+test('text-3 在 panel 与 bg 上也达到正文 4.5:1', (t) => {
+  const tokens = parseColorTokens(readFileSync(TOKENS_PATH, 'utf8'));
+  const pairs: ContrastPair[] = [
+    { name: 'text-3 / panel', fg: 'text-3', bg: 'panel', size: 'body' },
+    { name: 'text-3 / bg', fg: 'text-3', bg: 'bg', size: 'body' },
+  ];
+  for (const result of auditPairs(tokens, pairs)) {
+    t.diagnostic(
+      `${result.pair.name}: ${result.ratio.toFixed(2)}:1（需 ≥ ${result.threshold}:1）→ ${result.passed === true ? 'pass' : 'FAIL'}`,
+    );
+    assert.equal(result.passed, true, `${result.pair.name} 只有 ${result.ratio.toFixed(2)}:1`);
+  }
+});
+
+test('border-strong 在 surface 上达到 3:1 组件边界门槛', (t) => {
+  const tokens = parseColorTokens(readFileSync(TOKENS_PATH, 'utf8'));
+  const [result] = auditPairs(tokens, [
+    { name: 'border-strong / surface', fg: 'border-strong', bg: 'surface', size: 'large' },
+  ]);
+  assert.ok(result !== undefined);
+  t.diagnostic(`border-strong / surface: ${result.ratio.toFixed(2)}:1（需 ≥ 3:1）`);
+  assert.equal(result.passed, true, `border-strong / surface 只有 ${result.ratio.toFixed(2)}:1`);
 });
 
 test('实际组件配对（accent 徽标、主按钮）也达到 4.5:1', (t) => {
