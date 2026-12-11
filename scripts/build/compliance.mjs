@@ -70,6 +70,22 @@ function readJson(file, label) {
   }
 }
 
+/**
+ * 安装目录解析（Issue #85）：清单登记的是 package-lock 键。node_modules 可能
+ * 经 junction 或父目录解析，不在 repoRoot 下；依次在仓库与各级父目录查找。
+ */
+function resolveInstalledPackage(key) {
+  const segments = key.split('/');
+  let dir = ROOT;
+  for (;;) {
+    const candidate = path.join(dir, ...segments);
+    if (existsSync(path.join(candidate, 'package.json'))) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return path.join(ROOT, ...segments);
+    dir = parent;
+  }
+}
+
 function gitValue(argsList) {
   try {
     return execFileSync('git', argsList, { cwd: ROOT, encoding: 'utf8' }).trim();
@@ -173,10 +189,8 @@ try {
 const bundledComponents = [];
 const bundledKeys = new Set();
 for (const entry of rendererManifest.packages) {
-  const meta = readJson(
-    path.join(ROOT, ...entry.path.split('/'), 'package.json'),
-    `${entry.name}/package.json`,
-  );
+  const installedDir = resolveInstalledPackage(entry.path);
+  const meta = readJson(path.join(installedDir, 'package.json'), `${entry.name}/package.json`);
   if (meta.name !== entry.name || meta.version !== entry.version) {
     fail(
       `${entry.path}: installed ${meta.name}@${meta.version} != manifest ${entry.name}@${entry.version}`,

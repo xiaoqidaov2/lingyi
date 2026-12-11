@@ -30,7 +30,7 @@
 - **SemVer**；tag `vX.Y.Z`。
 - `CHANGELOG.md` 按 **Keep a Changelog** 格式，手写，不用生成器。
 - 发布物：源码 + 校验和 + SBOM + `THIRD_PARTY_NOTICES.md`。
-- GUI 构建由 **electron-vite**（`electron.vite.config.ts`）接管 main/preload/renderer；`npm run build:gui` 产出 `dist-gui/`，`npm run package` 产出 NSIS。渲染产物仍是独立的 `<script src>` 文件，不内联、不 eval，CSP 与 `sandbox`/`contextIsolation` 不变。渲染构建同时写出 `dist/renderer/renderer-bundled-packages.json`（实际内联模块图 + `app.js` sha256），`npm run compliance` 据此生成 SBOM，`check:gui-package` 校验 SBOM 逐项覆盖，缺任一内联包即失败。
+- GUI 构建由 **electron-vite**（`electron.vite.config.ts`）接管 main/preload/renderer；`npm run build:gui` 产出 `dist-gui/`（打包前先按模块图生成 compliance 产物，使包内 SBOM 与 `app.js` 同源），`npm run package` 产出 NSIS。渲染产物仍是独立的 `<script src>` 文件，不内联、不 eval，CSP 与 `sandbox`/`contextIsolation` 不变。渲染构建同时写出 `dist/renderer/renderer-bundled-packages.json`（实际内联模块图 + `app.js` sha256）；清单中的 `path` 是 package-lock 键（最后一个 `node_modules/` 之后的路径），worktree 经 junction 或父目录解析依赖时也成立。`npm run compliance` 据此生成 SBOM，`check:gui-package` 校验 SBOM 逐项覆盖，缺任一内联包即失败。
 
 ## 6. 目录与文档
 
