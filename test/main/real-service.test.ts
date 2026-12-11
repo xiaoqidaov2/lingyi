@@ -370,6 +370,98 @@ test('真实服务：提交目标 → 运行 → 会话/报告落盘，事件可
   }
 });
 
+test('真实服务：危险动作的授权事件在决定前送达，决定后的重发被丢弃', {
+  timeout: 10_000,
+}, async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const captured: Captured = { batches: [], capability: [] };
+    const seenAuth: Array<{
+      seq: number;
+      event: Extract<RunEvent, { type: 'authorization.required' }>;
+    }> = [];
+    const firstAuth =
+      Promise.withResolvers<Extract<RunEvent, { type: 'authorization.required' }>>();
+    let enteredRequest = false;
+    let requestReturned = false;
+    let requestReturnedWhenFirstSeen: boolean | undefined;
+    const sink: EventSink = {
+      runEvent(batch) {
+        captured.batches.push(batch);
+        for (const entry of batch.events) {
+          if (entry.event.type !== 'authorization.required') continue;
+          seenAuth.push({ seq: entry.seq, event: entry.event });
+          if (requestReturnedWhenFirstSeen === undefined) {
+            requestReturnedWhenFirstSeen = requestReturned;
+            firstAuth.resolve(entry.event);
+          }
+        }
+      },
+      capabilityEvent(event) {
+        captured.capability.push(event);
+      },
+    };
+
+    const executor: GuiRunExecutor = async (args) => {
+      const request = {
+        runId: args.runId,
+        stepId: 'S07',
+        actionDigest: 'digest-apply-patch',
+        sideEffect: 'dangerous' as const,
+      };
+      enteredRequest = true;
+      const decision = await args.authorization.request(request);
+      requestReturned = true;
+      assert.equal(decision.granted, true);
+      // 复刻 loop.ts:2111 的行为：拿到决定后重发同 authId 的事件。
+      args.events.emit({
+        runId: args.runId,
+        stepId: request.stepId,
+        state: 'Guarding',
+        timestamp: new Date(1_700_000_001_000).toISOString(),
+        type: 'authorization.required',
+        authId: decision.authId,
+        actionDigest: request.actionDigest,
+        sideEffect: request.sideEffect,
+      });
+      return doneOutcome(args.runId);
+    };
+
+    const service = new RealGuiService({ sink, dataRoot, runtimeConfig: config, executor });
+    const acceptance = await service.submitGoal({
+      text: '打危险补丁',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    assert.ok(acceptance.runId);
+    await service.subscribeRun({ runId: acceptance.runId, fromSeq: 0 });
+
+    const auth = await firstAuth.promise;
+    assert.equal(enteredRequest, true);
+    assert.equal(requestReturnedWhenFirstSeen, false, '授权事件必须早于 request() 返回');
+    assert.equal(auth.state, 'AwaitingAuthorization');
+    assert.equal(auth.sideEffect, 'dangerous');
+
+    const receipt = await service.respondAuthorization({
+      authId: auth.authId,
+      scope: { runId: auth.runId, stepId: auth.stepId },
+      decision: 'approve_once',
+    });
+    assert.equal(receipt.authId, auth.authId);
+    assert.equal(receipt.decision, 'approve_once');
+
+    await service.waitForIdle();
+    assert.equal(requestReturned, true);
+    // 决定后的重发必须被丢弃：界面上同一 authId 只有一张卡，且不会被重置。
+    assert.equal(seenAuth.length, 1);
+    assert.equal(seenAuth[0]?.event.authId, auth.authId);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test('真实服务：停止在未发输入时返回 before_input，重复停止幂等', async () => {
   const dataRoot = await tempDataRoot();
   try {
