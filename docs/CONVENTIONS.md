@@ -30,6 +30,7 @@
 - **SemVer**；tag `vX.Y.Z`。
 - `CHANGELOG.md` 按 **Keep a Changelog** 格式，手写，不用生成器。
 - 发布物：源码 + 校验和 + SBOM + `THIRD_PARTY_NOTICES.md`。
+- GUI 构建由 **electron-vite**（`electron.vite.config.ts`）接管 main/preload/renderer；`npm run build:gui` 产出 `dist-gui/`，`npm run package` 产出 NSIS。渲染产物仍是独立的 `<script src>` 文件，不内联、不 eval，CSP 与 `sandbox`/`contextIsolation` 不变。
 
 ## 6. 目录与文档
 

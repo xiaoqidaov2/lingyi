@@ -5,5 +5,5 @@
     "outDir": "dist"
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"],
-  "exclude": ["src/main/preload.ts"]
+  "exclude": ["src/main/preload.ts", "src/main/main.ts", "src/renderer/**"]
 }

@@ -105,7 +105,7 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 
 | # | 设计稿 / 要求 | 实现 | 原因与状态 |
 |---|---|---|---|
-| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | **已迁移（#43 阶段 B）**：Dialog（发布/中断/编辑、运行配置、定时任务、窗口选择）、DropdownMenu（运行卡「更多」）、Tooltip（标题栏与运行卡图标按钮）改用 Radix 基础件；Button/Badge/ToggleGroup 此前已迁；Sheet 仍是手写侧栏（非模态 Dialog） | `prepare-gui.mjs` 按真实 require 图注册 Radix/CVA/clsx/tailwind-merge；Portaled 内容用 jsdom + react-dom/client 测试（`test/renderer/dom.ts`），覆盖打开、焦点陷阱、Esc、键盘导航与焦点归还。Radix 的 `use-layout-effect` 在模块求值时读取 `document`，DOM 测试必须先 import `dom-setup.ts`。令牌与 v0.2 像素不变 |
+| 1 | 组件映射 shadcn/ui（Radix + Tailwind）；PRD §14 列为 G4 组件 | **已迁移（#43 阶段 B）**：Dialog（发布/中断/编辑、运行配置、定时任务、窗口选择）、DropdownMenu（运行卡「更多」）、Tooltip（标题栏与运行卡图标按钮）改用 Radix 基础件；Button/Badge/ToggleGroup 此前已迁；Sheet 仍是手写侧栏（非模态 Dialog） | Radix/CVA/clsx/tailwind-merge 自 #56 起由 electron-vite（Vite/Rollup）在构建期打包，不再依赖手写模块注册表；Portaled 内容用 jsdom + react-dom/client 测试（`test/renderer/dom.ts`），覆盖打开、焦点陷阱、Esc、键盘导航与焦点归还。Radix 的 `use-layout-effect` 在模块求值时读取 `document`，DOM 测试必须先 import `dom-setup.ts`。令牌与 v0.2 像素不变 |
 | 2 | 卡片视觉 | 11px 圆角 + 1px 描边 + 极浅外阴影；浮层用深阴影 | 与 DESIGN v0.2 §2.3 一致；卡片阴影只用于把纸面从画布抬起，不替代层级 |
 | 3 | 自绘 36px 标题条 | 不画标题条，中栏标题栏 48px 是应用内容 | TRD §7.1 使用系统原生标题栏 |
 | 4 | 右栏可折叠 48px | 断点与折叠宽度按令牌实现，折叠状态由 `uiStore.rightCollapsed` 控制 | 与 §3.1 一致 |
@@ -113,19 +113,20 @@ Candidate 卡不是 `RunEvent` 驱动，而是 `CandidateView` 驱动：
 | 6 | 帧缩略图 | 证据区显示缩略图 | `lingyi-frame://` 已落地；Candidate 证据与运行卡当前帧都走协议 URL，缺失时仍显示哈希占位 |
 | 7 | 录制控制条 | 已实现：模式切换、录制条（recordingId / Trace / 首帧提示）、停止回执、刷新恢复（`components/RecordingBar.tsx`） | TRD §7.12 #11 已定稿并接线 |
 | 8 | 状态管理 zustand；PRD §14 与 TRD §7.8 均指定 | **已迁移（#43 阶段 C）**：`state/gui-store.ts` 的 zustand store 持有 `GuiAppState`，`state/app-reducer.ts` 保留原 `AppAction` 与纯 reducer；`App` 只订阅 `store.app` / `store.dispatch`，不再持有 `useReducer` | 行为与旧容器一致（`test/renderer/gui-store.test.ts` 逐步对照 reducer）；变更动作保持原引用，订阅者不重渲染。跨窗口事实仍只来自 IPC，store 不复制主进程数据成第二事实源 |
-| 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | `tsc -p tsconfig*.json` → `scripts/build/prepare-gui.mjs` → electron-builder | 当前无打包器构建能通过 G4；第 1 项的基础件已用它接上（按 require 图注册 + Tailwind CLI），electron-vite 整体迁移仍未做 |
+| 9 | 构建 electron-vite；PRD §14 与 TRD §8.7 均指定 | **已实现（#56）**：`electron.vite.config.ts` 接管 main（`dist/src/main/main.js`，ESM 单文件）、preload（`dist/preload/main/preload.cjs`，CJS）与 renderer（`dist/renderer/index.html` + `app.js` + `assets/*.css`）；`scripts/build/prepare-gui.mjs` 与手写模块注册表删除，Tailwind 仅保留 `scripts/build/tailwind.mjs` 生成 utilities | `npm run build` = `tsc`（CLI/Node 侧）+ Tailwind + `electron-vite build`；`build:gui`/`package`/`dev:gui`/`start:gui` 路径与行为不变。渲染层仍是独立 `<script src>`（ES 模块脚本），不 eval；CSP 与 `sandbox`/`contextIsolation` 未改 |
 | 10 | 左栏「会话与 Workflow 列表、搜索」；PRD §11.1 明确要求 | **已实现（#42）**：左栏列出已发布且为当前版本的 Workflow（id@version），搜索框同时过滤会话与 Workflow；点击 Workflow 进入复跑并选中该版本 | 只读取 `asset:list` + `asset:versions`，渲染层不补造条目；失败显示错误与重试 |
 
 ## 6. 复现
 
 ```bash
 npm run verify      # lint + typecheck(3 份 tsconfig) + boundaries + directml + node --test
-npm run build:gui   # tsc → preload → 渲染包 → electron-builder --dir → dist-gui/
+npm run build:gui   # electron-vite 构建 → electron-builder --dir → dist-gui/
 npm run dev:gui     # 构建后用真实服务启动窗口（示例数据用 npm run dev:gui:demo）
 ```
 
-- 渲染进程无打包器：`scripts/build/prepare-gui.mjs` 把 CommonJS 产物与 React/ReactDOM/Scheduler 的 production 构建注册进一个极小模块表，拼成单个 `dist/renderer/app.js`（`<script src>` 加载，不 eval）。
-- preload 落成 `dist/preload/main/preload.cjs`：`sandbox: true` 只接受 CJS。
+- `electron.vite.config.ts`：main → `dist/src/main/main.js`（ESM，`repoRoot` 仍由 `dist/src/main` 上溯三层）；preload → `dist/preload/main/preload.cjs`（`sandbox: true` 只接受 CJS）；renderer → `dist/renderer/index.html` + `app.js` + `assets/*.css`。
+- 渲染层由 Vite/Rollup 打包成单文件，`index.html` 仍是 `<script src="./app.js">`（ES 模块脚本；不内联、不 eval）。源码入口为 `src/renderer/index.html` 的 `./main.tsx`，CSS 依次为 `styles/tokens.css`、`styles/app.css`、`styles/tailwind.generated.css`（Tailwind CLI 生成，构建中间物）。
+- 旧 `scripts/build/prepare-gui.mjs` 的模块注册表与 preload/CSS 手工复制已删除；`tsconfig.build.json` 不再产出 `src/main/main.ts` 与 `src/renderer/**`，两份 `tsconfig.*` 仅用于 typecheck。
 - 示例数据经主进程出口 Zod 校验，因此也是「渲染层看到的载荷」的形状证明。
 
 ## 7. G4 手动走查：次级入口与左栏（Issue #42）

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { resolveDefaultHookScript } from '../../src/main/services/real-service.js';
 
 /**
@@ -43,4 +44,14 @@ test('没有 resourcesPath（开发树/测试）时仍能解析到仓库脚本',
   const resolved = resolveDefaultHookScript(undefined);
   assert.equal(existsSync(resolved), true);
   assert.equal(path.basename(resolved), 'hook.ps1');
+});
+
+test('electron-vite 单文件 main（dist/src/main/main.js）仍能解析到仓库脚本', () => {
+  // bundle 比 tsc 布局浅一层：按三层上溯必须命中仓库 resources，而不是越过仓库根。
+  const bundledMain = pathToFileURL(
+    path.join(process.cwd(), 'dist', 'src', 'main', 'main.js'),
+  ).href;
+  const resolved = resolveDefaultHookScript(undefined, bundledMain);
+  assert.equal(resolved, path.resolve(process.cwd(), 'resources', 'input-hook', 'hook.ps1'));
+  assert.equal(existsSync(resolved), true);
 });
