@@ -24,6 +24,22 @@ export const MANIFEST_SCHEMA_VERSION = 1;
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const toPosix = (value) => value.split(path.sep).join('/');
 
+/**
+ * 安装目录 → package-lock 键（Issue #85）。
+ *
+ * 依赖可能经 node_modules junction 或父目录解析到 repoRoot 之外，模块 id 是
+ * 真实路径，不能用 `path.relative(repoRoot, dir)` 登记：那会得到
+ * `../node_modules/x`，既不是锁文件键，也过不了清单校验。锁文件键始终是
+ * 「最后一个 node_modules 之后的路径」，与仓库位于哪个工作树无关。
+ */
+export function packageLockKeyOf(dir) {
+  const normalized = toPosix(dir);
+  const marker = '/node_modules/';
+  const index = normalized.lastIndexOf(marker);
+  if (index < 0) return undefined;
+  return normalized.slice(index + 1);
+}
+
 function packageRootOf(id, repoRoot) {
   const normalized = id.replace(/\\/g, '/');
   const marker = '/node_modules/';
@@ -60,16 +76,17 @@ export function rendererBundleManifestPlugin({ repoRoot }) {
     moduleParsed(info) {
       const root = packageRootOf(info.id, repoRoot);
       if (root === undefined) return;
-      const relative = toPosix(path.relative(repoRoot, root.dir));
-      const existing = packages.get(relative);
+      const key = packageLockKeyOf(root.dir);
+      if (key === undefined) return;
+      const existing = packages.get(key);
       if (existing !== undefined) {
         existing.moduleCount += 1;
         return;
       }
-      packages.set(relative, {
+      packages.set(key, {
         name: root.meta.name,
         version: root.meta.version,
-        path: relative,
+        path: key,
         moduleCount: 1,
       });
     },
