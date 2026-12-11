@@ -1,0 +1,5 @@
+原文件 checkpoints/run-mxiue1h4-1/1.json 于 2026-12-11T10:28:24.479Z 写入，
+在恢复后写入 2.json 时被运行清理；以下内容是 2026-12-11 18:28:51（本地）直接读取
+该文件时的原文（未改写）。保留作“被杀时已有第 1 步 checkpoint”的佐证。
+
+{"runId":"run-mxiue1h4-1","seq":1,"mode":"explore","schemaVersion":1,"workflowState":{"stepId":"step-001","attempt":0,"counters":{"rounds":1,"modelCalls":1}},"ledger":{"schemaVersion":1,"entries":{},"pendingSideEffects":[]},"ledgerHash":"119372d29b702cc28cec043592c9dbab64d8b3bb89bd259d59b9c9b813ffca95","pendingSideEffects":[],"budget":{"stepsUsed":1,"durationMs":41876,"tokensUsed":1904,"costUsed":0.00032414399999999995},"envFingerprint":"431c8c28f782c16a5042c1e3103f34b845428b4cfd0863add4e2dd68c8771079","traceSeq":1,"createdAt":"2026-12-11T10:28:24.479Z"}

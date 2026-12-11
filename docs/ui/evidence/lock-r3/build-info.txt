@@ -1,0 +1,7 @@
+commit=0b92963d6758669788ccfa568590c98e9db228c8
+branch=docs/lock-r3-evidence
+appVersion=0.1.0
+electron=45.6.1
+builtAt=2026-12-11T10:40:56Z
+mainBundleSha256=1b0c6c6c785d9006f108889ca251eb31f7aab23fcd7bc2993db0703f8699e309
+rendererAppSha256=0f063f6f459e1c7b395df3f5c6693e2b1848f1316ab020bc0f94a6bd2759a79b

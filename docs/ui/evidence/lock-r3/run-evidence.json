@@ -1,0 +1,41 @@
+{
+  "requestId": "lingyi:run:evidence#17",
+  "ok": true,
+  "data": {
+    "runId": "run-mxiue1h4-1",
+    "steps": [
+      {
+        "seq": 1,
+        "actionKind": "tap",
+        "status": "success",
+        "sideEffect": "reversible",
+        "durationMs": 40321,
+        "startedAt": "2026-12-11T10:27:44.154Z"
+      },
+      {
+        "seq": 2,
+        "actionKind": "tap",
+        "status": "success",
+        "sideEffect": "reversible",
+        "durationMs": 61750,
+        "startedAt": "2026-12-11T10:30:48.287Z"
+      },
+      {
+        "seq": 3,
+        "actionKind": "tap",
+        "status": "success",
+        "sideEffect": "reversible",
+        "durationMs": 53570,
+        "startedAt": "2026-12-11T10:31:50.067Z"
+      },
+      {
+        "seq": 4,
+        "actionKind": "screenshot",
+        "status": "success",
+        "sideEffect": "readOnly",
+        "durationMs": 48884,
+        "startedAt": "2026-12-11T10:32:43.663Z"
+      }
+    ]
+  }
+}

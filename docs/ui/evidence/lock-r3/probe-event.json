@@ -1,0 +1,87 @@
+[
+  {
+    "at": "2026-12-11T10:37:12.560Z",
+    "type": "probe.completed",
+    "jobId": "job-bind-mxiuq8lp",
+    "result": {
+      "status": "verified",
+      "inputMode": "post_message",
+      "keyMode": "post_message",
+      "captureMode": "frame_pool",
+      "cacheHit": false,
+      "cacheKeyHash": "78fb027e2f3f079143a1b59905bde1f3c8da869bceb4a87464d87653580be6ad",
+      "anchoredTouch": "disabled",
+      "attempts": [
+        {
+          "mode": "post_message",
+          "accepted": true,
+          "stateChanged": true,
+          "foregroundChanged": false,
+          "cursorMoved": false,
+          "unexpectedWindowChanges": []
+        }
+      ],
+      "before": {
+        "frame": {
+          "sha256": "484fa121ea7b22e7ac92e1437d1105f9fdab594dc15bd5455a87f020dc99744a",
+          "relPath": "device/frames/484fa121ea7b22e7ac92e1437d1105f9fdab594dc15bd5455a87f020dc99744a.png",
+          "width": 1281,
+          "height": 720,
+          "space": "screenshot",
+          "kind": "full",
+          "capturedAt": "2026-12-11T10:37:11.320Z"
+        },
+        "window": {
+          "windowExists": true,
+          "minimized": false,
+          "foregroundHwndHex": "0x007608A8",
+          "topmost": false,
+          "zOrderKey": "normal:prev=0x015A0678:next=0x00250AC4",
+          "layered": false,
+          "opacity": null,
+          "cursor": {
+            "x": 1038,
+            "y": 824
+          },
+          "clientArea": {
+            "width": 1922,
+            "height": 1080
+          },
+          "dpi": 96,
+          "sampledAt": "2026-12-11T10:37:11.351Z"
+        }
+      },
+      "after": {
+        "frame": {
+          "sha256": "571579eb512fc156e61f84dfa8cd8fa8ca2ed0c9d6ee7ac52971d0d1b0358b05",
+          "relPath": "device/frames/571579eb512fc156e61f84dfa8cd8fa8ca2ed0c9d6ee7ac52971d0d1b0358b05.png",
+          "width": 1281,
+          "height": 720,
+          "space": "screenshot",
+          "kind": "full",
+          "capturedAt": "2026-12-11T10:37:12.470Z"
+        },
+        "window": {
+          "windowExists": true,
+          "minimized": false,
+          "foregroundHwndHex": "0x007608A8",
+          "topmost": false,
+          "zOrderKey": "normal:prev=0x015A0678:next=0x00250AC4",
+          "layered": false,
+          "opacity": null,
+          "cursor": {
+            "x": 1038,
+            "y": 824
+          },
+          "clientArea": {
+            "width": 1922,
+            "height": 1080
+          },
+          "dpi": 96,
+          "sampledAt": "2026-12-11T10:37:12.496Z"
+        }
+      },
+      "decidedAt": "2026-12-11T10:37:12.558Z"
+    }
+  }
+]

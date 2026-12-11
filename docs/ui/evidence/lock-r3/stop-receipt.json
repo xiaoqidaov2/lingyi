@@ -1,0 +1,8 @@
+{
+  "requestId": "lingyi:run:stop#14",
+  "ok": true,
+  "data": {
+    "stopRequestedAt": "2026-12-11T10:34:14.434Z",
+    "boundary": "before_input"
+  }
+}

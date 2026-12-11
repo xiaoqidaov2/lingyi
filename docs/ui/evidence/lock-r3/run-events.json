@@ -1,0 +1,341 @@
+[
+  {
+    "seq": 1,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "run.state",
+    "state": "Probing",
+    "reason": "request validated and the window run lock is held"
+  },
+  {
+    "seq": 2,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "run.started",
+    "resumedFrom": 1,
+    "mode": "explore"
+  },
+  {
+    "seq": 3,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "probe.completed"
+  },
+  {
+    "seq": 4,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "run.state",
+    "state": "Observing",
+    "reason": "probe cache hit or probe passed"
+  },
+  {
+    "seq": 5,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "observe.completed",
+    "assertions": [
+      false
+    ]
+  },
+  {
+    "seq": 6,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "run.state",
+    "state": "Deciding",
+    "reason": "capture, assertions and ledger update completed"
+  },
+  {
+    "seq": 7,
+    "at": "2026-12-11T10:31:47.977Z",
+    "type": "context.assembled"
+  },
+  {
+    "seq": 8,
+    "at": "2026-12-11T10:31:48.960Z",
+    "type": "model.called",
+    "purpose": "act",
+    "latencyMs": 60475,
+    "outcome": "ok",
+    "usage": {
+      "inputTokens": 821,
+      "outputTokens": 91,
+      "imageCount": null,
+      "costUsd": 0.00036164399999999994,
+      "cacheReadTokens": 1024,
+      "cacheWriteTokens": 0
+    }
+  },
+  {
+    "seq": 9,
+    "at": "2026-12-11T10:31:48.960Z",
+    "type": "decision.ready"
+  },
+  {
+    "seq": 10,
+    "at": "2026-12-11T10:31:48.960Z",
+    "type": "run.state",
+    "state": "Guarding",
+    "reason": "decision produced and parsed against the action contract"
+  },
+  {
+    "seq": 11,
+    "at": "2026-12-11T10:31:48.960Z",
+    "type": "run.state",
+    "state": "Acting",
+    "reason": "all five guard checks passed"
+  },
+  {
+    "seq": 12,
+    "at": "2026-12-11T10:31:49.069Z",
+    "type": "action.dispatched"
+  },
+  {
+    "seq": 13,
+    "at": "2026-12-11T10:31:49.069Z",
+    "type": "run.state",
+    "state": "Verifying",
+    "reason": "input dispatched or read-only action completed"
+  },
+  {
+    "seq": 14,
+    "at": "2026-12-11T10:31:50.154Z",
+    "type": "verify.completed"
+  },
+  {
+    "seq": 15,
+    "at": "2026-12-11T10:31:50.154Z",
+    "type": "checkpoint.written"
+  },
+  {
+    "seq": 16,
+    "at": "2026-12-11T10:31:50.154Z",
+    "type": "budget.updated"
+  },
+  {
+    "seq": 17,
+    "at": "2026-12-11T10:31:50.154Z",
+    "type": "run.state",
+    "state": "Observing",
+    "reason": "post-condition assertions hold and the goal is not reached yet"
+  },
+  {
+    "seq": 18,
+    "at": "2026-12-11T10:31:50.273Z",
+    "type": "observe.completed",
+    "assertions": [
+      false
+    ]
+  },
+  {
+    "seq": 19,
+    "at": "2026-12-11T10:31:50.273Z",
+    "type": "run.state",
+    "state": "Deciding",
+    "reason": "capture, assertions and ledger update completed"
+  },
+  {
+    "seq": 20,
+    "at": "2026-12-11T10:31:50.273Z",
+    "type": "context.assembled"
+  },
+  {
+    "seq": 21,
+    "at": "2026-12-11T10:32:42.593Z",
+    "type": "model.called",
+    "purpose": "act",
+    "latencyMs": 52313,
+    "outcome": "ok",
+    "usage": {
+      "inputTokens": 854,
+      "outputTokens": 151,
+      "imageCount": null,
+      "costUsd": 0.000443544,
+      "cacheReadTokens": 1024,
+      "cacheWriteTokens": 0
+    }
+  },
+  {
+    "seq": 22,
+    "at": "2026-12-11T10:32:42.593Z",
+    "type": "decision.ready"
+  },
+  {
+    "seq": 23,
+    "at": "2026-12-11T10:32:42.593Z",
+    "type": "run.state",
+    "state": "Guarding",
+    "reason": "decision produced and parsed against the action contract"
+  },
+  {
+    "seq": 24,
+    "at": "2026-12-11T10:32:42.593Z",
+    "type": "run.state",
+    "state": "Acting",
+    "reason": "all five guard checks passed"
+  },
+  {
+    "seq": 25,
+    "at": "2026-12-11T10:32:42.694Z",
+    "type": "action.dispatched"
+  },
+  {
+    "seq": 26,
+    "at": "2026-12-11T10:32:42.694Z",
+    "type": "run.state",
+    "state": "Verifying",
+    "reason": "input dispatched or read-only action completed"
+  },
+  {
+    "seq": 27,
+    "at": "2026-12-11T10:32:43.740Z",
+    "type": "verify.completed"
+  },
+  {
+    "seq": 28,
+    "at": "2026-12-11T10:32:43.740Z",
+    "type": "checkpoint.written"
+  },
+  {
+    "seq": 29,
+    "at": "2026-12-11T10:32:43.740Z",
+    "type": "budget.updated"
+  },
+  {
+    "seq": 30,
+    "at": "2026-12-11T10:32:43.740Z",
+    "type": "run.state",
+    "state": "Observing",
+    "reason": "post-condition assertions hold and the goal is not reached yet"
+  },
+  {
+    "seq": 31,
+    "at": "2026-12-11T10:32:43.871Z",
+    "type": "observe.completed",
+    "assertions": [
+      false
+    ]
+  },
+  {
+    "seq": 32,
+    "at": "2026-12-11T10:32:43.871Z",
+    "type": "run.state",
+    "state": "Deciding",
+    "reason": "capture, assertions and ledger update completed"
+  },
+  {
+    "seq": 33,
+    "at": "2026-12-11T10:32:43.871Z",
+    "type": "context.assembled"
+  },
+  {
+    "seq": 34,
+    "at": "2026-12-11T10:33:32.546Z",
+    "type": "model.called",
+    "purpose": "act",
+    "latencyMs": 48683,
+    "outcome": "ok",
+    "usage": {
+      "inputTokens": 887,
+      "outputTokens": 350,
+      "imageCount": null,
+      "costUsd": 0.000692244,
+      "cacheReadTokens": 1024,
+      "cacheWriteTokens": 0
+    }
+  },
+  {
+    "seq": 35,
+    "at": "2026-12-11T10:33:32.546Z",
+    "type": "decision.ready"
+  },
+  {
+    "seq": 36,
+    "at": "2026-12-11T10:33:32.546Z",
+    "type": "run.state",
+    "state": "Guarding",
+    "reason": "decision produced and parsed against the action contract"
+  },
+  {
+    "seq": 37,
+    "at": "2026-12-11T10:33:32.546Z",
+    "type": "run.state",
+    "state": "Acting",
+    "reason": "all five guard checks passed"
+  },
+  {
+    "seq": 38,
+    "at": "2026-12-11T10:33:32.645Z",
+    "type": "action.dispatched"
+  },
+  {
+    "seq": 39,
+    "at": "2026-12-11T10:33:32.645Z",
+    "type": "run.state",
+    "state": "Verifying",
+    "reason": "input dispatched or read-only action completed"
+  },
+  {
+    "seq": 40,
+    "at": "2026-12-11T10:33:32.645Z",
+    "type": "verify.completed"
+  },
+  {
+    "seq": 41,
+    "at": "2026-12-11T10:33:32.645Z",
+    "type": "checkpoint.written"
+  },
+  {
+    "seq": 42,
+    "at": "2026-12-11T10:33:32.645Z",
+    "type": "budget.updated"
+  },
+  {
+    "seq": 43,
+    "at": "2026-12-11T10:33:32.645Z",
+    "type": "run.state",
+    "state": "Observing",
+    "reason": "post-condition assertions hold and the goal is not reached yet"
+  },
+  {
+    "seq": 44,
+    "at": "2026-12-11T10:33:32.774Z",
+    "type": "observe.completed",
+    "assertions": [
+      false
+    ]
+  },
+  {
+    "seq": 45,
+    "at": "2026-12-11T10:33:32.774Z",
+    "type": "run.state",
+    "state": "Deciding",
+    "reason": "capture, assertions and ledger update completed"
+  },
+  {
+    "seq": 46,
+    "at": "2026-12-11T10:33:32.774Z",
+    "type": "context.assembled"
+  },
+  {
+    "seq": 47,
+    "at": "2026-12-11T10:34:14.470Z",
+    "type": "model.called",
+    "purpose": "act",
+    "latencyMs": 41783,
+    "outcome": "aborted",
+    "usage": {
+      "inputTokens": null,
+      "outputTokens": null,
+      "imageCount": null,
+      "costUsd": null
+    }
+  },
+  {
+    "seq": 48,
+    "at": "2026-12-11T10:34:14.470Z",
+    "type": "run.state",
+    "state": "Aborted",
+    "reason": "stop sending new input; block on confirmation if a side effect may have been sent"
+  },
+  {
+    "seq": 49,
+    "at": "2026-12-11T10:34:14.470Z",
+    "type": "run.ended"
+  }
+]
