@@ -212,7 +212,9 @@ const clock: Clock = { now: () => Date.now() };
 test('three work rounds share one session and the next prompt carries the last result', async () => {
   const root = await mkdtemp(join(tmpdir(), 'lingyi-work-e2e-'));
   const workspace = join(root, 'workspace');
-  const dataRoot = join(root, 'data');
+  // Production default for `lingyi work`: the data root nests inside the workspace,
+  // so the full tool results are inside the allowed roots (#79).
+  const dataRoot = join(workspace, '.lingyi');
   const stub = await startStub();
   const store = new WorkSessionStore(dataRoot);
   const events: RunEvent[] = [];
@@ -294,6 +296,14 @@ test('three work rounds share one session and the next prompt carries the last r
 
     assert.equal(stub.requests.length, SCRIPT.length);
     assert.equal(outcomes.length, 3);
+
+    // Round 1 readFile: its artifact carries an absolute readPath the model can
+    // hand back to readFile, and that read returns the complete file (#79).
+    const readSteps = await readTrace(outcomes[0]?.tracePath ?? '');
+    const readArtifact = readSteps[0]?.toolResult?.artifact;
+    assert.ok(readArtifact?.readPath !== undefined);
+    const fullRead = await created.ports.host.readFile({ path: readArtifact.readPath });
+    assert.match(fullRead.content, /"version": "9\.9\.9"/);
 
     // Round 1: no history, the system prompt names the workspace and hosts schema.
     const round1 = messageTexts(stub.requests[0] as ChatRequest);

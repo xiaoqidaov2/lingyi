@@ -81,7 +81,8 @@ export function buildSystemPrompt(
     '    include enough surrounding lines to match once. Never rewrite a whole file to change a few lines.',
     '  - Read large files with offset/limit line ranges instead of the whole file.',
     '  - Tool output is truncated to keep the END (test failures and stack traces).',
-    '    The full result is saved in an artifact named in the result; read it back by path if needed.',
+    '    The full result is saved in an artifact. When the result carries a readPath, read it',
+    '    back with readFile(readPath); an artifact without readPath is human-readable only.',
     '',
     ...(isWork
       ? []
@@ -128,16 +129,24 @@ function describeTrajectory(input: DecisionInput): string {
   );
   const toolResult = trajectory.toolResult;
   if (toolResult !== undefined) {
+    const artifact = toolResult.artifact;
     const flags = [
       toolResult.ok ? 'ok' : 'failed',
       toolResult.cached ? `cache hit from ${toolResult.cacheStepId ?? 'earlier step'}` : undefined,
       toolResult.truncated ? 'truncated' : undefined,
-      toolResult.artifact === undefined ? undefined : `artifact ${toolResult.artifact.relPath}`,
+      artifact === undefined ? undefined : `artifact ${artifact.relPath}`,
     ].filter((value): value is string => value !== undefined);
     lines.push(
       '',
       `  last tool result #${toolResult.stepId} ${toolResult.actionKind} (${flags.join(', ')}):`,
       ...toolResult.summary.split('\n').map((line) => `    ${line}`),
+      ...(artifact === undefined
+        ? []
+        : [
+            artifact.readPath === undefined
+              ? '    (no readPath: this artifact cannot be read with readFile.)'
+              : `    full result: ${artifact.readPath} (read it with readFile)`,
+          ]),
     );
   }
   return lines.join('\n');

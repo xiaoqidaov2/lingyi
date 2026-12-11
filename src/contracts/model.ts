@@ -305,8 +305,14 @@ export type TrajectoryStep = {
 
 /** Full tool output stored under `<dataRoot>/tool-results`, addressable by the model. */
 export const toolArtifactRefSchema = z.strictObject({
-  /** Relative to the data root; never absolute. */
+  /** Relative to the data root; never absolute. For humans, not for `readFile`. */
   relPath: z.string().min(1),
+  /**
+   * Absolute path the model may pass to `readFile` (Issue #79). Present only when
+   * the artifact is inside this run's allowed roots for both the lexical guard and
+   * the executor's `realpath` fence; absent means human-readable only.
+   */
+  readPath: z.string().min(1).optional(),
   bytes: z.number().int().nonnegative(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/, 'expected a lowercase hex sha256'),
 });

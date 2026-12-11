@@ -7,6 +7,7 @@
 > v1.10 修订：把通用执行层（§5.13）从设计落为实现口径——错误码、护栏顺序、副作用下限、前台授权与执行器围栏。
 > v1.11 修订（Issue #46）：补编辑原语与搜索（`applyPatch`/`deletePath`/`movePath`/`makeDir`/`searchFiles`）、`readFile` 行范围、`toolResult` 结果通道（artifact + 尾部保留 + 读取缓存）与 `DEVICE_PATCH_FAILED`。契约与错误码以 §3 为准；与 PRD 冲突时按 §1.2 处理。
 > v1.12 修订（Issue #45，PRD v3.0 / G5）：登记通用 Work 契约——`RunMode` 增加 `work`、`RunRequest` 的窗口与档案字段条件化、无帧观察、会话历史层进 `DecisionPackage` 与模型 `messages`、§8 的 G5 验收映射。设备层真实识别已在同一版本号内收口（§6.7）。
+> v1.12 修订（Issue #79，审计 #58 P2-1）：`ToolArtifactRef` 增加可选 `readPath`（绝对路径），仅在 artifact 位于本次 `allowedRoots` 内时提供，模型用 `readFile(readPath)` 回读完整结果；围栏与工具集不变（§5.13）。
 
 ## 1. 文档定位与依据
 
@@ -2160,13 +2161,13 @@ type CanaryResult = {
 
 工具结果不再挤进 200 token 的 `TrajectoryStep.brief`：
 
-1. **完整结果落 artifact**：`ArtifactStore.put` 写到 `<dataRoot>/tool-results/<runId>/<stepId>/<kind>.json|txt`，返回 `{relPath, bytes, sha256}`；路径只允许安全段，模型不能自选文件名。
+1. **完整结果落 artifact**：`ArtifactStore.put` 写到 `<dataRoot>/tool-results/<runId>/<stepId>/<kind>.json|txt`，返回 `{relPath, readPath?, bytes, sha256}`；路径只允许安全段，模型不能自选文件名。`readPath` 是绝对路径，仅当 artifact 在本次运行 `allowedRoots` 内（词法护栏与执行器 `realpath` 围栏都通过）时提供，模型可用 `readFile(readPath)` 回读完整结果；不提供时 artifact 仅人类可读，prompt 不暗示可读（Issue #79）。
 2. **模型侧尾部保留**：`ToolResult.summary` 由 `core/loop/tool-result.ts` 生成。shell 的 stdout/stderr 各保留最后 2600 字符（前缀标注省略量），文件内容保留头+尾；`truncated=true` 时 artifact 引用一定同时出现。错误与测试失败的最后一个断言/堆栈因此在上下文里。
 3. **进入决策包**：`TrajectoryLayer.toolResult?` 携带 `stepId/actionKind/ok/summary/truncated/artifact/cached/errorCode`；`TrajectoryStep.brief` 只留一行摘要。上下文组装仍按轨迹层 20% 预算裁剪，先丢旧步骤、最后才压缩 toolResult。
 4. **读取缓存**：loop 内按 `path+offset+limit+maxBytes` 缓存上一次 `FileReadResult` 的 `mtimeMs/size`。重复读取先 `statPath`，版本一致即命中：不再调用 `readFile`，summary 只写 `cache hit` 与 artifact 引用，不重发文件内容（不计内容 token）。任何写/补丁/删除/移动/shell 之后清空缓存。
 5. **工具错误可恢复**：执行器抛出的 `LingyiError`（补丁不匹配、文件不存在等）转成 `ok=false` 的 `ToolResult`，本轮记为 failed 后继续下一轮决策，不终止整次运行；只有 abort/落盘失败仍是致命错误。
 
-**v1.12 核对**：本节 1–5 条与 `5afb15e`（Issue #46）的 `src/core/loop/tool-result.ts`、`src/core/trace/artifact-store.ts`、`src/core/loop/loop.ts` 一致——artifact 路径 `<dataRoot>/tool-results/<runId>/<stepId>/<name>`、shell 每个流 2600 字符尾部、`headTailExcerpt` 保留头尾、缓存键 `path+offset+limit+maxBytes` 且按 `mtimeMs+size` 命中、写/补丁/删除/移动/shell 后清空缓存、工具错误回填后继续。本节不是新契约，work 与窗口模式共用。
+**v1.12 核对**：本节 1–5 条与 `5afb15e`（Issue #46）的 `src/core/loop/tool-result.ts`、`src/core/trace/artifact-store.ts`、`src/core/loop/loop.ts` 一致——artifact 路径 `<dataRoot>/tool-results/<runId>/<stepId>/<name>`、shell 每个流 2600 字符尾部、`headTailExcerpt` 保留头尾、缓存键 `path+offset+limit+maxBytes` 且按 `mtimeMs+size` 命中、写/补丁/删除/移动/shell 后清空缓存、工具错误回填后继续。本节不是新契约，work 与窗口模式共用。Issue #79 起 `readPath` 只在 artifact 位于 `allowedRoots` 内时给出，路径围栏与 `readFile` 不变。
 
 #### 审计
 
