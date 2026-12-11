@@ -249,6 +249,16 @@ export function RuntimeConfigDialog(props: RuntimeConfigDialogProps): ReactNode 
               />
               <span className="field-hint">{T.runtimeConfig.hints.apiKeyFile}</span>
             </label>
+            <label className="field">
+              <span>{T.runtimeConfig.fields.modelTimeoutMs}</span>
+              <input
+                inputMode="numeric"
+                value={draft.modelTimeoutMs}
+                onChange={(event) => update('modelTimeoutMs', event.currentTarget.value)}
+              />
+              <span className="field-hint">{T.runtimeConfig.hints.modelTimeoutMs}</span>
+              <FieldError message={errors.modelTimeoutMs} />
+            </label>
           </div>
 
           <h3>{T.runtimeConfig.sections.budget}</h3>

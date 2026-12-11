@@ -2008,18 +2008,26 @@ export async function runLoop(
         );
       } catch (error) {
         const aborted = isAbort(error, signal);
+        const elapsedMs = Math.max(0, clock.now() - callStarted);
         emit({
           ...base(),
           type: 'model.called',
           purpose: 'act',
           callId,
-          latencyMs: Math.max(0, clock.now() - callStarted),
+          latencyMs: elapsedMs,
           usage: emptyUsage(),
           outcome: aborted ? 'aborted' : modelFailureOutcome(error),
         });
         if (aborted) return abortNow();
-        move('decision_parse_failed', undefined, messageOf(error));
-        return finish('Failed', messageOf(error), codeOf(error) ?? ERROR.MODEL_REQUEST_FAILED);
+        const code = codeOf(error) ?? ERROR.MODEL_REQUEST_FAILED;
+        // 超时不能退化成「空响应」：保留 MODEL_TIMEOUT 码，并把实际等待时间写进
+        // reason（模型端口或循环兜底都可能先触发，两者的错误文案不同）。
+        const reason =
+          code === ERROR.MODEL_TIMEOUT
+            ? `model call timed out after ${elapsedMs}ms (limit ${modelTimeoutMs}ms)`
+            : messageOf(error);
+        move('decision_parse_failed', undefined, reason);
+        return finish('Failed', reason, code);
       }
 
       // A correction applies to exactly one decision (TRD §4.3 applyAt).

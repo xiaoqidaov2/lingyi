@@ -181,6 +181,7 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
     | {
         workspaceRoot: string;
         allowedRoots: readonly string[];
+        modelTimeoutMs?: number;
         history?: NonNullable<GuiRunExecutorArgs['history']>;
       }
     | undefined;
@@ -236,6 +237,7 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
     hostIntegrity: 'medium',
     budget: BUDGET,
     model: {},
+    modelTimeoutMs: 60_000,
     foreground: false,
   } satisfies GuiWorkConfig;
   const outcome = await executor({
@@ -262,6 +264,7 @@ test('work 执行器：只装配 host/model，不创建设备端口，历史原�
   assert.deepEqual(createOptions?.allowRoots, ['C:/ws']);
   assert.deepEqual(createOptions?.allowedExecutables, []);
   assert.equal(runConfig?.workspaceRoot, 'C:/ws');
+  assert.equal(runConfig?.modelTimeoutMs, 60_000);
   assert.equal(runPorts, workPorts);
   assert.equal(runConfig?.history?.turns.length, 0);
 });

@@ -64,6 +64,7 @@ GUI 默认走真实服务：`RealGuiService` 把 `GuiService` 接到真实设备
     }
   ],
   "budget": { "maxSteps": 12, "maxDurationMs": 600000, "maxTokens": 200000 },
+  "modelTimeoutMs": 120000,
   "model": {
     "baseUrl": "https://api.deepseek.com",
     "endpointId": "local-endpoint",
@@ -115,6 +116,7 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
 | `model.baseUrl` / `endpointId` / `modelId` | 可选；`baseUrl` 仅接受 http(s) |
 | `model.apiKeyFile` | 只保存路径；界面与 IPC 都不读取、不显示密钥内容 |
 | `budget.maxSteps` / `maxDurationMs` / `maxTokens` | 正整数；缺省 12 步 / 600 秒 / 200k token |
+| `modelTimeoutMs` | 单次模型调用超时（毫秒）；正整数且 ≥ 1000，缺省 120000（Issue #91：带图调用实测 25–45 秒） |
 | `settleMs` | 可空；省略即不额外等待，填 0 表示显式等待 0ms |
 | `foreground` | 布尔；允许前台输入 |
 

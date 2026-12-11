@@ -522,6 +522,7 @@ export const T = {
       endpointId: '模型接入点',
       modelId: '模型 ID',
       apiKeyFile: '密钥文件路径',
+      modelTimeoutMs: '模型调用超时（毫秒）',
       maxSteps: '最大步数',
       maxDurationMs: '最长时长（毫秒）',
       maxTokens: 'Token 上限',
@@ -543,6 +544,7 @@ export const T = {
     hints: {
       allowRoots: '相对路径按 gui-runtime.json 所在目录解析。',
       apiKeyFile: '只保存路径；保存与读取都不会打开该文件。',
+      modelTimeoutMs: '单次模型调用的上限；缺省 120000，带图调用实测 25–45 秒。',
       settleMs: '留空表示不额外等待；必须是 0 或正整数。',
       foreground: '勾选表示允许前台输入；仅在你确认前台授权时使用。',
       required: '必填。',
@@ -564,6 +566,7 @@ export const T = {
       goalAssertionsJson: '目标断言必须是合法 JSON',
       goalAssertionsEmpty: '目标断言必须是非空 JSON 数组',
       positiveInteger: '必须是正整数',
+      modelTimeoutMs: '必须是 ≥ 1000 的整数（毫秒）',
       settleMs: '必须是非负整数',
       modelUrl: '模型 Base URL 必须以 http:// 或 https:// 开头',
     },
