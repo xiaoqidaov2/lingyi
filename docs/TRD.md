@@ -2544,7 +2544,7 @@ PRD v3.0 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 
 
 **G0 实测补充（§6.9A 新增门控）**
 
-- **前台窗口占用检查**：发送输入前必须确认目标窗口未被其他窗口抢占焦点。实测：另一进程的残留窗口占着系统焦点时，post 消息被系统静默丢弃，表现为 `outcome='sent'` 但界面无变化。检查不通过时记 `not_sent` 并提示，不得当作已送达。
+- **前台焦点检查（仅依赖前台的输入方式）**：`foreground` 在发送前必须确认目标窗口持有系统前台焦点（`WindowState.foregroundHwndHex` 等于绑定 `hwndHex`）；不匹配或只读查询不可用时返回 `not_sent`、不调用发送。`post_message` / `send_message_with_window_pos` 是后台投递，不要求焦点：实测焦点在终端时 post 消息仍能送达并推进画面，若统一按焦点拒绝，会把已送达误报为 `not_sent`，Loop 重试造成重复输入。`anchored_touch` 不加焦点门槛，遮挡/置顶仍由绑定层处理并由探测副作用判定。原始 A/B 观察见 `docs/g0-evidence/focus-guard.json`。
 - **目标遮挡检查**：选中/悬停会在目标附近弹出预览层的游戏（如卡牌类把选中牌放大到目标区域），后台点击会落在预览层上。探测与执行前需判断目标区域是否被同进程 UI 遮挡；被遮挡时该步骤只能走前台，或改用不经过遮挡区的路径。
 - 上述两条不改变候选顺序，但会缩小每种方式实际可用的动作集合，必须写入 `ProbeAttempt` 证据。
 - `anchored_touch` 只服务指针通道；键盘由首个被接受的消息方式承载。`keyMode` 缺省取 `inputMode`（若其为消息方式），否则取按同一链探测中被接受的消息方式；参考任务若依赖按键，G0 需单独验证键盘送达（6.9、6.11 待决 7）。
@@ -2754,7 +2754,7 @@ G0 必须记录并在发布物中固化的锚定表：
 |---|---|---|---|
 | 1 | 截图黑帧 | 返回全黑/单色帧 | 回退下一种方式；持续失败 → `DEVICE_CAPTURE_FAILED` / `black_frame` |
 | 2 | 截图异常 | 抛出绑定层错误 | `DEVICE_CAPTURE_FAILED`；按步骤失败策略处理 |
-| 3 | 窗口丢失 | 绑定后标记窗口消失 | `DEVICE_WINDOW_LOST`；不再发送任何输入；运行 `Failed` |
+| 3 | 窗口丢失 | 绑定后标记窗口消失 | `not_sent` + `DEVICE_WINDOW_LOST`；不再发送任何输入；运行 `Failed` |
 | 4 | 绑定不匹配 | PID/类名/启动时间变化 | `DEVICE_BINDING_MISMATCH`；产生副作用前停止 |
 | 5 | 输入方式被拒 | 点击后断言不成立 | 探测：尝试下一方式；复跑：后置断言失败 → 重试策略 |
 | 6 | 发送前超时 | 延迟超过方法超时且未调用发送 | `not_sent`；允许安全重试 |
@@ -2766,7 +2766,7 @@ G0 必须记录并在发布物中固化的锚定表：
 | 12 | `anchored_touch` 不可用/不恢复 | 能力标记 unavailable / Z-order 不恢复 | 退化链生效 / 该档案停用并记录 |
 | 13 | 候选方式移动光标 | 探测结果标记 `cursorMoved` | 该方式不得标记后台可用 |
 | 14 | 前台未授权 | 无 `foregroundConsent` 调用前台 | `DEVICE_FOREGROUND_NOT_ALLOWED` |
-| 15 | 最小化窗口 | 绑定最小化窗口后输入 | 按 PRD §8.2 拒绝输入并说明 |
+| 15 | 最小化窗口 | 绑定最小化窗口后输入 | `not_sent` + `DEVICE_INPUT_UNAVAILABLE`；按 PRD §8.2 拒绝输入并说明 |
 | 16 | 探测内部失败 | 截图/枚举异常 | `DEVICE_PROBE_FAILED`；运行 `Failed`；Trace 保留 |
 
 Mock 场景以 JSON fixture 描述，G1 用 `npm test` 覆盖（PRD 附录 B）。

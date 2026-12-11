@@ -26,7 +26,7 @@
 ## 三条必须带入后续阶段的实测结论
 
 1. **出牌需要前台输入。** 选中卡牌后游戏在右侧弹出放大预览，正好盖住敌人；后台点击落在预览上等于取消选择。后台 `post_message` 只适用于菜单、地图、End Turn 这类无遮挡目标。
-2. **发送前必须检查焦点占用。** 其他窗口占着系统焦点时，post 消息被静默丢弃：`outcome='sent'` 但界面无变化。
+2. **焦点只对前台模式是前置条件。** 焦点被其他窗口占用时后台 `post_message` 仍能送达；把焦点当作所有方式的门槛会误报 `not_sent`，Loop 重试会重复输入。依据见 `focus-guard.json`（Issue #20 的 A/B 观察）。
 3. **发送前必须检查目标遮挡。** 同进程 UI（预览层、弹窗）遮挡目标时，后台点击失效。
 
 以上三条已写入 TRD §6.4。
@@ -41,6 +41,6 @@
 
 ## 证据
 
-`docs/g0-evidence/`：`G0-0.json` … `G0-9.json`、`game-profile.json`、`probe-result.json`、`probe-modes.json`、`summary.json`。
+`docs/g0-evidence/`：`G0-0.json` … `G0-9.json`、`game-profile.json`、`probe-result.json`、`probe-modes.json`、`focus-guard.json`、`summary.json`。
 
 原始截图不入库（含游戏画面），仅保留哈希与结论。
