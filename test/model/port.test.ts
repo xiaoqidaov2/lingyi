@@ -265,6 +265,18 @@ test('provider cache reads and cache prices are recorded honestly', async () => 
   assert.equal(typeof calls[0]?.options?.sessionId, 'string');
 });
 
+test('an endpoint declaring prompt-cache-key support gets a session-scoped key', async () => {
+  const { port, calls } = makePort(() => assistant(ACTION_TEXT, { input: 100, output: 20 }), {
+    compat: { promptCacheKeyMode: 'enabled' },
+  });
+
+  const result = await port.act(decisionInput(), callOptions());
+
+  assert.deepEqual(result.cache, { mode: 'prompt_cache_key', status: 'miss' });
+  assert.equal(calls[0]?.options?.cacheRetention, 'short');
+  assert.match(String(calls[0]?.options?.sessionId), /^lingyi-[0-9a-f]{32}$/);
+});
+
 test('an endpoint with no cache capability records unsupported, not a fake miss', async () => {
   const { port, calls } = makePort(() => assistant(ACTION_TEXT, { input: 100, output: 20 }));
 

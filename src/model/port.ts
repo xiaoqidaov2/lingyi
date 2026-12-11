@@ -81,10 +81,10 @@ type CacheMode = CacheObservation['mode'];
 /** What this endpoint/model can actually use; `none` means nothing was configured. */
 function cacheModeOf(model: Model<'openai-completions'>): CacheMode {
   const compat = model.compat;
-  if (compat?.cacheControlFormat === 'anthropic') return 'cache_control';
-  const mode = compat?.promptCacheKeyMode;
-  if (mode === 'enabled') return 'prompt_cache_key';
-  if (mode === 'auto' && model.baseUrl.includes('api.openai.com')) return 'prompt_cache_key';
+  // pi-ai's compat flags are the endpoint's own declaration; the port does not
+  // guess a provider capability from its host or model id.
+  if (compat?.cacheControlFormat !== undefined) return 'cache_control';
+  if (compat?.promptCacheKeyMode === 'enabled') return 'prompt_cache_key';
   return 'none';
 }
 
