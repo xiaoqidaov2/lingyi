@@ -73,6 +73,8 @@ const MAX_STEPS = 6;
 const MAX_TOKENS = 80_000;
 const MAX_DURATION_MS = 240_000;
 const LIVE_TIMEOUT_MS = 420_000;
+/** 与 GUI 默认一致：真实端点单次带图调用可达 60s，30s 会误判 G4 失败。 */
+const MODEL_TIMEOUT_MS = 120_000;
 
 if (!existsSync(path.join(DIST, 'contracts', 'reports.js'))) {
   console.error('[pilot] dist is missing; run npm run build first');
@@ -562,6 +564,8 @@ async function checkLive() {
       String(MAX_DURATION_MS),
       '--max-tokens',
       String(MAX_TOKENS),
+      '--model-timeout-ms',
+      String(MODEL_TIMEOUT_MS),
       '--settle-ms',
       '800',
       '--trace-out',
@@ -709,6 +713,15 @@ async function checkLive() {
           )
           .join(', '),
       );
+    } else if (
+      goalAssertions.some(
+        (assertion) => assertion.kind === 'ocr' || assertion.kind === 'template',
+      ) &&
+      /\[recognize\] ocr hit=true\b/.test(live?.stdout ?? '')
+    ) {
+      // 目标断言在 Done 时由运行时求值，不写进 step.assertionResults；
+      // CLI 的识别日志直接证明 OCR 真的命中，避免 G4 门依赖模型本轮恰好选了 OCR 动作。
+      pass('live.recognition-assertion', 'goal OCR hit=true in run log');
     } else {
       fail(
         'live.recognition-assertion',
