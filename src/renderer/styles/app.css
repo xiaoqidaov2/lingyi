@@ -453,6 +453,8 @@
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
+  /* 卡片是滚动容器里的 flex 项：不随视口高度收缩，否则证据区会被裁掉。 */
+  flex-shrink: 0;
   box-shadow: var(--shadow-card);
 }
 
@@ -701,6 +703,85 @@
   font-family: var(--font-mono);
   font-size: var(--fs-micro);
   color: var(--text-3);
+}
+
+.evidence-tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  margin-top: var(--sp-6);
+}
+
+.evidence-heading {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.evidence-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.evidence-step {
+  border: 1px solid var(--border);
+  border-radius: var(--r-input);
+  background: var(--subtle);
+  padding: var(--sp-6) var(--sp-8);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.evidence-step[data-status='failed'],
+.evidence-step[data-status='interrupted'] {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+}
+
+.evidence-step-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+
+.evidence-seq {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.evidence-kind {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.evidence-meta {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
+.evidence-summary {
+  margin: 0;
+  padding: var(--sp-6);
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--r-input);
+  background: var(--panel);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.evidence-hint {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
 }
 
 /* ------------------------------------------------------------- composer */

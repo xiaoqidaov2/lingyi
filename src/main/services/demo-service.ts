@@ -143,6 +143,28 @@ export class DemoGuiService implements GuiService {
     };
   }
 
+  /** 演示数据：只展示一条示例工具证据，明确不是真实 Trace。 */
+  runEvidence(
+    payload: InvokeRequestOf<'lingyi:run:evidence'>,
+  ): InvokeResponseOf<'lingyi:run:evidence'> {
+    return {
+      runId: payload.runId,
+      steps: [
+        {
+          seq: 1,
+          stepId: 'step-001',
+          actionKind: 'readFile',
+          status: 'success',
+          sideEffect: 'readOnly',
+          durationMs: 12,
+          startedAt: '2026-12-11T04:54:18.000Z',
+          summary: 'read package.json lines 1-7 of 7 (113B, file 113B)',
+          truncated: false,
+        },
+      ],
+    };
+  }
+
   correctRun(
     payload: InvokeRequestOf<'lingyi:run:correct'>,
   ): InvokeResponseOf<'lingyi:run:correct'> {

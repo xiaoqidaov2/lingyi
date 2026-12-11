@@ -17,6 +17,7 @@ import {
 } from './device.js';
 import { ERROR, type ErrorCode, errorCodeSchema } from './errors.js';
 import { windowModeSchema } from './game.js';
+import { toolNameSchema } from './model.js';
 import {
   budgetPolicySchema,
   budgetSnapshotSchema,
@@ -186,8 +187,39 @@ export const runSummarySchema = z.strictObject({
   terminal: terminalStateSchema.optional(),
   reportRef: idSchema.optional(),
   recovery: runRecoverySchema.optional(),
+  /** Terminated runs only: the frozen budget/ending from `StoredRunExtras`. */
+  budget: budgetSnapshotSchema.optional(),
+  terminalReason: z.string().min(1).optional(),
+  errorCode: errorCodeSchema.optional(),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
+
+/**
+ * 一次运行的工具证据（Issue #82）：按 Trace 步骤给出可展开的摘要。
+ *
+ * 只带 `ToolResult.summary`（尾部、已按上下文上限截断）与审计字段；完整结果仍在
+ * artifact，`summary` 不进日志、不拼提示词。`stepId` 来自 `ToolResult.stepId`，
+ * 旧 Trace 没有时界面用步骤序号。
+ */
+export const runEvidenceStepSchema = z.strictObject({
+  seq: z.number().int().positive(),
+  stepId: idSchema.optional(),
+  actionKind: toolNameSchema,
+  status: z.enum(['success', 'failed', 'interrupted', 'skipped']),
+  sideEffect: sideEffectLevelSchema,
+  durationMs: z.number().int().nonnegative(),
+  startedAt: z.iso.datetime(),
+  /** 尾部摘要；只有实际执行、产生结果的步骤才有。 */
+  summary: z.string().min(1).optional(),
+  truncated: z.boolean().optional(),
+});
+export type RunEvidenceStep = z.infer<typeof runEvidenceStepSchema>;
+
+export const runEvidenceSchema = z.strictObject({
+  runId: idSchema,
+  steps: z.array(runEvidenceStepSchema),
+});
+export type RunEvidence = z.infer<typeof runEvidenceSchema>;
 
 export const sequencedRunEventSchema = z.strictObject({
   seq: z.number().int().nonnegative(),
@@ -885,6 +917,10 @@ export const IPC_INVOKE_CHANNELS = {
   'lingyi:run:snapshot': {
     request: z.strictObject({ runId: idSchema }),
     response: runSnapshotSchema,
+  },
+  'lingyi:run:evidence': {
+    request: z.strictObject({ runId: idSchema }),
+    response: runEvidenceSchema,
   },
   'lingyi:run:correct': {
     request: correctionRequestSchema,

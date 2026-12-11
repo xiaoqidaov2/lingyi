@@ -8,6 +8,8 @@ import { ConfirmCard } from '../../src/renderer/components/ConfirmCard.js';
 import { RunCard } from '../../src/renderer/components/RunCard.js';
 import {
   applyRunBatch,
+  applyRunEvidence,
+  applySessionView,
   authorizationCardOf,
   type GuiAppState,
   initialAppState,
@@ -320,4 +322,56 @@ test('work 运行卡：标工作区路径与任务徽标，展开证据不出现
   assert.match(html, /C:\/projects\/lingyi/);
   assert.match(html, /工作模式不截图/);
   assert.doesNotMatch(html, /当前帧截图/);
+});
+
+test('重启后已完成运行卡：证据展开显示该步工具结果摘要，不泄露 artifact', () => {
+  const state = applySessionView(initialAppState(), {
+    session: {
+      sessionId: 'ses-work',
+      title: '读取 package.json',
+      mode: 'work',
+      lastRun: { runId: 'run-work', terminal: 'Done', at: START },
+      updatedAt: START,
+    },
+    items: [
+      {
+        kind: 'card',
+        itemId: 'card-run-work',
+        cardRef: { cardType: 'run', id: 'run-work' },
+      },
+    ],
+    runs: [
+      {
+        runId: 'run-work',
+        mode: 'work',
+        startedAt: START,
+        terminal: 'Done',
+        budget: { stepsUsed: 2, durationMs: 1000, tokensUsed: 42, costUsed: null },
+      },
+    ],
+    candidates: [],
+  });
+  assert.equal(runCardStatus(runOf(state, 'run-work')), 'done');
+
+  const withEvidence = applyRunEvidence(state, 'run-work', [
+    {
+      seq: 1,
+      stepId: 'step-001',
+      actionKind: 'readFile',
+      status: 'success',
+      sideEffect: 'readOnly',
+      durationMs: 12,
+      startedAt: START,
+      summary: 'read package.json lines 1-7 of 7 (113B, file 113B)',
+      truncated: true,
+    },
+  ]);
+  const html = renderRun(withEvidence, 'run-work', true);
+  assert.match(html, /工具调用结果/);
+  assert.match(html, /step-001 · readFile/);
+  assert.match(html, /read package.json lines 1-7 of 7/);
+  assert.match(html, /摘要已截断/);
+  assert.match(html, /完整结果在 artifact/);
+  assert.match(html, /2 \/ —/, '重启后预算使用量来自冻结值');
+  assert.doesNotMatch(html, /停止/);
 });

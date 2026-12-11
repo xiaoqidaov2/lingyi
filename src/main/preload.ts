@@ -24,6 +24,7 @@ const INVOKE_CHANNELS = [
   'lingyi:record:status',
   'lingyi:run:subscribe',
   'lingyi:run:snapshot',
+  'lingyi:run:evidence',
   'lingyi:run:correct',
   'lingyi:run:stop',
   'lingyi:run:interruptStep',

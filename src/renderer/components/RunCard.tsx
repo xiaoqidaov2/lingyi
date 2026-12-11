@@ -395,6 +395,56 @@ export function RunCard(props: RunCardProps): ReactNode {
               <FrameThumb sha256={view.lastFrameSha256} alt={T.runCard.currentFrameAlt} />
             </>
           )}
+          <div className="evidence-tools">
+            <div className="evidence-heading">{T.runCard.toolEvidence}</div>
+            {view.evidenceLoading ? (
+              <div role="status">{T.runCard.evidenceLoading}</div>
+            ) : view.evidenceError !== undefined ? (
+              <div className="rail-error" role="alert">
+                {fill(T.runCard.evidenceFailed, { message: view.evidenceError })}
+              </div>
+            ) : view.evidence === undefined ? (
+              <div role="status">{T.runCard.evidenceLoading}</div>
+            ) : view.evidence.length === 0 ? (
+              <div>{T.runCard.evidenceEmpty}</div>
+            ) : (
+              <ol className="evidence-steps">
+                {view.evidence.map((entry) => (
+                  <li
+                    key={`${entry.seq}:${entry.stepId ?? entry.actionKind}`}
+                    className="evidence-step"
+                    data-status={entry.status}
+                  >
+                    <div className="evidence-step-head">
+                      <span className="evidence-seq">#{entry.seq}</span>
+                      <span className="evidence-kind">
+                        {entry.stepId === undefined
+                          ? entry.actionKind
+                          : `${entry.stepId} · ${entry.actionKind}`}
+                      </span>
+                      <Badge tone={entry.status === 'success' ? 'accent' : 'warning'}>
+                        {T.runCard.evidenceStatus[entry.status]}
+                      </Badge>
+                      <span className="evidence-meta">
+                        {T.sideEffect[entry.sideEffect]} · {formatDuration(entry.durationMs)}
+                      </span>
+                      {entry.truncated === true ? (
+                        <Badge tone="neutral">{T.runCard.evidenceTruncated}</Badge>
+                      ) : null}
+                    </div>
+                    {entry.summary === undefined ? null : (
+                      <pre className="evidence-summary">{entry.summary}</pre>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+            {view.evidence === undefined ||
+            view.evidence.length === 0 ||
+            view.evidenceError !== undefined ? null : (
+              <div className="evidence-hint">{T.runCard.evidenceHint}</div>
+            )}
+          </div>
           {view.pendingSideEffects.map((pending) => (
             <div key={`${pending.stepId}:${pending.actionDigest}`}>
               {pending.stepId} · {pending.status === 'possibly_executed' ? T.runCard.sideEffectPossibly : T.runCard.sideEffectUnknown}
