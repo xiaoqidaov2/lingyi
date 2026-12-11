@@ -4,9 +4,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { PolicyAuthorizationGate } from '../../src/app/authorization.js';
-import type { CliPorts, CompositionResult, RecognitionSummary } from '../../src/cli/composition.js';
+import type {
+  CliPorts,
+  CompositionResult,
+  CreatedRecognizer,
+  RecognitionSummary,
+} from '../../src/cli/composition.js';
 import type {
   DeviceCapabilities,
+  ProbeVerifier,
   WindowBinding,
   WindowFilter,
   WindowSummary,
@@ -14,7 +20,7 @@ import type {
 import { envFingerprintSchema } from '../../src/contracts/device.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import type { HostPort } from '../../src/contracts/host.js';
-import type { RunEventBatch } from '../../src/contracts/ipc.js';
+import type { CapabilityEvent, RunEventBatch } from '../../src/contracts/ipc.js';
 import type { ModelPort } from '../../src/contracts/model.js';
 import type { RecognitionRequest, RecognitionResult } from '../../src/contracts/recognition.js';
 import type {
@@ -25,13 +31,19 @@ import type {
 } from '../../src/contracts/run.js';
 import type { Workflow, WorkflowRef } from '../../src/contracts/workflow.js';
 import { ledgerDigest } from '../../src/core/loop/integrity.js';
-import type { Clock, EventSink as LoopEventSink, ProbeOutcome } from '../../src/core/loop/ports.js';
+import type {
+  AssertionEvaluator,
+  Clock,
+  EventSink as LoopEventSink,
+  ProbeOutcome,
+} from '../../src/core/loop/ports.js';
 import { MemoryProbeCacheStore } from '../../src/core/probe/cache.js';
 import { AssetStore } from '../../src/core/store/asset-store.js';
 import { CandidateStore } from '../../src/core/store/candidate-store.js';
 import { FileCheckpointStore } from '../../src/core/trace/checkpoint.js';
-import { MockDevice } from '../../src/device/mock/mock-device.js';
+import { DEFAULT_MOCK_WINDOW, MockDevice } from '../../src/device/mock/mock-device.js';
 import type { RecordingOptions, RecordingResult } from '../../src/device/windows/input-recorder.js';
+import type { WindowQueryBackend } from '../../src/device/windows/win32-query.js';
 import { createRouter } from '../../src/main/ipc/router.js';
 import { createGuiService } from '../../src/main/services/create-service.js';
 import { demoCandidateView } from '../../src/main/services/demo-fixtures.js';
@@ -39,6 +51,7 @@ import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import {
   createGuiRunExecutor,
+  type GuiDeviceSeams,
   type GuiRunExecutor,
   type GuiRunExecutorArgs,
   type GuiRunExecutorResult,
@@ -1220,6 +1233,130 @@ test('listWindows 用运行配置的档案标注并优先排序，忽略渲染�
       ],
     );
     assert.equal(seenFilters[0]?.gameProfileRef.contentHash, config.gameProfileRef.contentHash);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('GUI 探测：服务级设备注入 verifier 后，状态变化才接受（#92）', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const pending = Promise.withResolvers<Extract<CapabilityEvent, { type: 'probe.completed' }>>();
+    const sink: EventSink = {
+      runEvent() {},
+      capabilityEvent(event) {
+        if (event.type === 'probe.completed') pending.resolve(event);
+      },
+    };
+    let evaluations = 0;
+    let disposed = 0;
+    const seams: GuiDeviceSeams = {
+      createRecognizer: async (): Promise<CreatedRecognizer> => ({
+        recognizer: {
+          recognize: async () => {
+            throw new Error('the injected evaluator decides; recognition is not used');
+          },
+        } as CreatedRecognizer['recognizer'],
+        summary: READY_MAA,
+        dispose: () => {
+          disposed += 1;
+        },
+      }),
+      // StateChangeVerifier 先求值后帧、再求值前帧：after=true、before=false 才算变化。
+      createEvaluator: (): AssertionEvaluator => ({
+        evaluate: async () => ({ passed: ++evaluations === 1, results: [] }),
+      }),
+      createDevice: ({ verifier }: { verifier: ProbeVerifier }) =>
+        Object.assign(
+          new MockDevice({
+            verifier,
+            // 若 verifier 没接到设备上，Mock 只会接受 foreground，断言就会失败。
+            acceptedModes: ['foreground'],
+          }),
+          { dispose: async () => undefined },
+        ),
+    };
+    const query: WindowQueryBackend = {
+      query: async () => null,
+      close: async () => undefined,
+    };
+    const service = new RealGuiService({
+      sink,
+      dataRoot,
+      runtimeConfig: config,
+      query,
+      deviceSeams: seams,
+    });
+
+    await service.bindWindow({
+      gameProfileRef: config.gameProfileRef,
+      hwndHex: DEFAULT_MOCK_WINDOW.hwndHex,
+    });
+    const event = await pending.promise;
+    assert.equal(event.result.status, 'verified');
+    assert.equal(event.result.inputMode, 'post_message');
+    assert.equal(event.result.attempts[0]?.stateChanged, true);
+    assert.equal(evaluations, 2);
+    await service.dispose();
+    assert.equal(disposed, 1, '识别运行时必须随服务释放，不泄漏 Tasker/Resource');
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('GUI 探测：verifier 看不到状态变化时仍拒绝，不把未注入当拒绝（#92）', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const pending = Promise.withResolvers<Extract<CapabilityEvent, { type: 'probe.completed' }>>();
+    const sink: EventSink = {
+      runEvent() {},
+      capabilityEvent(event) {
+        if (event.type === 'probe.completed') pending.resolve(event);
+      },
+    };
+    const seams: GuiDeviceSeams = {
+      createRecognizer: async (): Promise<CreatedRecognizer> => ({
+        recognizer: {
+          recognize: async () => {
+            throw new Error('the injected evaluator decides; recognition is not used');
+          },
+        } as CreatedRecognizer['recognizer'],
+        summary: READY_MAA,
+        dispose: () => undefined,
+      }),
+      // 前后帧都成立：StateChangeVerifier 判定“没有变化”。
+      createEvaluator: (): AssertionEvaluator => ({
+        evaluate: async () => ({ passed: true, results: [] }),
+      }),
+      createDevice: ({ verifier }: { verifier: ProbeVerifier }) =>
+        Object.assign(
+          new MockDevice({
+            verifier,
+            // 无 verifier 时这个设备会接受 post_message；拒绝必须来自 verifier。
+            acceptedModes: ['post_message'],
+          }),
+          { dispose: async () => undefined },
+        ),
+    };
+    const service = new RealGuiService({
+      sink,
+      dataRoot,
+      runtimeConfig: config,
+      query: { query: async () => null, close: async () => undefined },
+      deviceSeams: seams,
+    });
+
+    await service.bindWindow({
+      gameProfileRef: config.gameProfileRef,
+      hwndHex: DEFAULT_MOCK_WINDOW.hwndHex,
+    });
+    const event = await pending.promise;
+    assert.equal(event.result.status, 'no_accepted_mode');
+    assert.ok(event.result.attempts.length > 0);
+    assert.ok(event.result.attempts.every((attempt) => attempt.stateChanged === false));
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
