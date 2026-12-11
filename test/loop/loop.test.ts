@@ -227,6 +227,8 @@ test('a model timeout ends the run with MODEL_TIMEOUT and no input', async () =>
   assert.equal(result.terminal, 'Failed');
   assert.equal(result.errorCode, ERROR.MODEL_TIMEOUT);
   assert.equal(harness.device.clicks.length, 0);
+  // 超时不能变成空响应：保留 MODEL_TIMEOUT 码，reason 带已用时间与配置上限。
+  assert.match(result.reason ?? '', /timed out after \d+ms \(limit 200ms\)/);
   const called = eventsOfType(harness.recorded.events, 'model.called');
   assert.equal(called.length, 1);
   assert.equal(called[0]?.outcome, 'timeout');

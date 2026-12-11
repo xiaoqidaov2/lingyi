@@ -44,6 +44,7 @@ import {
   type GuiRunExecutorResult,
   type GuiRuntimeConfig,
   loadGuiRuntimeConfig,
+  loadGuiWorkConfig,
   RealGuiService,
 } from '../../src/main/services/real-service.js';
 import { RunEventBroker } from '../../src/main/services/run-broker.js';
@@ -1310,6 +1311,62 @@ test('gui-runtime.json: 非法 recognizer 报 CONTRACT_PARAM_INVALID 并指明�
         error.code === ERROR.CONTRACT_PARAM_INVALID &&
         error.message.includes('recognizer'),
     );
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('gui-runtime.json: 模型超时缺省 120s、可配置，低于下限按字段拒绝（#91）', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const defaulted = await loadedConfig(dataRoot);
+    assert.equal(defaulted.modelTimeoutMs, 120_000);
+    assert.equal((await loadGuiWorkConfig(dataRoot)).modelTimeoutMs, 120_000);
+
+    const configured = await loadedConfig(dataRoot, { modelTimeoutMs: 90_000 });
+    assert.equal(configured.modelTimeoutMs, 90_000);
+    assert.equal((await loadGuiWorkConfig(dataRoot)).modelTimeoutMs, 90_000);
+
+    for (const bad of [999, 0, -1, 1.5, '60000']) {
+      await assert.rejects(
+        () => loadedConfig(dataRoot, { modelTimeoutMs: bad }),
+        (error: unknown) =>
+          error instanceof LingyiError &&
+          error.code === ERROR.CONTRACT_PARAM_INVALID &&
+          error.detail === 'modelTimeoutMs',
+      );
+    }
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('执行器：modelTimeoutMs 透传到窗口运行（#91）', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot, { modelTimeoutMs: 75_000 });
+    let seen: number | undefined;
+    const fake = fakeCliPorts(READY_MAA);
+    const executor = createGuiRunExecutor({
+      createPorts: async () => fake.ports,
+      run: async (params) => {
+        seen = params.config.modelTimeoutMs;
+        return doneOutcome(params.config.runId ?? 'run-fake');
+      },
+    });
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+    });
+
+    await service.submitGoal({ text: '带图决策', mode: 'explore', budget: BUDGET });
+    await service.waitForIdle();
+
+    assert.equal(seen, 75_000);
+    assert.equal(fake.closeCount(), 1);
+    await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
   }

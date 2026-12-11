@@ -26,6 +26,7 @@ export type RuntimeConfigDraft = {
   modelEndpointId: string;
   modelId: string;
   apiKeyFile: string;
+  modelTimeoutMs: string;
   maxSteps: string;
   maxDurationMs: string;
   maxTokens: string;
@@ -36,6 +37,9 @@ export type RuntimeConfigDraft = {
 export type RuntimeConfigErrors = Partial<Record<keyof RuntimeConfigDraft, string>>;
 
 const DEFAULT_BUDGET = { maxSteps: 12, maxDurationMs: 600_000, maxTokens: 200_000 } as const;
+/** 与服务端 `DEFAULT_GUI_MODEL_TIMEOUT_MS` 同值：带图调用 25–45s，30s 太短（#91）。 */
+const DEFAULT_MODEL_TIMEOUT_MS = 120_000;
+const MIN_MODEL_TIMEOUT_MS = 1_000;
 
 function textOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -78,6 +82,7 @@ export function runtimeConfigDraft(config: Record<string, unknown> | null): Runt
     modelEndpointId: textOf(model.endpointId),
     modelId: textOf(model.modelId),
     apiKeyFile: textOf(model.apiKeyFile),
+    modelTimeoutMs: numberTextOf(source.modelTimeoutMs, DEFAULT_MODEL_TIMEOUT_MS),
     maxSteps: numberTextOf(budget.maxSteps, DEFAULT_BUDGET.maxSteps),
     maxDurationMs: numberTextOf(budget.maxDurationMs, DEFAULT_BUDGET.maxDurationMs),
     maxTokens: numberTextOf(budget.maxTokens, DEFAULT_BUDGET.maxTokens),
@@ -141,6 +146,15 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
   const maxDurationMs = positive('maxDurationMs');
   const maxTokens = positive('maxTokens');
 
+  let modelTimeoutMs: number | undefined;
+  const timeoutText = draft.modelTimeoutMs.trim();
+  const timeoutValue = /^[1-9]\d*$/.test(timeoutText) ? Number(timeoutText) : Number.NaN;
+  if (!Number.isSafeInteger(timeoutValue) || timeoutValue < MIN_MODEL_TIMEOUT_MS) {
+    errors.modelTimeoutMs = T.runtimeConfig.errors.modelTimeoutMs;
+  } else {
+    modelTimeoutMs = timeoutValue;
+  }
+
   let settleMs: number | undefined;
   const settleText = draft.settleMs.trim();
   if (settleText.length > 0) {
@@ -162,7 +176,8 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
     goalAssertions === undefined ||
     maxSteps === undefined ||
     maxDurationMs === undefined ||
-    maxTokens === undefined
+    maxTokens === undefined ||
+    modelTimeoutMs === undefined
   ) {
     return { errors, config: null };
   }
@@ -176,6 +191,7 @@ export function validateRuntimeConfigDraft(draft: RuntimeConfigDraft): {
     taskGoalType: draft.taskGoalType.trim() || 'custom',
     goalAssertions,
     budget: { maxSteps, maxDurationMs, maxTokens },
+    modelTimeoutMs,
     foreground: draft.foreground,
   };
   const allowRoots = linesOf(draft.allowRoots);

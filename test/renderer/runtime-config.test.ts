@@ -80,6 +80,7 @@ test('预填：配置文档映射到表单，数组逐行、断言 JSON、预算
   assert.equal(draft.modelEndpointId, 'local-endpoint');
   assert.equal(draft.modelId, 'auto');
   assert.equal(draft.apiKeyFile, 'C:/LingYi/model-key.txt');
+  assert.equal(draft.modelTimeoutMs, '120000');
   assert.equal(draft.maxSteps, '9');
   assert.equal(draft.maxDurationMs, '120000');
   assert.equal(draft.maxTokens, '9000');
@@ -95,6 +96,7 @@ test('预填：缺配置给安全默认值（不伪造路径）', () => {
   assert.equal(draft.hostIntegrity, 'medium');
   assert.equal(draft.recognizer, 'maa');
   assert.equal(draft.taskGoalType, 'custom');
+  assert.equal(draft.modelTimeoutMs, '120000');
   assert.equal(draft.maxSteps, '12');
   assert.equal(draft.maxDurationMs, '600000');
   assert.equal(draft.maxTokens, '200000');
@@ -120,6 +122,7 @@ test('提交：合法草稿生成配置对象，空模型/空根目录键略去�
   assert.equal('allowRoots' in result.config, false);
   assert.equal('settleMs' in result.config, false);
   assert.deepEqual(result.config.budget, { maxSteps: 9, maxDurationMs: 120_000, maxTokens: 9_000 });
+  assert.equal(result.config.modelTimeoutMs, 120_000);
   assert.equal(result.config.foreground, false);
 });
 
@@ -133,6 +136,7 @@ test('校验：必填、断言 JSON、正整数与等待时间逐字段报错', 
     maxSteps: '0',
     maxDurationMs: '1.5',
     maxTokens: '',
+    modelTimeoutMs: '999',
     settleMs: '-1',
     modelBaseUrl: 'ftp://example.com',
   });
@@ -143,6 +147,7 @@ test('校验：必填、断言 JSON、正整数与等待时间逐字段报错', 
   assert.equal(result.errors.maxSteps, T.runtimeConfig.errors.positiveInteger);
   assert.equal(result.errors.maxDurationMs, T.runtimeConfig.errors.positiveInteger);
   assert.equal(result.errors.maxTokens, T.runtimeConfig.errors.positiveInteger);
+  assert.equal(result.errors.modelTimeoutMs, T.runtimeConfig.errors.modelTimeoutMs);
   assert.equal(result.errors.settleMs, T.runtimeConfig.errors.settleMs);
   assert.equal(result.errors.modelBaseUrl, T.runtimeConfig.errors.modelUrl);
 });

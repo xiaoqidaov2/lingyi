@@ -143,6 +143,11 @@ export type GuiRuntimeConfig = {
   readonly goalAssertions: readonly Assertion[];
   readonly model: CliModelOptions;
   readonly budget: BudgetPolicy;
+  /**
+   * 单次模型调用超时。GUI 走带图上下文时实测 25–45s，固定 30s 会在首次决策前
+   * 超时（Issue #91）；缺省 120s，与 CLI `--model-timeout-ms` 同义。
+   */
+  readonly modelTimeoutMs: number;
   readonly foreground: boolean;
   readonly settleMs: number | undefined;
   /** 档案读一次就固定：运行开始后换档案会让报告与探测键对不上。 */
@@ -164,6 +169,13 @@ const DEFAULT_BUDGET: BudgetPolicy = {
   maxDurationMs: 600_000,
   maxTokens: 200_000,
 };
+
+/**
+ * GUI 模型调用缺省超时：带图调用实测 25–45s，30s 会在首次决策前超时（#91）。
+ * 下限 1s 只挡 0/负数/小数；需要更短超时的测试走 `LoopRunOptions` 直接注入。
+ */
+export const DEFAULT_GUI_MODEL_TIMEOUT_MS = 120_000;
+export const MIN_GUI_MODEL_TIMEOUT_MS = 1_000;
 
 /** 运行卡证据抽屉的步骤上限（TRD §7.5.1「最近 20 步」）。 */
 const MAX_EVIDENCE_STEPS = 20;
@@ -216,6 +228,7 @@ type GuiConfigCommon = {
   readonly hostIntegrity: IntegrityLevel;
   readonly budget: BudgetPolicy;
   readonly model: CliModelOptions;
+  readonly modelTimeoutMs: number;
   readonly foreground: boolean;
 };
 
@@ -270,12 +283,29 @@ function parseGuiConfigCommon(
       : { apiKeyFile: resolveFrom(base, optionalString(modelSource, 'apiKeyFile') as string) }),
   };
 
+  const modelTimeoutRaw = raw.modelTimeoutMs;
+  let modelTimeoutMs = DEFAULT_GUI_MODEL_TIMEOUT_MS;
+  if (modelTimeoutRaw !== undefined) {
+    if (
+      typeof modelTimeoutRaw !== 'number' ||
+      !Number.isInteger(modelTimeoutRaw) ||
+      modelTimeoutRaw < MIN_GUI_MODEL_TIMEOUT_MS
+    ) {
+      throw configFieldError(
+        'modelTimeoutMs',
+        `modelTimeoutMs 必须是 ≥ ${MIN_GUI_MODEL_TIMEOUT_MS} 的整数（毫秒）`,
+      );
+    }
+    modelTimeoutMs = modelTimeoutRaw;
+  }
+
   return {
     dataRoot,
     allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
     hostIntegrity,
     budget,
     model,
+    modelTimeoutMs,
     foreground: raw.foreground === true,
   };
 }
@@ -473,6 +503,7 @@ export type GuiRuntimeConfigDocument = {
   goalAssertions: readonly Assertion[];
   model: CliModelOptions;
   budget: BudgetPolicy;
+  modelTimeoutMs: number;
   settleMs?: number;
   foreground: boolean;
 };
@@ -489,6 +520,7 @@ export function runtimeConfigDocumentOf(config: GuiRuntimeConfig): GuiRuntimeCon
     goalAssertions: [...config.goalAssertions],
     model: { ...config.model },
     budget: { ...config.budget },
+    modelTimeoutMs: config.modelTimeoutMs,
     ...(config.settleMs === undefined ? {} : { settleMs: config.settleMs }),
     foreground: config.foreground,
   };
@@ -851,6 +883,7 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
           runId: args.runId,
           budget: args.budget,
           modelProfileId: created.ports.model.profile.id,
+          modelTimeoutMs: args.config.modelTimeoutMs,
           ...(args.history === undefined ? {} : { history: args.history }),
         },
         ports: created.ports,
@@ -906,6 +939,7 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
         runId: args.runId,
         ...(args.resume === undefined ? {} : { resume: true }),
         modelProfileId: ports.ports.model.profile.id,
+        modelTimeoutMs: windowConfig.modelTimeoutMs,
         ...(windowConfig.settleMs === undefined ? {} : { settleMs: windowConfig.settleMs }),
         ...(windowConfig.foreground
           ? {
@@ -2814,6 +2848,7 @@ export class RealGuiService implements GuiService {
             hostIntegrity: injected.hostIntegrity,
             budget: injected.budget,
             model: injected.model,
+            modelTimeoutMs: injected.modelTimeoutMs,
             foreground: injected.foreground,
           });
     return this.workConfigPromise;
