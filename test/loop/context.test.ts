@@ -31,10 +31,10 @@ const constraints: ConstraintsLayer = {
   tools: ['screenshot', 'tap', 'done'],
   budget: BUDGET,
   budgetRemaining: {
-    stepsUsed: 7,
-    durationMs: 1_000,
-    tokensUsed: 500,
-    costUsed: null,
+    stepsLeft: 3,
+    durationLeftMs: 59_000,
+    tokensLeft: 9_500,
+    costLeft: null,
   },
 };
 

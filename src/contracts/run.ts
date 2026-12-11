@@ -230,6 +230,20 @@ export const budgetSnapshotSchema = z.strictObject({
 
 export type BudgetSnapshot = z.infer<typeof budgetSnapshotSchema>;
 
+/**
+ * What is still available in each budget dimension (TRD §4.7). Deliberately a
+ * separate type from `BudgetSnapshot`: "remaining" values must never be stored
+ * in `*Used` fields, where the next subtraction would count them twice.
+ */
+export type BudgetRemaining = {
+  stepsLeft: number;
+  durationLeftMs: number;
+  tokensLeft: number;
+  /** `null` while pricing is unknown or no cost cap is set. */
+  costLeft: number | null;
+  exhaustedBy?: (typeof BUDGET_EXHAUSTED_BY)[number];
+};
+
 /* ------------------------------------------------------- cancel / correct */
 
 export const cancelStepResultSchema = z.enum([

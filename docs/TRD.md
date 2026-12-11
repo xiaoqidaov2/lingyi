@@ -1179,6 +1179,16 @@ type BudgetSnapshot = {
   costUsed: number | null; // 价目未知时为 null
   exhaustedBy?: 'steps' | 'duration' | 'tokens' | 'cost';
 };
+
+// 剩余额度是独立类型：字段一律 *Left，绝不塞进 BudgetSnapshot 的 *Used 字段，
+// 否则消费方再按「上限 − 已用」计算就会二次相减（决策 prompt 的预算行）。
+type BudgetRemaining = {
+  stepsLeft: number;
+  durationLeftMs: number;
+  tokensLeft: number;
+  costLeft: number | null; // 价目未知或未设费用上限时为 null
+  exhaustedBy?: 'steps' | 'duration' | 'tokens' | 'cost';
+};
 ```
 
 - 每次探索必须设置步数、时长、token 上限与可选费用上限（PRD §9.2）。
@@ -1223,7 +1233,7 @@ type DecisionInput = {
   mode: RunMode;                 // work / explore / …：system prompt 与白名单据此分支
   package: DecisionPackage;      // 七层决策包（见 4.9；history 为第七层）
   tools: ToolName[];             // 本运行白名单；work 为 §3.9A 第 4 条
-  budgetRemaining: BudgetSnapshot;
+  budgetRemaining: BudgetRemaining; // 剩余额度（*Left），prompt 直接渲染
   lastResult?: VerifyResult;     // 上一步断言结果与纠正
 };
 ```
