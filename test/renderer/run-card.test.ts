@@ -189,6 +189,11 @@ test('authorization.required 生成唯一危险动作卡，驱动「等待授权
       blockingRun: true,
       onApprove: () => undefined,
       onDeny: () => undefined,
+      evidence: undefined,
+      evidenceLoading: false,
+      evidenceError: undefined,
+      evidenceExpanded: false,
+      onToggleEvidence: () => undefined,
     }),
   );
   assert.match(html, /危险动作待确认/);
@@ -267,6 +272,11 @@ test('运行结束后授权卡失效为只读，不随新事件复活', () => {
       blockingRun: false,
       onApprove: () => undefined,
       onDeny: () => undefined,
+      evidence: [],
+      evidenceLoading: false,
+      evidenceError: undefined,
+      evidenceExpanded: false,
+      onToggleEvidence: () => undefined,
     }),
   );
   assert.match(html, /授权已失效/);

@@ -23,6 +23,8 @@ export type GuiActions = {
   candidateCard(candidateId: string): CandidateCardView | undefined;
 
   toggleCard(id: string): void;
+  /** 授权卡的「查看动作证据」：展开该卡面板并按需读取所属运行的 Trace 摘要。 */
+  toggleAuthorizationEvidence(authId: string): void;
   stopRun(runId: string): void;
   pauseRun(runId: string): void;
   resumeRun(runId: string): void;

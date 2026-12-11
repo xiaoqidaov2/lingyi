@@ -2461,8 +2461,19 @@ export class RealGuiService implements GuiService {
   async getBudget(
     payload: InvokeRequestOf<'lingyi:budget:get'>,
   ): Promise<InvokeResponseOf<'lingyi:budget:get'>> {
-    const config = await this.configOrNull();
-    const policy = config?.budget ?? DEFAULT_BUDGET;
+    // 输入区显示「下一次运行」的策略：work 必须与 beginRun 走同一个工作配置，
+    // rerun 用默认复跑预算；缺省沿用窗口配置（首次加载尚无模式）。
+    let policy: BudgetPolicy;
+    if (payload.mode === 'work') {
+      policy = await this.workConfigOrLoad()
+        .then((config) => config.budget)
+        .catch(() => DEFAULT_BUDGET);
+    } else if (payload.mode === 'rerun') {
+      policy = DEFAULT_RERUN_BUDGET;
+    } else {
+      const config = await this.configOrNull();
+      policy = config?.budget ?? DEFAULT_BUDGET;
+    }
     if (payload.runId !== undefined) {
       const session = await this.findRunSession(payload.runId);
       const terminated = session?.runExtras[payload.runId]?.terminated;
@@ -2703,6 +2714,7 @@ export class RealGuiService implements GuiService {
     const file = path.join(this.dataRoot, RUNTIME_CONFIG_FILE);
     await writeFileAtomic(file, `${JSON.stringify(payload.config, null, 2)}\n`);
     this.configPromise = undefined;
+    this.workConfigPromise = undefined;
     return { path: file, savedAt: this.nowIso() };
   }
 

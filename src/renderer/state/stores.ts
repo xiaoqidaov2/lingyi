@@ -560,6 +560,20 @@ export function upsertConversationItem(
   return { ...state, items };
 }
 
+/**
+ * 当前会话最新一张运行卡对应的 runId。
+ *
+ * `runs` 在切换会话时按设计保留（重开历史卡不必重新拉取），所以不能用 map 的第一个
+ * 键当作「当前运行」；对话项按轮次追加，最后一张运行卡才是标题栏/输入区要读的运行。
+ */
+export function latestRunIdOf(items: readonly ConversationItem[]): string | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.kind === 'card' && item.cardRef.cardType === 'run') return item.cardRef.id;
+  }
+  return undefined;
+}
+
 /** 一次运行一组进展行：追加到既有 `agent_progress`，不逐事件刷气泡。 */
 export function appendProgressLines(
   state: SessionStoreState,

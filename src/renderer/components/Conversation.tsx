@@ -187,6 +187,7 @@ function CardItem(
 
   const auth = props.actions.authorizationCard(cardRef.id);
   if (auth === undefined) return null;
+  const authRun = props.runs[auth.runId];
   return (
     <ConfirmCard
       view={auth}
@@ -196,6 +197,11 @@ function CardItem(
       blockingRun={auth.status === 'pending'}
       onApprove={() => props.actions.respondAuthorization(cardRef.id, 'approve_once')}
       onDeny={() => props.actions.respondAuthorization(cardRef.id, 'deny')}
+      evidence={authRun?.evidence}
+      evidenceLoading={authRun?.evidenceLoading === true}
+      evidenceError={authRun?.evidenceError}
+      evidenceExpanded={props.expandedCards[`auth-evidence:${cardRef.id}`] === true}
+      onToggleEvidence={() => props.actions.toggleAuthorizationEvidence(cardRef.id)}
     />
   );
 }
@@ -204,6 +210,18 @@ function CardItem(
 export function sessionHeading(session: SessionSummary | undefined, round: number): string {
   if (session === undefined) return T.empty.title;
   return `${session.title} · ${fill('第 {n} 轮', { n: round })}`;
+}
+
+/**
+ * 轮次来自会话数据：`StoredSession.items` 每开一轮就写入一条 `user_goal`
+ * （`core/session/work-session.ts`），因此按目标条目计数即为真实轮次。空会话按第 1 轮。
+ */
+export function roundOfSession(items: readonly ConversationItem[]): number {
+  let rounds = 0;
+  for (const item of items) {
+    if (item.kind === 'user_goal') rounds += 1;
+  }
+  return Math.max(1, rounds);
 }
 
 export type ModeOf = RunMode;

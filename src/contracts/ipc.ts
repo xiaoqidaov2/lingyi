@@ -973,7 +973,7 @@ export const IPC_INVOKE_CHANNELS = {
     response: z.strictObject({ jobId: idSchema }),
   },
   'lingyi:budget:get': {
-    request: z.strictObject({ runId: idSchema.optional() }),
+    request: z.strictObject({ runId: idSchema.optional(), mode: runModeSchema.optional() }),
     response: z.strictObject({
       policy: budgetPolicySchema,
       snapshot: budgetSnapshotSchema,
