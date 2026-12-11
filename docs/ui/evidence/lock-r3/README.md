@@ -69,7 +69,7 @@ probe 再次点击「主菜单 Settings 按钮」，但画面上已不在主菜�
   原文见 `checkpoint-1-at-kill.txt`）。
 - 18:28:27 强杀全部 Electron 进程；`gui/sessions.json` 中该 run 的 `terminated`
   仍为 `null`（运行未结束），见 `gui-recovery-card.png` 的「已中断 / Trace #1」。
-- 18:31 同一数据根重启；`run:resume {runId, fromCheckpoint:true}` 返回
+- 18:30:47 同一数据根重启；`run:resume {runId, fromCheckpoint:true}` 返回
   `{resumed:true, pendingSideEffects:[], kind:"rebuilt", resumedFrom:1}`。
 - Trace（`trace-steps.jsonl`）：
   - `seq:1` `resumedFrom:null`（仅一次）；
