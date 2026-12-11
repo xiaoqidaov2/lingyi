@@ -961,7 +961,7 @@ Idle → Probing → Observing → Deciding → Guarding → Acting → Verifyin
 | `side_effect.interrupted` | 取消或立即中断 | `boundary`、`pendingSideEffect` | 诊断、GUI、状态账本 |
 | `checkpoint.written` | 每轮提交及显式 checkpoint | `seq`、`ledgerHash`、`stepId`、`budget` | `AssetStore`、恢复入口 |
 | `context.assembled` | 决策前 | `layerTokens`、`totalTokens`、`compressed`、`degraded` | 指标、Trace |
-| `model.called` | 每次模型调用 | `purpose`（act/summarize）、`callId`、`latencyMs`、`usage`、`outcome` | 指标、Trace |
+| `model.called` | 每次模型调用 | `purpose`（act/summarize）、`callId`、`latencyMs`、`usage`（含 cache read/write）、`outcome`、`cache?`、`estimate?`（Issue #47） | 指标、Trace |
 | `budget.updated` | 每轮提交 | `stepsUsed`、`durationMs`、`tokensUsed`、`costUsed` | GUI 右栏、Trace |
 | `run.ended` | 进入终止态 | `terminal`、`reason`、`errorCode`、`reportRef` | `EventSink`、调度器、运行报告 |
 
@@ -1282,6 +1282,7 @@ type ActOutput = {
 - ModelPort 适配层负责 portable schema 编译：optional 字段改写为 required + nullable，根节点必须为 object，对象固定 `additionalProperties: false`，拒绝根级 union/array 与递归/外部引用；只有 `capabilities.portableSchema=true` 的端点可走 `json_schema`，否则降级 `tool_call`，无可用结构化路径时返回 `MODEL_CAPABILITY_UNSUPPORTED` / `structured_output_unsupported`。模型返回的 nullable 字段在 Zod 解析前还原为 undefined，业务契约形状不变。
 - 解析失败重试 1 次（可附解析错误摘要），仍失败则终止运行，返回 `MODEL_PARSE_FAILED`；重试调用计入 token 预算。
 - 超时映射 `MODEL_TIMEOUT`；鉴权失败映射 `MODEL_AUTH_FAILED`；网络或非 2xx 映射 `MODEL_REQUEST_FAILED`；档案声明支持图片但实际被忽略时映射 `MODEL_CAPABILITY_UNSUPPORTED`。以上 `MODEL_REQUEST_FAILED`、`MODEL_CAPABILITY_UNSUPPORTED` 需在契约 §7 登记。
+- 网络调用（Issue #47）：429/5xx/网络错误按指数退避 + 抖动重试，优先使用 `Retry-After`；401/403 与 abort 立即失败、不重试。prompt cache 只按端点声明的兼容能力发送 `cache_control` 或 `prompt_cache_key`，命中只认 provider 报告的 `cacheRead`，无能力时记录 `unsupported`，不伪造。请求前记录确定性 token 估算，收到 provider usage 后按模型校准。
 - 用户取消导致的 abort 记为 `Aborted`，不算模型错误。
 - 模型原文只用于审计与诊断，任何字段都不得作为执行依据绕过护栏。
 
@@ -1731,7 +1732,20 @@ type RecordedAction = {
   reason?: string;                   // 模型一句理由，仅探索
 };
 
-type ModelCallRecord = { callId: string; purpose: 'act' | 'summarize' | 'repair' | 'evolve'; usage: { inputTokens: number; outputTokens: number }; cost?: number | null; at: string };
+type ModelCallRecord = {
+  callId: string;
+  purpose: 'act' | 'summarize' | 'repair' | 'evolve';
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;   // Issue #47：provider 报告的缓存读取
+    cacheWriteTokens?: number;  // Issue #47：provider 报告的缓存写入
+  };
+  estimatedInputTokens?: number; // Issue #47：调用前确定性估算
+  cache?: { mode: 'cache_control' | 'prompt_cache_key' | 'none'; status: 'hit' | 'miss' | 'unsupported' };
+  cost?: number | null;
+  at: string;
+};
 type UserMark = { seq: number; mark: 'success' | 'failure' | 'dangerous'; note?: string };
 ```
 
