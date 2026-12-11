@@ -37,6 +37,27 @@ lingyi run --resume <runId> \
   原来的 `--trace-in`。CLI 不重建 `rerun`（由 GUI 解析已发布 Workflow 后重建）。
 - 退出码与普通运行一致：`Done` 为 0，其余为 1；错误码打印在 stderr。
 
+### work
+
+```bash
+lingyi work --resume <runId> \
+  --workspace <same dir> --goal <same goal> --session <same id> \
+  --data-root <same dir> --allow-root <same roots> [--allow-dangerous] ...
+```
+
+- work checkpoint 没有窗口环境：`envFingerprint` 是
+  `sha256(stableStringify(workspace))`。恢复门先重新跑工作区预检（允许根存在且
+  可写、`cwd` 在根内），再比较该摘要；不一致返回
+  `WORKFLOW_CHECKPOINT_MISMATCH`，不进入决策。
+- 版本、模式（必须是 `work`）、`ledgerHash`、Trace 连续性（Trace 必须正好停在
+  checkpoint 的 `traceSeq`）与待确认副作用使用同一套恢复门；分别返回
+  `WORKFLOW_CHECKPOINT_MISMATCH`、`STORE_CHECKSUM_MISMATCH` 或
+  `RUN_RESUME_BLOCKED`，且都不追加新的 Trace 步骤。
+- `--resume` 必须带原运行的 `--workspace`、`--data-root`、`--session`、允许根与
+  目标；目标与中断轮次不一致返回 `CONTRACT_PARAM_INVALID`。恢复成功会闭合原轮次
+  的会话记录，不新增重复的目标项。
+- 预算上限仍来自本次旗标；已用步数、token、费用与时长从 checkpoint 续接。
+
 ## GUI
 
 `lingyi:run:resume`（`resumeRun`）现在区分两条路径：
@@ -60,9 +81,15 @@ lingyi run --resume <runId> \
 
 ## 证据
 
-`npm test` 中的 `test/integration/checkpoint-resume.test.ts`：
+`npm test` 中的 `test/integration/checkpoint-resume.test.ts`（explore）与
+`test/integration/work-checkpoint-resume.test.ts`（work）：
 
 1. 子进程跑到第 2 步后 `process.exit(23)`；
 2. 新进程读 checkpoint 恢复并完成，Trace 第 3 步带 `resumedFrom: 2`；
 3. 恢复后的 `action.dispatched` 只有 `step-003`/`step-004`，前两步不重发；
-4. pending 副作用、账本篡改、版本不符分别在写 Trace 之前失败并返回对应错误码。
+4. pending 副作用、账本篡改、模式/版本不符分别在写 Trace 之前失败并返回对应错误码；
+5. work 另测 workspace 指纹不符，Trace 长度保持不变。
+
+CLI 入口由 `test/cli/work-cli.test.ts` 覆盖：真实子进程在第 2 步后被杀，重启
+`lingyi work --resume` 后 `resumedFrom: 2`、step 3/4 各派发一次，会话只保留一个
+目标项与一条结论。

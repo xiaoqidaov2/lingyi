@@ -74,6 +74,7 @@ import {
   assertCheckpointResumable,
   type CheckpointExpectation,
   resumeRun,
+  resumeWorkRun,
 } from '../core/trace/resume.js';
 import { FileTraceSink } from '../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../core/verify/assertions.js';
@@ -621,6 +622,8 @@ export type WorkRunConfig = {
   readonly assertionTimeoutMs?: number;
   readonly trajectoryLimit?: number;
   readonly onProgress?: (progress: RunProgress) => void;
+  /** Rebuild an existing work run from `<dataRoot>/checkpoints/<runId>` (Issue #65). */
+  readonly resume?: boolean;
 };
 
 export type WorkPorts = {
@@ -742,9 +745,49 @@ export async function runWorkComposition(args: {
     allowedRoots: config.allowedRoots.map((root) => resolve(root)),
   });
   const runId = config.runId ?? nextRunId(ports.clock);
+  const checkpoints = new FileCheckpointStore(config.dataRoot);
+  const checkpointRoot = join(config.dataRoot, 'checkpoints');
+
+  // The recovery gate reads no device and writes nothing: a checkpoint that
+  // fails version, ledger, mode or pending-side-effect checks stops before the
+  // Trace is even opened, so a rejected resume never appends evidence.
+  let checkpoint: RunCheckpoint | undefined;
+  if (config.resume === true) {
+    if (config.runId === undefined) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        'resuming a work run requires the runId recorded in its checkpoint',
+      );
+    }
+    const loaded = await checkpoints.read(runId);
+    if (loaded === null) {
+      throw new LingyiError(
+        ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+        `run ${runId} has no checkpoint under ${checkpointRoot}`,
+      );
+    }
+    checkpoint = loaded;
+    assertCheckpointResumable(checkpoint, { mode: 'work' });
+  }
+
   const tracePath = join(config.dataRoot, 'traces', runId, 'trace.jsonl');
   const trace = await FileTraceSink.open(tracePath);
-  const checkpoints = new FileCheckpointStore(config.dataRoot);
+
+  let resume: LoopResume | undefined;
+  if (checkpoint !== undefined) {
+    // Trace must stop exactly at the committed step; the workspace is re-probed
+    // and its digest compared before the loop may decide anything.
+    const gate = await resumeWorkRun({
+      checkpoint,
+      workspace,
+      clock: ports.clock,
+      probe: new FilesystemWorkspaceProbe(),
+      signal: args.signal,
+      traceSeq: trace.seq,
+    });
+    resume = { checkpoint, budgetStartedAt: gate.budgetStartedAt };
+  }
+
   const request = runRequestSchema.parse({
     schemaVersion: 1,
     sessionId: config.sessionId,
@@ -787,6 +830,7 @@ export async function runWorkComposition(args: {
     signal: args.signal,
     runId,
     workspace,
+    ...(resume === undefined ? {} : { resume }),
     ...(args.control === undefined ? {} : { control: args.control }),
     ...(config.history === undefined ? {} : { history: config.history }),
     ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
