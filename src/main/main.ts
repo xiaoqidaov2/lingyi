@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, ipcMain, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
 import type { MaaFrameworkVersion } from '../contracts/device.js';
 import { LingyiError } from '../contracts/errors.js';
 import type { RunEventBatch } from '../contracts/ipc.js';
@@ -147,6 +147,23 @@ export type AttachRouterOptions = {
   dataRoot?: string;
 };
 
+/** Folder picker for work mode; parented to the focused window when one exists. */
+async function chooseWorkspaceFromDialog(): Promise<string | undefined> {
+  const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const result =
+    focused === undefined
+      ? await dialog.showOpenDialog({
+          title: '选择工作区',
+          properties: ['openDirectory', 'createDirectory'],
+        })
+      : await dialog.showOpenDialog(focused, {
+          title: '选择工作区',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+  const picked = result.filePaths[0];
+  return result.canceled || picked === undefined ? undefined : picked;
+}
+
 export function attachRouter(win: BrowserWindow, options: AttachRouterOptions = {}): void {
   const service =
     options.service ??
@@ -154,6 +171,7 @@ export function attachRouter(win: BrowserWindow, options: AttachRouterOptions = 
       demo: options.demo ?? false,
       sink: windowSink(win),
       dataRoot: options.dataRoot ?? defaultDataRoot(),
+      chooseWorkspace: chooseWorkspaceFromDialog,
     });
   createRouter({
     service,
@@ -196,6 +214,7 @@ function main(): void {
       demo: process.argv.includes('--demo'),
       sink: broadcastSink(),
       dataRoot,
+      chooseWorkspace: chooseWorkspaceFromDialog,
     });
     if (service instanceof RealGuiService) {
       // 调度轮询只在真实服务里跑；`--demo` 没有写入口，也不需要后台定时器。

@@ -110,6 +110,7 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
     case 'run.started':
       next.mode = event.mode;
       next.workflowRef = event.workflowRef;
+      next.workspaceRoot = event.workspace?.root;
       next.startedAt = event.timestamp;
       next.budgetPolicy = event.budgetPolicy;
       next.budget = { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };

@@ -256,6 +256,12 @@ export const goalSubmitRequestSchema = z
     workflowRef: workflowRefSchema.optional(),
     budget: budgetPolicySchema.optional(),
     windowBindingId: idSchema.optional(),
+    /**
+     * Chosen work folder (`work` only). It is not part of `RunRequest`: the
+     * composition root turns it into the run's `WorkspaceContext` and the
+     * existing path fence, so the request never carries a second fence source.
+     */
+    workspaceRoot: z.string().min(1).optional(),
   })
   .superRefine((request, ctx) => {
     if (request.mode === 'explore' && request.budget === undefined) {
@@ -272,6 +278,20 @@ export const goalSubmitRequestSchema = z
         message: 'rerun needs a workflowRef',
       });
     }
+    if (request.mode === 'work' && request.workspaceRoot === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workspaceRoot'],
+        message: 'work needs a workspaceRoot',
+      });
+    }
+    if (request.mode !== 'work' && request.workspaceRoot !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workspaceRoot'],
+        message: 'only work carries a workspaceRoot',
+      });
+    }
   });
 export type GoalSubmitRequest = z.infer<typeof goalSubmitRequestSchema>;
 
@@ -284,6 +304,41 @@ export const goalAcceptanceSchema = z.strictObject({
   code: errorCodeSchema.optional(),
 });
 export type GoalAcceptance = z.infer<typeof goalAcceptanceSchema>;
+
+/* ----------------------------------------------------------------- workspace */
+
+/**
+ * Work folder precheck (`work` only). The renderer cannot stat a path, so the
+ * main process answers with the same fence facts the run will use. A failed
+ * check is data, not an exception: the input stays editable and the submit
+ * button stays disabled.
+ */
+export const workspaceCheckRequestSchema = z.strictObject({
+  path: z.string().min(1),
+});
+export type WorkspaceCheckRequest = z.infer<typeof workspaceCheckRequestSchema>;
+
+export const workspaceCheckReasonSchema = z.enum([
+  'not_absolute',
+  'missing',
+  'not_directory',
+  'not_writable',
+]);
+export type WorkspaceCheckReason = z.infer<typeof workspaceCheckReasonSchema>;
+
+export const workspaceCheckResponseSchema = z.strictObject({
+  ok: z.boolean(),
+  /** Normalized absolute path (symlinks resolved) when `ok`. */
+  path: z.string().min(1).optional(),
+  reason: workspaceCheckReasonSchema.optional(),
+});
+export type WorkspaceCheckResponse = z.infer<typeof workspaceCheckResponseSchema>;
+
+/** Native folder picker; `path` is absent when the user cancels. */
+export const workspaceChooseResponseSchema = z.strictObject({
+  path: z.string().min(1).optional(),
+});
+export type WorkspaceChooseResponse = z.infer<typeof workspaceChooseResponseSchema>;
 
 /* ---------------------------------------------------------------------- record */
 
@@ -809,6 +864,11 @@ export const IPC_INVOKE_CHANNELS = {
     response: sessionViewSchema,
   },
   'lingyi:goal:submit': { request: goalSubmitRequestSchema, response: goalAcceptanceSchema },
+  'lingyi:workspace:check': {
+    request: workspaceCheckRequestSchema,
+    response: workspaceCheckResponseSchema,
+  },
+  'lingyi:workspace:choose': { request: emptyRequest, response: workspaceChooseResponseSchema },
   'lingyi:record:start': { request: recordStartRequestSchema, response: recordStartResponseSchema },
   'lingyi:record:stop': { request: recordStopRequestSchema, response: recordStopResponseSchema },
   'lingyi:record:status': {

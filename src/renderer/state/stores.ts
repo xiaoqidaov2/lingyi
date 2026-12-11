@@ -140,6 +140,8 @@ export type RunViewState = {
   runId: string;
   mode: RunMode | undefined;
   workflowRef: WorkflowRef | undefined;
+  /** work only: root reported by `run.started.workspace`. */
+  workspaceRoot: string | undefined;
   phase: RunState;
   barIndex: number;
   /** 已连续应用的最大 seq；0 表示尚无事件，事件 seq 从 1 开始。 */
@@ -208,6 +210,7 @@ export type RunCardView = {
   phase: RunState;
   barIndex: number;
   mode: RunMode | undefined;
+  workspaceRoot: string | undefined;
   workflowLabel: string | undefined;
   stream: StreamState;
   startedAt: string | undefined;
@@ -263,6 +266,7 @@ export function deriveRunCard(run: RunViewState): RunCardView {
     phase: run.phase,
     barIndex: run.barIndex,
     mode: run.mode,
+    workspaceRoot: run.workspaceRoot,
     workflowLabel,
     stream: run.stream,
     startedAt: run.startedAt,
@@ -288,8 +292,10 @@ export function deriveRunCard(run: RunViewState): RunCardView {
       recovery.pendingSideEffects.length === 0 &&
       !recovery.rebuilding,
     canConfirmSideEffect: status === 'pending_side_effect',
-    canRerun: terminal,
-    canGenerateRepair: status === 'failed',
+    // work traces carry no frames or goal assertions and never compile into a
+    // Candidate; offering rerun/repair there would be a dead button.
+    canRerun: terminal && run.mode !== 'work',
+    canGenerateRepair: status === 'failed' && run.mode !== 'work',
     canExportDiagnostics: terminal,
   };
 }
@@ -440,6 +446,7 @@ export function initialRunView(runId: string): RunViewState {
     runId,
     mode: undefined,
     workflowRef: undefined,
+    workspaceRoot: undefined,
     phase: 'Idle',
     barIndex: -1,
     lastSeq: 0,

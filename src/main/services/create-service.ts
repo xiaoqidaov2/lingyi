@@ -12,8 +12,13 @@ export function createGuiService(options: {
   demo: boolean;
   sink: EventSink;
   dataRoot: string;
+  /** Native folder picker; only the real service uses it. */
+  chooseWorkspace?: () => Promise<string | undefined>;
 }): GuiService {
-  return options.demo
-    ? new DemoGuiService(options.sink)
-    : new RealGuiService({ sink: options.sink, dataRoot: options.dataRoot });
+  if (options.demo) return new DemoGuiService(options.sink);
+  return new RealGuiService({
+    sink: options.sink,
+    dataRoot: options.dataRoot,
+    ...(options.chooseWorkspace === undefined ? {} : { chooseWorkspace: options.chooseWorkspace }),
+  });
 }

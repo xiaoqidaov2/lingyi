@@ -1327,6 +1327,75 @@
   color: var(--text-2);
 }
 
+/* ------------------------------------------------------- workspace picker */
+
+.workspace-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: var(--r-input);
+  padding: var(--sp-8) var(--sp-10);
+}
+
+.workspace-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-8);
+}
+
+.workspace-field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+}
+
+.workspace-field input {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-input);
+  background: var(--surface);
+  padding: 6px 10px;
+  font-size: var(--fs-body-sm);
+  color: var(--text-1);
+}
+
+.workspace-field input:focus-visible {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px #0e7c6b1f;
+}
+
+.workspace-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.workspace-status[data-tone="ready"] {
+  color: var(--accent);
+}
+
+.workspace-status[data-tone="error"] {
+  color: var(--red);
+}
+
+.workspace-hint {
+  margin-left: auto;
+  color: var(--text-3);
+}
+
+.empty-hint {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
 /* ----------------------------------------------------- workflow picker */
 
 .workflow-picker {

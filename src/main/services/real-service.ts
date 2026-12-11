@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { access, mkdir, readFile } from 'node:fs/promises';
+import { existsSync, type Stats } from 'node:fs';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -10,16 +10,18 @@ import {
   type CliModelOptions,
   type RunConfig as CompositionRunConfig,
   createCliPorts,
+  createWorkPorts,
   gameProfileRefOf,
   type RecognitionSummary,
   type RecognizerChoice,
   readGameProfile,
   runComposition,
+  runWorkComposition,
   runWorkflowReplayComposition,
 } from '../../cli/composition.js';
 import { candidateSchema, type WorkflowCandidate } from '../../contracts/candidate.js';
 import type { CandidateRecord } from '../../contracts/candidate-record.js';
-import type { TerminalState } from '../../contracts/common.js';
+import type { RunMode, TerminalState } from '../../contracts/common.js';
 import type {
   DevicePort,
   Frame,
@@ -50,8 +52,10 @@ import type {
   SessionView,
   StopReceipt,
   StoredSchedule,
+  WorkspaceCheckResponse,
 } from '../../contracts/ipc.js';
 import { authorizationDecisionSchema } from '../../contracts/ipc.js';
+import type { HistoryLayer } from '../../contracts/model.js';
 import type {
   BudgetPolicy,
   BudgetSnapshot,
@@ -61,8 +65,9 @@ import type {
   RunProgress,
   RunRequest,
   RunState,
+  WorkspaceContext,
 } from '../../contracts/run.js';
-import { runRequestSchema } from '../../contracts/run.js';
+import { runRequestSchema, workspaceContextSchema } from '../../contracts/run.js';
 import type { Assertion, Workflow, WorkflowRef, WorkflowStep } from '../../contracts/workflow.js';
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
 import { LocalLogReader } from '../../core/logs/log-reader.js';
@@ -83,6 +88,7 @@ import {
   type ScheduleJob,
   Scheduler,
 } from '../../core/scheduler/scheduler.js';
+import { deriveHistoryLayer } from '../../core/session/history.js';
 import type { AssetSummary as StoredAssetSummary } from '../../core/store/asset-store.js';
 import { AssetStore } from '../../core/store/asset-store.js';
 import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
@@ -201,6 +207,76 @@ function resolveFrom(base: string, value: string): string {
   return path.isAbsolute(value) ? value : path.resolve(base, value);
 }
 
+type GuiConfigCommon = {
+  readonly dataRoot: string;
+  readonly allowRoots: readonly string[];
+  readonly hostIntegrity: IntegrityLevel;
+  readonly budget: BudgetPolicy;
+  readonly model: CliModelOptions;
+  readonly foreground: boolean;
+};
+
+/** Fields shared by window and work runs; `work` never needs a game profile. */
+function parseGuiConfigCommon(
+  raw: Record<string, unknown>,
+  dataRoot: string,
+  defaultBudget: BudgetPolicy = DEFAULT_BUDGET,
+): GuiConfigCommon {
+  const base = dataRoot;
+  const allowRoots = optionalStringArray(raw, 'allowRoots').map((root) => resolveFrom(base, root));
+
+  const hostIntegrityRaw = optionalString(raw, 'hostIntegrity') ?? 'medium';
+  const hostIntegrity = INTEGRITY_LEVELS.find((level) => level === hostIntegrityRaw);
+  if (hostIntegrity === undefined) {
+    throw configFieldError(
+      'hostIntegrity',
+      `hostIntegrity 必须是 ${INTEGRITY_LEVELS.join('|')} 之一`,
+    );
+  }
+
+  const budgetRaw = raw.budget;
+  const budgetSource = isRecord(budgetRaw) ? budgetRaw : {};
+  const positive = (key: keyof BudgetPolicy, fallback: number): number => {
+    const value = budgetSource[key];
+    if (value === undefined) return fallback;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      throw configFieldError(`budget.${key}`, `budget.${key} 必须是正整数`);
+    }
+    return value;
+  };
+  const budget: BudgetPolicy = {
+    maxSteps: positive('maxSteps', defaultBudget.maxSteps),
+    maxDurationMs: positive('maxDurationMs', defaultBudget.maxDurationMs),
+    maxTokens: positive('maxTokens', defaultBudget.maxTokens),
+  };
+
+  const modelRaw = raw.model;
+  const modelSource = isRecord(modelRaw) ? modelRaw : {};
+  const model: CliModelOptions = {
+    ...(optionalString(modelSource, 'baseUrl') === undefined
+      ? {}
+      : { baseUrl: optionalString(modelSource, 'baseUrl') as string }),
+    ...(optionalString(modelSource, 'endpointId') === undefined
+      ? {}
+      : { endpointId: optionalString(modelSource, 'endpointId') as string }),
+    ...(optionalString(modelSource, 'modelId') === undefined
+      ? {}
+      : { modelId: optionalString(modelSource, 'modelId') as string }),
+    ...(optionalString(modelSource, 'apiKeyFile') === undefined
+      ? {}
+      : { apiKeyFile: resolveFrom(base, optionalString(modelSource, 'apiKeyFile') as string) }),
+  };
+
+  return {
+    dataRoot,
+    allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
+    hostIntegrity,
+    budget,
+    model,
+    foreground: raw.foreground === true,
+  };
+}
+
 /**
  * 校验并解析运行配置对象（不含文件读取），供 `loadGuiRuntimeConfig` 与首启配置界面共用。
  *
@@ -218,16 +294,6 @@ export async function parseGuiRuntimeConfig(
   const base = dataRoot;
   const executable = resolveFrom(base, requireString(raw, 'executable'));
   const gameProfilePath = resolveFrom(base, requireString(raw, 'gameProfilePath'));
-  const allowRoots = optionalStringArray(raw, 'allowRoots').map((root) => resolveFrom(base, root));
-
-  const hostIntegrityRaw = optionalString(raw, 'hostIntegrity') ?? 'medium';
-  const hostIntegrity = INTEGRITY_LEVELS.find((level) => level === hostIntegrityRaw);
-  if (hostIntegrity === undefined) {
-    throw configFieldError(
-      'hostIntegrity',
-      `hostIntegrity 必须是 ${INTEGRITY_LEVELS.join('|')} 之一`,
-    );
-  }
 
   const recognizerRaw = raw.recognizer;
   let recognizer: RecognizerChoice;
@@ -259,39 +325,7 @@ export async function parseGuiRuntimeConfig(
     return parsed.data;
   });
 
-  const budgetRaw = raw.budget;
-  const budgetSource = isRecord(budgetRaw) ? budgetRaw : {};
-  const positive = (key: keyof BudgetPolicy, fallback: number): number => {
-    const value = budgetSource[key];
-    if (value === undefined) return fallback;
-    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-      throw configFieldError(`budget.${key}`, `budget.${key} 必须是正整数`);
-    }
-    return value;
-  };
-  const budget: BudgetPolicy = {
-    maxSteps: positive('maxSteps', DEFAULT_BUDGET.maxSteps),
-    maxDurationMs: positive('maxDurationMs', DEFAULT_BUDGET.maxDurationMs),
-    maxTokens: positive('maxTokens', DEFAULT_BUDGET.maxTokens),
-  };
-
-  const modelRaw = raw.model;
-  const modelSource = isRecord(modelRaw) ? modelRaw : {};
-  const model: CliModelOptions = {
-    ...(optionalString(modelSource, 'baseUrl') === undefined
-      ? {}
-      : { baseUrl: optionalString(modelSource, 'baseUrl') as string }),
-    ...(optionalString(modelSource, 'endpointId') === undefined
-      ? {}
-      : { endpointId: optionalString(modelSource, 'endpointId') as string }),
-    ...(optionalString(modelSource, 'modelId') === undefined
-      ? {}
-      : { modelId: optionalString(modelSource, 'modelId') as string }),
-    ...(optionalString(modelSource, 'apiKeyFile') === undefined
-      ? {}
-      : { apiKeyFile: resolveFrom(base, optionalString(modelSource, 'apiKeyFile') as string) }),
-  };
-
+  const common = parseGuiConfigCommon(raw, dataRoot);
   let profile: GameProfile;
   try {
     profile = await readGameProfile(gameProfilePath);
@@ -302,7 +336,6 @@ export async function parseGuiRuntimeConfig(
       { cause, detail: 'gameProfilePath' },
     );
   }
-  const foreground = raw.foreground === true;
   const settleRaw = raw.settleMs;
   const settleMs =
     settleRaw === undefined
@@ -314,23 +347,57 @@ export async function parseGuiRuntimeConfig(
           })();
 
   return {
-    dataRoot,
+    ...common,
     executable,
     executableArgs: optionalStringArray(raw, 'executableArgs'),
     gameProfilePath,
-    allowRoots: allowRoots.length > 0 ? allowRoots : [dataRoot],
-    hostIntegrity,
     recognizer,
     taskGoalType: optionalString(raw, 'taskGoalType') ?? 'custom',
     goalAssertions,
-    model,
-    budget,
-    foreground,
     settleMs,
     profile,
     gameProfileRef: gameProfileRefOf(profile),
     probeTargets: profile.probeTargets ?? [],
   };
+}
+
+/**
+ * `work` 运行只需要模型、预算与允许根：没有 executable、游戏档案或目标断言也能启动
+ * （PRD LY-24）。配置文件缺省时用 work 默认预算；存在时只校验 work 用到的字段，
+ * 不因为窗口字段缺失而拒绝。
+ */
+export type GuiWorkConfig = GuiConfigCommon;
+
+const DEFAULT_WORK_BUDGET: BudgetPolicy = {
+  maxSteps: 20,
+  maxDurationMs: 1_800_000,
+  maxTokens: 400_000,
+};
+
+export async function loadGuiWorkConfig(dataRoot: string): Promise<GuiWorkConfig> {
+  let text: string;
+  try {
+    text = await readFile(path.join(dataRoot, RUNTIME_CONFIG_FILE), 'utf8');
+  } catch (cause) {
+    if (isErrnoCode(cause, 'ENOENT')) {
+      return parseGuiConfigCommon({}, dataRoot, DEFAULT_WORK_BUDGET);
+    }
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, '读取 gui-runtime.json 失败', {
+      cause,
+      detail: '<root>',
+    });
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (cause) {
+    throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'gui-runtime.json 不是合法 JSON', {
+      cause,
+      detail: '<root>',
+    });
+  }
+  if (!isRecord(raw)) throw configFieldError('<root>', '必须是对象');
+  return parseGuiConfigCommon(raw, dataRoot, DEFAULT_WORK_BUDGET);
 }
 
 /** 读文件并委托 `parseGuiRuntimeConfig`；缺文件保留可操作的「未接线」文案。 */
@@ -357,6 +424,35 @@ export async function loadGuiRuntimeConfig(dataRoot: string): Promise<GuiRuntime
     });
   }
   return parseGuiRuntimeConfig(raw, dataRoot);
+}
+
+/**
+ * Work folder precheck used by both the UI and `submitGoal`. It answers with the
+ * same facts the loop's `FilesystemWorkspaceProbe` will enforce; it only checks
+ * existence, directory-ness and writability, never writes into the folder.
+ */
+export async function checkWorkspacePath(input: string): Promise<WorkspaceCheckResponse> {
+  if (!path.isAbsolute(input)) return { ok: false, reason: 'not_absolute' };
+  let resolved: string;
+  try {
+    resolved = await realpath(path.resolve(input));
+  } catch {
+    return { ok: false, reason: 'missing' };
+  }
+  let info: Stats;
+  try {
+    info = await stat(resolved);
+  } catch {
+    return { ok: false, reason: 'missing' };
+  }
+  if (!info.isDirectory()) return { ok: false, reason: 'not_directory' };
+  // The run's FilesystemWorkspaceProbe proves writability the same way: create
+  // a temp directory and remove it. `access(W_OK)` is unreliable for Windows
+  // ACLs, so the check must exercise the write itself.
+  const probeDir = await mkdtemp(path.join(resolved, '.lingyi-probe-')).catch(() => undefined);
+  if (probeDir === undefined) return { ok: false, reason: 'not_writable' };
+  await rm(probeDir, { recursive: true, force: true }).catch(() => undefined);
+  return { ok: true, path: resolved };
 }
 
 /**
@@ -427,7 +523,8 @@ export type StoredRunExtras = {
   readonly sessionId: string;
   readonly mode: SessionSummary['mode'];
   readonly startedAt: string;
-  readonly gameProfileRef: GameProfileRef;
+  /** Window modes only; a `work` run carries its workspace in `run.started`. */
+  readonly gameProfileRef?: GameProfileRef;
   /** 本 run 的目标原文；恢复时用它重建请求，避免从会话项猜错（Issue #40）。 */
   goalText?: string;
   /** 恢复运行时续接的 Trace 序号（Issue #40）。 */
@@ -606,11 +703,16 @@ class GuiAuthorizationGate implements AuthorizationGate {
 export type GuiRunExecutorArgs = {
   readonly runId: string;
   readonly sessionId: string;
+  readonly mode: RunMode;
   readonly goalText: string;
   readonly taskGoalType: string;
   readonly goalAssertions: readonly Assertion[];
   readonly budget: BudgetPolicy;
-  readonly config: GuiRuntimeConfig;
+  readonly config: GuiRuntimeConfig | GuiWorkConfig;
+  /** `work` only: built by the service from the chosen folder. */
+  readonly workspace?: WorkspaceContext;
+  /** `work` only: completed rounds of the same session. */
+  readonly history?: HistoryLayer;
   readonly events: LoopEventSink;
   readonly authorization: AuthorizationGate;
   readonly clock: Clock;
@@ -690,6 +792,9 @@ export type GuiRunExecutorDeps = {
   readonly run?: typeof runComposition;
   /** 测试注入复跑执行体；缺省 `runWorkflowReplayComposition`。 */
   readonly runRerun?: typeof runWorkflowReplayComposition;
+  /** 测试注入 work 端口装配与执行体；缺省真实宿主与模型。 */
+  readonly createWorkPorts?: typeof createWorkPorts;
+  readonly runWork?: typeof runWorkComposition;
 };
 
 /**
@@ -701,29 +806,84 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
   const createPorts = deps.createPorts ?? createCliPorts;
   const run = deps.run ?? runComposition;
   const runRerun = deps.runRerun ?? runWorkflowReplayComposition;
+  const createWork = deps.createWorkPorts ?? createWorkPorts;
+  const runWork = deps.runWork ?? runWorkComposition;
   return async (args) => {
+    if (args.mode === 'work') {
+      const workspace = args.workspace;
+      if (workspace === undefined) {
+        throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, 'work 运行缺少工作区上下文');
+      }
+      // No device, no recognizer, no window: work only wires the host and model.
+      const created = await createWork({
+        dataRoot: args.config.dataRoot,
+        allowRoots: [...workspace.allowedRoots],
+        allowedExecutables: [],
+        model: {
+          ...(args.config.model.baseUrl === undefined
+            ? {}
+            : { baseUrl: args.config.model.baseUrl }),
+          ...(args.config.model.apiKeyFile === undefined
+            ? {}
+            : { apiKeyFile: args.config.model.apiKeyFile }),
+          ...(args.config.model.endpointId === undefined
+            ? {}
+            : { endpointId: args.config.model.endpointId }),
+          modelId: args.config.model.modelId ?? 'auto',
+        },
+        events: args.events,
+        clock: args.clock,
+        unattended: false,
+        foreground: args.config.foreground,
+        authorization: args.authorization,
+      });
+      const outcome = await runWork({
+        config: {
+          dataRoot: args.config.dataRoot,
+          workspaceRoot: workspace.root,
+          allowedRoots: [...workspace.allowedRoots],
+          goal: args.goalText,
+          sessionId: args.sessionId,
+          runId: args.runId,
+          budget: args.budget,
+          modelProfileId: created.ports.model.profile.id,
+          ...(args.history === undefined ? {} : { history: args.history }),
+        },
+        ports: created.ports,
+        signal: args.signal,
+        ...(args.control === undefined ? {} : { control: args.control }),
+      });
+      return { result: outcome.result, tracePath: outcome.tracePath };
+    }
+
+    const windowConfig = args.config;
+    if (!('executable' in windowConfig)) {
+      throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '窗口运行缺少 gui-runtime.json 配置');
+    }
     const ports = await createPorts({
-      dataRoot: args.config.dataRoot,
-      allowRoots: args.config.allowRoots,
-      executable: args.config.executable,
+      dataRoot: windowConfig.dataRoot,
+      allowRoots: windowConfig.allowRoots,
+      executable: windowConfig.executable,
       model: {
-        ...(args.config.model.baseUrl === undefined ? {} : { baseUrl: args.config.model.baseUrl }),
-        ...(args.config.model.apiKeyFile === undefined
+        ...(windowConfig.model.baseUrl === undefined
           ? {}
-          : { apiKeyFile: args.config.model.apiKeyFile }),
-        ...(args.config.model.endpointId === undefined
+          : { baseUrl: windowConfig.model.baseUrl }),
+        ...(windowConfig.model.apiKeyFile === undefined
           ? {}
-          : { endpointId: args.config.model.endpointId }),
-        modelId: args.config.model.modelId ?? 'auto',
+          : { apiKeyFile: windowConfig.model.apiKeyFile }),
+        ...(windowConfig.model.endpointId === undefined
+          ? {}
+          : { endpointId: windowConfig.model.endpointId }),
+        modelId: windowConfig.model.modelId ?? 'auto',
       },
       events: args.events,
       clock: args.clock,
       unattended: false,
-      hostIntegrity: args.config.hostIntegrity,
-      probeTargets: args.config.probeTargets,
-      gameProfileRef: args.config.gameProfileRef,
-      recognizer: args.config.recognizer,
-      foreground: args.config.foreground,
+      hostIntegrity: windowConfig.hostIntegrity,
+      probeTargets: windowConfig.probeTargets,
+      gameProfileRef: windowConfig.gameProfileRef,
+      recognizer: windowConfig.recognizer,
+      foreground: windowConfig.foreground,
     });
 
     try {
@@ -732,9 +892,9 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
       assertGuiRecognitionReady(ports.recognition);
 
       const config: CompositionRunConfig = {
-        dataRoot: args.config.dataRoot,
-        allowRoots: args.config.allowRoots,
-        gameProfileRef: args.config.gameProfileRef,
+        dataRoot: windowConfig.dataRoot,
+        allowRoots: windowConfig.allowRoots,
+        gameProfileRef: windowConfig.gameProfileRef,
         goal: { text: args.goalText, taskGoalType: args.taskGoalType },
         goalAssertions: args.goalAssertions,
         budget: args.budget,
@@ -742,8 +902,8 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
         runId: args.runId,
         ...(args.resume === undefined ? {} : { resume: true }),
         modelProfileId: ports.ports.model.profile.id,
-        ...(args.config.settleMs === undefined ? {} : { settleMs: args.config.settleMs }),
-        ...(args.config.foreground
+        ...(windowConfig.settleMs === undefined ? {} : { settleMs: windowConfig.settleMs }),
+        ...(windowConfig.foreground
           ? {
               foregroundConsent: {
                 grantedAt: new Date(args.clock.now()).toISOString(),
@@ -753,8 +913,8 @@ export function createGuiRunExecutor(deps: GuiRunExecutorDeps = {}): GuiRunExecu
           : {}),
       };
       const launch = {
-        executable: args.config.executable,
-        ...(args.config.executableArgs.length === 0 ? {} : { args: args.config.executableArgs }),
+        executable: windowConfig.executable,
+        ...(windowConfig.executableArgs.length === 0 ? {} : { args: windowConfig.executableArgs }),
       };
       const sharedPorts = {
         ...ports.ports,
@@ -798,7 +958,12 @@ type ActiveRun = {
   readonly runId: string;
   readonly sessionId: string;
   readonly startedAt: string;
-  readonly config: GuiRuntimeConfig;
+  readonly mode: RunMode;
+  readonly config: GuiRuntimeConfig | GuiWorkConfig;
+  /** `work` only: the composition root built it from the chosen folder. */
+  readonly workspace?: WorkspaceContext;
+  /** `work` only: completed rounds of the same session, for the model port. */
+  readonly history?: HistoryLayer;
   readonly goalText: string;
   readonly goalAssertions: readonly Assertion[];
   readonly budget: BudgetPolicy;
@@ -834,6 +999,8 @@ export type RealGuiServiceOptions = {
   readonly executor?: GuiRunExecutor;
   /** 测试注入配置；缺省时从 `<dataRoot>/gui-runtime.json` 读取。 */
   readonly runtimeConfig?: GuiRuntimeConfig;
+  /** 原生文件夹选择器由主进程注入；缺省表示没有对话框（返回取消）。 */
+  readonly chooseWorkspace?: () => Promise<string | undefined>;
   /** 测试注入 Workflow 解析；缺省从本地资产库读取已发布版本。 */
   readonly resolveWorkflow?: (ref: WorkflowRef) => Promise<Workflow>;
   readonly recording?: GuiRecordingSeams;
@@ -922,6 +1089,8 @@ export class RealGuiService implements GuiService {
   private readonly stopReceipts = new Map<string, StopReceipt>();
   private configPromise: Promise<GuiRuntimeConfig> | undefined;
   private injectedConfig: GuiRuntimeConfig | undefined;
+  private workConfigPromise: Promise<GuiWorkConfig> | undefined;
+  private readonly chooseWorkspaceDialog: (() => Promise<string | undefined>) | undefined;
   private device: DevicePortLike | undefined;
   private readonly injectedDevice: DevicePortLike | undefined;
   private query: Win32Query | undefined;
@@ -945,6 +1114,7 @@ export class RealGuiService implements GuiService {
     this.executor = options.executor ?? defaultGuiRunExecutor;
     this.injectedDevice = options.device;
     this.injectedConfig = options.runtimeConfig;
+    this.chooseWorkspaceDialog = options.chooseWorkspace;
     this.resolveWorkflowOverride = options.resolveWorkflow;
     this.recordingSeams = options.recording ?? {};
     this.sessionsFile = path.join(this.dataRoot, 'gui', 'sessions.json');
@@ -1075,9 +1245,25 @@ export class RealGuiService implements GuiService {
         ...(payload.workflowRef === undefined ? {} : { workflowRef: payload.workflowRef }),
         ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
         ...(payload.budget === undefined ? {} : { budget: payload.budget }),
+        ...(payload.workspaceRoot === undefined ? {} : { workspaceRoot: payload.workspaceRoot }),
       }),
     );
     return started.acceptance;
+  }
+
+  checkWorkspace(
+    payload: InvokeRequestOf<'lingyi:workspace:check'>,
+  ): Promise<WorkspaceCheckResponse> {
+    return checkWorkspacePath(payload.path);
+  }
+
+  async chooseWorkspace(
+    _payload: InvokeRequestOf<'lingyi:workspace:choose'>,
+  ): Promise<InvokeResponseOf<'lingyi:workspace:choose'>> {
+    const choose = this.chooseWorkspaceDialog;
+    if (choose === undefined) return {};
+    const chosen = await choose();
+    return chosen === undefined ? {} : { path: chosen };
   }
 
   /* -------------------------------------------------------------------- record */
@@ -1383,14 +1569,16 @@ export class RealGuiService implements GuiService {
     readonly workflowRef?: WorkflowRef;
     readonly sessionId?: string;
     readonly budget?: BudgetPolicy;
+    /** `work` only: the folder the user chose in the composer. */
+    readonly workspaceRoot?: string;
     readonly runId?: string;
     /** 从该 checkpoint 重建；会话与运行记录必须已经存在（Issue #40）。 */
     readonly resume?: RunCheckpoint;
   }): Promise<{ acceptance: GoalAcceptance; done: Promise<LoopResult> }> {
-    if (input.mode !== 'explore' && input.mode !== 'rerun') {
+    if (input.mode !== 'explore' && input.mode !== 'rerun' && input.mode !== 'work') {
       throw new LingyiError(
         ERROR.CONTRACT_PARAM_INVALID,
-        '未接线：仅 explore/rerun 进入运行循环；录制请用 record:start',
+        '未接线：仅 explore/rerun/work 进入运行循环；录制请用 record:start',
         { detail: 'unwired' },
       );
     }
@@ -1403,18 +1591,55 @@ export class RealGuiService implements GuiService {
         '从 checkpoint 重建需要原 runId 与 sessionId',
       );
     }
+
+    // The folder is checked before any session/run record exists: a rejected
+    // workspace must not leave a phantom round in the conversation.
+    let workspace: WorkspaceContext | undefined;
+    if (input.mode === 'work') {
+      if (input.workspaceRoot === undefined) {
+        throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'work 需要选择工作区', {
+          detail: 'workspaceRoot',
+        });
+      }
+      const checked = await checkWorkspacePath(input.workspaceRoot);
+      if (!checked.ok || checked.path === undefined) {
+        throw new LingyiError(
+          ERROR.ENVIRONMENT_UNSUPPORTED,
+          `工作区不可用：${checked.reason ?? 'unknown'}`,
+          { detail: 'workspace_unavailable' },
+        );
+      }
+      workspace = workspaceContextSchema.parse({
+        root: checked.path,
+        cwd: checked.path,
+        allowedRoots: [checked.path],
+      });
+    }
+
     const rerun =
       input.mode === 'rerun'
         ? await this.requireRerunWorkflow(input.resume?.workflowRef ?? input.workflowRef)
         : undefined;
 
     const sessions = await this.loadSessions();
-    const config = await this.configOrThrow();
+    let config: GuiRuntimeConfig | GuiWorkConfig;
+    let windowConfig: GuiRuntimeConfig | undefined;
+    if (input.mode === 'work') {
+      config = await this.workConfigOrLoad();
+    } else {
+      windowConfig = await this.configOrThrow();
+      config = windowConfig;
+    }
     const sequence = ++this.runSequence;
     const session: StoredSession =
       input.sessionId === undefined
         ? this.newSession(input.text, input.mode, sequence)
         : this.mustSessionIn(sessions, input.sessionId);
+
+    const history =
+      input.mode === 'work' && input.resume === undefined
+        ? await deriveHistoryLayer({ session })
+        : undefined;
 
     const runId = input.runId ?? `run-${this.clock.now().toString(36)}-${sequence}`;
     const messageId = `msg-${this.clock.now().toString(36)}-${sequence}`;
@@ -1426,7 +1651,11 @@ export class RealGuiService implements GuiService {
     const budget = input.budget ?? (rerun === undefined ? config.budget : DEFAULT_RERUN_BUDGET);
     const goalText = rerun === undefined ? input.text : rerun.workflow.name;
     const goalAssertions =
-      rerun === undefined ? config.goalAssertions : rerun.workflow.goalAssertions;
+      input.mode === 'work'
+        ? []
+        : rerun === undefined
+          ? (windowConfig as GuiRuntimeConfig).goalAssertions
+          : rerun.workflow.goalAssertions;
     const item: ConversationItem = {
       kind: 'user_goal',
       itemId: messageId,
@@ -1456,36 +1685,58 @@ export class RealGuiService implements GuiService {
 
     // 控制器只拿这份请求做类型与范围检查；真正的请求由组合根在绑定完成后重建，
     // 并带上真实 windowBindingId（TRD §7.1：绑定只来自组合根）。复跑的请求由
-    // Workflow 自己构建，goal 断言不取自 explore 的运行配置。
-    const request =
-      rerun === undefined
-        ? runRequestSchema.parse({
-            schemaVersion: 1,
-            sessionId: session.sessionId,
-            mode: input.mode,
-            goal: { text: input.text, taskGoalType: config.taskGoalType },
-            gameProfileRef: config.gameProfileRef,
-            windowBindingId: 'gui-pending-binding',
-            params: {},
-            goalAssertions: [...config.goalAssertions],
-            authorizationRefs: [],
-            budget,
-            modelProfileId: 'gui-runtime',
-          })
-        : buildRerunRequest({
-            workflow: rerun.workflow,
-            workflowRef: rerun.workflowRef,
-            sessionId: session.sessionId,
-            windowBindingId: 'gui-pending-binding',
-            gameProfileRef: config.gameProfileRef,
-            budget,
-          });
+    // Workflow 自己构建，goal 断言不取自 explore 的运行配置。work 请求没有窗口、
+    // 档案与断言，工作区由执行器在组合根里装配（TRD §3.9A）。
+    let request: RunRequest;
+    if (input.mode === 'work') {
+      request = runRequestSchema.parse({
+        schemaVersion: 1,
+        sessionId: session.sessionId,
+        mode: 'work',
+        goal: { text: input.text, taskGoalType: 'work' },
+        params: {},
+        authorizationRefs: [],
+        budget,
+        modelProfileId: 'gui-runtime',
+      });
+    } else {
+      const window = windowConfig;
+      if (window === undefined) {
+        throw new LingyiError(ERROR.IPC_INTERNAL_ERROR, '窗口运行缺少 gui-runtime.json');
+      }
+      request =
+        rerun === undefined
+          ? runRequestSchema.parse({
+              schemaVersion: 1,
+              sessionId: session.sessionId,
+              mode: input.mode,
+              goal: { text: input.text, taskGoalType: window.taskGoalType },
+              gameProfileRef: window.gameProfileRef,
+              windowBindingId: 'gui-pending-binding',
+              params: {},
+              goalAssertions: [...window.goalAssertions],
+              authorizationRefs: [],
+              budget,
+              modelProfileId: 'gui-runtime',
+            })
+          : buildRerunRequest({
+              workflow: rerun.workflow,
+              workflowRef: rerun.workflowRef,
+              sessionId: session.sessionId,
+              windowBindingId: 'gui-pending-binding',
+              gameProfileRef: window.gameProfileRef,
+              budget,
+            });
+    }
 
     const active: ActiveRun = {
       runId,
       sessionId: session.sessionId,
       startedAt,
+      mode: input.mode,
       config,
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(history === undefined ? {} : { history }),
       goalText,
       goalAssertions,
       budget,
@@ -1511,7 +1762,9 @@ export class RealGuiService implements GuiService {
                 sessionId: session.sessionId,
                 mode: input.mode,
                 startedAt,
-                gameProfileRef: config.gameProfileRef,
+                ...(windowConfig === undefined
+                  ? {}
+                  : { gameProfileRef: windowConfig.gameProfileRef }),
                 goalText,
               },
             },
@@ -1527,7 +1780,9 @@ export class RealGuiService implements GuiService {
                   sessionId: session.sessionId,
                   mode: input.mode,
                   startedAt,
-                  gameProfileRef: config.gameProfileRef,
+                  ...(windowConfig === undefined
+                    ? {}
+                    : { gameProfileRef: windowConfig.gameProfileRef }),
                 }),
                 resumedFrom: input.resume.traceSeq,
               },
@@ -1598,11 +1853,19 @@ export class RealGuiService implements GuiService {
     const outcome = await this.executor({
       runId: args.runId,
       sessionId: active.sessionId,
+      mode: active.mode,
       goalText: active.goalText,
-      taskGoalType: active.rerun === undefined ? active.config.taskGoalType : 'workflow_rerun',
+      taskGoalType:
+        active.mode === 'work'
+          ? 'work'
+          : active.rerun === undefined
+            ? (active.config as GuiRuntimeConfig).taskGoalType
+            : 'workflow_rerun',
       goalAssertions: active.goalAssertions,
       budget: active.budget,
       config: active.config,
+      ...(active.workspace === undefined ? {} : { workspace: active.workspace }),
+      ...(active.history === undefined ? {} : { history: active.history }),
       ...(active.rerun === undefined ? {} : { rerun: active.rerun }),
       ...(active.resume === undefined ? {} : { resume: active.resume }),
       events: {
@@ -1685,13 +1948,17 @@ export class RealGuiService implements GuiService {
     }
 
     const steps = this.stepCounts(payload.runId, extras.terminated.steps);
+    const runRecord = session.runs.find((entry) => entry.runId === payload.runId);
     const report = {
       schemaVersion: 2 as const,
       runId: payload.runId,
       sessionId: session.sessionId,
-      mode: session.mode,
+      // A session can hold rounds of several modes; the report describes the run.
+      mode: runRecord?.mode ?? session.mode,
       ...(started.event.workspace === undefined
-        ? { gameProfileRef: extras.gameProfileRef }
+        ? extras.gameProfileRef === undefined
+          ? {}
+          : { gameProfileRef: extras.gameProfileRef }
         : { workspace: started.event.workspace }),
       startedAt: extras.startedAt,
       endedAt: extras.terminated.endedAt,
@@ -2468,6 +2735,26 @@ export class RealGuiService implements GuiService {
     return this.configPromise;
   }
 
+  /**
+   * work uses the same file when present but never requires window fields; a
+   * missing file means work defaults, not the window "unwired" refusal.
+   */
+  private async workConfigOrLoad(): Promise<GuiWorkConfig> {
+    const injected = this.injectedConfig;
+    this.workConfigPromise ??=
+      injected === undefined
+        ? loadGuiWorkConfig(this.dataRoot)
+        : Promise.resolve({
+            dataRoot: injected.dataRoot,
+            allowRoots: injected.allowRoots,
+            hostIntegrity: injected.hostIntegrity,
+            budget: injected.budget,
+            model: injected.model,
+            foreground: injected.foreground,
+          });
+    return this.workConfigPromise;
+  }
+
   private async configOrNull(): Promise<GuiRuntimeConfig | null> {
     try {
       return await this.configOrThrow();
@@ -2870,9 +3157,11 @@ export class RealGuiService implements GuiService {
 
     const extras: StoredRunExtras = {
       sessionId: active.sessionId,
-      mode: session.mode,
+      mode: active.mode,
       startedAt: active.startedAt,
-      gameProfileRef: active.config.gameProfileRef,
+      ...(active.mode === 'work' || !('gameProfileRef' in active.config)
+        ? {}
+        : { gameProfileRef: active.config.gameProfileRef }),
       terminated: {
         terminal,
         ...(reason === undefined ? {} : { reason }),

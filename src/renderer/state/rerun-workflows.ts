@@ -51,17 +51,26 @@ export type GoalSubmitInput = {
   readonly mode: RunMode;
   readonly workflowRef?: WorkflowChoice;
   readonly budget?: BudgetPolicy;
+  /** work only: folder the service turns into the run's workspace fence. */
+  readonly workspaceRoot?: string;
+  /** Continue this session instead of starting a new one. */
+  readonly sessionId?: string;
 };
 
 /**
  * 提交载荷的唯一构造点：explore 带模型预算，rerun 带 workflowRef 且不套模型预算
- * （复跑花步数不花 token，预算由服务端按 Workflow 取默认）。
+ * （复跑花步数不花 token，预算由服务端按 Workflow 取默认）。work 带工作区路径；
+ * 它不进 `RunRequest`，由服务端组装成 `WorkspaceContext`。
  */
 export function buildGoalSubmitRequest(input: GoalSubmitInput): GoalSubmitRequest {
   return {
     text: input.text,
     mode: input.mode,
+    ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
     ...(input.mode === 'explore' && input.budget !== undefined ? { budget: input.budget } : {}),
+    ...(input.mode === 'work' && input.workspaceRoot !== undefined
+      ? { workspaceRoot: input.workspaceRoot }
+      : {}),
     ...(input.mode === 'rerun' && input.workflowRef !== undefined
       ? {
           workflowRef: {

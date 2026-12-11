@@ -29,6 +29,7 @@ export type ConversationProps = {
   expandedCards: Readonly<Record<string, boolean>>;
   empty: boolean;
   unbound: boolean;
+  mode: RunMode;
   streamNotice: string | undefined;
   /** 缺少 gui-runtime.json：空态给出可操作的配置入口。 */
   runtimeConfigMissing: boolean;
@@ -46,11 +47,15 @@ export function Conversation(props: ConversationProps): ReactNode {
             <Badge tone="accent">{T.modes.explore}</Badge>
             <Badge>{T.modes.record}</Badge>
             <Badge>{T.modes.rerun}</Badge>
+            <Badge tone="info">{T.modes.work}</Badge>
           </div>
           {props.unbound ? (
             <div className="banner" data-severity="warning" role="status">
               {T.empty.unbound}
             </div>
+          ) : null}
+          {props.mode === 'work' ? (
+            <p className="empty-hint">{T.empty.work}</p>
           ) : null}
           {props.runtimeConfigMissing ? (
             <div className="banner" data-severity="warning" role="status">

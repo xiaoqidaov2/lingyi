@@ -26,6 +26,9 @@ import type {
   SessionView,
   SettingsUpdate,
   SettingsView,
+  WorkspaceCheckReason,
+  WorkspaceCheckResponse,
+  WorkspaceChooseResponse,
 } from '../contracts/ipc.js';
 import type { WindowSummary } from '../contracts/device.js';
 import type { RunMode } from '../contracts/common.js';
@@ -45,6 +48,7 @@ import { RightRail } from './components/RightRail.js';
 import { SettingsSheet } from './components/SettingsSheet.js';
 import { WorkflowPicker } from './components/WorkflowPicker.js';
 import { WindowPicker } from './components/WindowPicker.js';
+import { WorkspacePicker } from './components/WorkspacePicker.js';
 import { errorText, fill, T } from './i18n/zh-CN.js';
 import { formatClock, formatCost } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
@@ -189,6 +193,24 @@ const INITIAL_LOGS_SHEET: LogsSheetState = {
 
 type SheetKind = 'assets' | 'versions' | 'logs' | 'settings';
 
+const WORKSPACE_KEY = 'lingyi.workspace';
+
+type WorkspaceState = {
+  path: string;
+  status: 'idle' | 'checking' | 'ready' | 'error';
+  reason: WorkspaceCheckReason | undefined;
+  message: string | undefined;
+};
+
+function savedWorkspacePath(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(WORKSPACE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export function App(): ReactNode {
   const state = useGuiStore((store) => store.app);
   const dispatch = useGuiStore((store) => store.dispatch);
@@ -196,6 +218,12 @@ export function App(): ReactNode {
   /** 已在途的 checkpoint 重建；按钮禁用之外再加一道去重，绝不重复发 resume。 */
   const rebuilds = useRef<Set<string>>(new Set());
   const [mode, setMode] = useState<RunMode>('explore');
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => ({
+    path: savedWorkspacePath(),
+    status: 'idle',
+    reason: undefined,
+    message: undefined,
+  }));
   const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
   const [workflows, setWorkflows] = useState<WorkflowListState>(INITIAL_WORKFLOWS);
   const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowChoice | undefined>(undefined);
@@ -246,6 +274,77 @@ export function App(): ReactNode {
   useEffect(() => {
     void refreshRuntimeConfig();
   }, [refreshRuntimeConfig]);
+
+  /** 工作区校验：主进程按运行期同一套围栏回答；失败是数据，不是异常。 */
+  const checkWorkspace = useCallback(
+    async (raw: string): Promise<void> => {
+      if (bridge === undefined) return;
+      const value = raw.trim();
+      if (value.length === 0) {
+        setWorkspace({
+          path: raw,
+          status: 'idle',
+          reason: undefined,
+          message: undefined,
+        });
+        return;
+      }
+      setWorkspace({ path: raw, status: 'checking', reason: undefined, message: undefined });
+      const result = await bridge.invoke('lingyi:workspace:check', { path: value });
+      if (!result.ok) {
+        setWorkspace({
+          path: raw,
+          status: 'error',
+          reason: undefined,
+          message: result.message,
+        });
+        return;
+      }
+      const checked = result.data as WorkspaceCheckResponse;
+      if (checked.ok && checked.path !== undefined) {
+        setWorkspace({ path: checked.path, status: 'ready', reason: undefined, message: undefined });
+        try {
+          window.localStorage.setItem(WORKSPACE_KEY, checked.path);
+        } catch {
+          // Storage can be disabled; the in-memory path still works this session.
+        }
+        return;
+      }
+      setWorkspace({
+        path: raw,
+        status: 'error',
+        reason: checked.reason,
+        message: undefined,
+      });
+    },
+    [bridge],
+  );
+
+  const chooseWorkspace = useCallback((): void => {
+    if (bridge === undefined) return;
+    void (async () => {
+      const chosen = await bridge.invoke('lingyi:workspace:choose', {});
+      if (!chosen.ok) {
+        dispatch({
+          kind: 'notice',
+          severity: 'error',
+          text: fill(T.notice.submitFailedWithCode, {
+            code: chosen.code,
+            message: chosen.message,
+          }),
+        });
+        return;
+      }
+      const picked = chosen.data as WorkspaceChooseResponse;
+      if (picked.path !== undefined) await checkWorkspace(picked.path);
+    })();
+  }, [bridge, checkWorkspace, dispatch]);
+
+  // Only the saved folder is checked on mount; later edits check on blur or submit.
+  useEffect(() => {
+    const saved = savedWorkspacePath();
+    if (saved.length > 0) void checkWorkspace(saved);
+  }, [checkWorkspace]);
 
   /** 复跑候选：先列 workflow，再用 `asset:versions` 补齐每个候选的权威哈希与状态。 */
   const loadWorkflows = useCallback((): void => {
@@ -298,8 +397,11 @@ export function App(): ReactNode {
     (next: RunMode): void => {
       setMode(next);
       if (next === 'rerun' && workflows.status !== 'ready') loadWorkflows();
+      if (next === 'work' && workspace.path.trim().length > 0 && workspace.status !== 'ready') {
+        void checkWorkspace(workspace.path);
+      }
     },
-    [loadWorkflows, workflows.status],
+    [checkWorkspace, loadWorkflows, workflows.status, workspace.path, workspace.status],
   );
 
   /** 左栏点击 Workflow：进入复跑模式并选中该已发布版本，不重新拉列表。 */
@@ -909,6 +1011,10 @@ export function App(): ReactNode {
 
   const submit = (text: string): void => {
     if (bridge === undefined) return;
+    if (mode === 'work' && workspace.status !== 'ready') {
+      dispatch({ kind: 'notice', severity: 'error', text: T.notice.workspaceRequired });
+      return;
+    }
     let goalText = text.trim();
     let workflowRef: WorkflowChoice | undefined;
     if (mode === 'rerun') {
@@ -922,6 +1028,11 @@ export function App(): ReactNode {
       }
     }
     if (goalText.length === 0) return;
+    // A work session continues in place so the next round sees the previous
+    // round's goal, conclusion and tool evidence; other modes keep the old
+    // one-session-per-goal behaviour.
+    const workSessionId =
+      mode === 'work' && session?.mode === 'work' ? session.sessionId : undefined;
     dispatch({ kind: 'draft', text: '' });
     void (async () => {
       const submitted = await bridge.invoke(
@@ -929,14 +1040,23 @@ export function App(): ReactNode {
         buildGoalSubmitRequest({
           text: goalText,
           mode,
-          ...(mode === 'explore' && snapshot.budget !== undefined
-            ? { budget: snapshot.budget.policy }
-            : {}),
+          ...(mode === 'work'
+            ? { workspaceRoot: workspace.path }
+            : mode === 'explore' && snapshot.budget !== undefined
+              ? { budget: snapshot.budget.policy }
+              : {}),
           ...(workflowRef === undefined ? {} : { workflowRef }),
+          ...(workSessionId === undefined ? {} : { sessionId: workSessionId }),
         }),
       );
       if (!submitted.ok) {
-        if (mode === 'explore') {
+        if (mode === 'work' && submitted.code === 'ENVIRONMENT_UNSUPPORTED') {
+          dispatch({
+            kind: 'notice',
+            severity: 'error',
+            text: T.notice.workspaceUnavailable,
+          });
+        } else if (mode === 'explore') {
           const configField =
             submitted.code === 'CONTRACT_PARAM_INVALID' ? submitted.detail : undefined;
           dispatch({
@@ -1262,7 +1382,9 @@ export function App(): ReactNode {
             {run?.startedAt === undefined ? null : `${T.titlebar.round} 3 · ${formatClock(run.startedAt)}`}
           </span>
           <span className="titlebar-spacer" />
-          {snapshot.capability?.binding === undefined ? (
+          {mode === 'work' ? (
+            <Badge tone="info">{T.rightRail.workMode}</Badge>
+          ) : snapshot.capability?.binding === undefined ? (
             <Button variant="primary" onClick={openWindowPicker}>
               {T.titlebar.chooseWindow}
             </Button>
@@ -1310,9 +1432,10 @@ export function App(): ReactNode {
           actions={actions}
           expandedCards={state.expanded}
           empty={state.gui.session.items.length === 0}
-          unbound={snapshot.capability?.binding === undefined}
+          unbound={mode !== 'work' && snapshot.capability?.binding === undefined}
+          mode={mode}
           streamNotice={state.streamNotice}
-          runtimeConfigMissing={runtimeConfig?.exists === false}
+          runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
           onOpenRuntimeConfig={openRuntimeConfig}
         />
 
@@ -1328,7 +1451,8 @@ export function App(): ReactNode {
           locked={running}
           running={running}
           recording={recording.status === 'active'}
-          unbound={snapshot.capability?.binding === undefined}
+          unbound={mode !== 'work' && snapshot.capability?.binding === undefined}
+          workReady={workspace.status === 'ready'}
           draft={state.gui.session.draft}
           onDraft={(text) => dispatch({ kind: 'draft', text })}
           onSubmit={running ? sendCorrection : submit}
@@ -1350,6 +1474,23 @@ export function App(): ReactNode {
                 onSelect={setSelectedWorkflow}
                 onRefresh={loadWorkflows}
               />
+            ) : mode === 'work' ? (
+              <WorkspacePicker
+                path={workspace.path}
+                status={workspace.status}
+                reason={workspace.reason}
+                message={workspace.message}
+                onPath={(path) =>
+                  setWorkspace({
+                    path,
+                    status: 'idle',
+                    reason: undefined,
+                    message: undefined,
+                  })
+                }
+                onCheck={() => void checkWorkspace(workspace.path)}
+                onChoose={chooseWorkspace}
+              />
             ) : undefined
           }
           budget={
@@ -1369,6 +1510,8 @@ export function App(): ReactNode {
 
       <RightRail
         collapsed={state.gui.ui.rightCollapsed}
+        mode={mode}
+        workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
         capability={snapshot.capability}
         run={runCard}
         budget={snapshot.budget}
@@ -1387,7 +1530,7 @@ export function App(): ReactNode {
           setScheduleError(undefined);
           setScheduleOpen(true);
         }}
-        runtimeConfigMissing={runtimeConfig?.exists === false}
+        runtimeConfigMissing={mode !== 'work' && runtimeConfig?.exists === false}
         onOpenRuntimeConfig={openRuntimeConfig}
       />
 

@@ -17,6 +17,8 @@ const INVOKE_CHANNELS = [
   'lingyi:session:list',
   'lingyi:session:open',
   'lingyi:goal:submit',
+  'lingyi:workspace:check',
+  'lingyi:workspace:choose',
   'lingyi:record:start',
   'lingyi:record:stop',
   'lingyi:record:status',
