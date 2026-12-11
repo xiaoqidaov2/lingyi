@@ -304,6 +304,7 @@ export function makeProbeOutcome(overrides: Partial<ProbeOutcome> = {}): ProbeOu
     evidenceRefs: [],
     envFingerprint: env,
     clientArea: CLIENT_AREA,
+    recovery: { attempted: true, recovered: false, strategy: 'auto' },
     ...overrides,
   };
 }

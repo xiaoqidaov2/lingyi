@@ -312,6 +312,21 @@ export type ProbeStatus = z.infer<typeof probeStatusSchema>;
 export const anchoredTouchOutcomeSchema = z.enum(['verified', 'unavailable', 'disabled']);
 export type AnchoredTouchOutcome = z.infer<typeof anchoredTouchOutcomeSchema>;
 
+/**
+ * 探测后的目标恢复结果（TRD §6.4 探测流程第 5 步）。
+ *
+ * `attempted=false` 表示没有发送任何恢复输入（缺坐标或没有可用键盘通道），
+ * 不是恢复成功；`recovered=false` 只说明恢复输入没有带来可观察变化，
+ * 不改写 probe 的 `verified` 判定。
+ */
+export const probeRecoveryResultSchema = z.strictObject({
+  attempted: z.boolean(),
+  recovered: z.boolean(),
+  strategy: z.enum(['auto', 'restore_click']),
+  note: z.string().min(1).optional(),
+});
+export type ProbeRecoveryResult = z.infer<typeof probeRecoveryResultSchema>;
+
 export const inputProbeResultSchema = z.strictObject({
   status: probeStatusSchema,
   inputMode: inputModeSchema.or(z.literal('unverified')),
@@ -330,6 +345,8 @@ export const inputProbeResultSchema = z.strictObject({
       note: z.string().min(1).optional(),
     })
     .optional(),
+  /** 置为 `verified` 后的 recover 结果；恢复失败不改变 `status`。 */
+  recovery: probeRecoveryResultSchema.optional(),
   decidedAt: z.iso.datetime(),
 });
 export type InputProbeResult = z.infer<typeof inputProbeResultSchema>;

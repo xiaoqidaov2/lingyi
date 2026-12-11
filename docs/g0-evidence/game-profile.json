@@ -47,7 +47,11 @@
       ],
       "dangerousElementCheck": [],
       "recover": {
-        "strategy": "auto",
+        "strategy": "restore_click",
+        "restorePoint": {
+          "x": 0.046,
+          "y": 0.727
+        },
         "timeoutMs": 5000
       }
     }

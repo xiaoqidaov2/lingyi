@@ -44,6 +44,7 @@ import type { ErrorCode } from '../../contracts/errors.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
 import type { WindowMode } from '../../contracts/game.js';
 import { hashProbeCacheKey } from '../mock/mock-device.js';
+import { recoverProbeTarget } from '../probe-recovery.js';
 import { captureStableFrame } from '../stable-frame.js';
 import type { WindowFacts, WindowQueryBackend } from './win32-query.js';
 import { buildWindowState, Win32Query } from './win32-query.js';
@@ -1450,6 +1451,20 @@ export class WindowsDevice implements DevicePort {
       });
 
       if (stateChanged && after !== undefined) {
+        const recovery = await recoverProbeTarget({
+          recover: target.recover,
+          inputMode: mode,
+          keyMode: KEYBOARD_CAPABLE.includes(mode) ? mode : 'unverified',
+          after: toFrameRef(after.frame),
+          ports: {
+            click: (point, opts) => this.click(point, opts),
+            key: (keys, opts) => this.key(keys, opts),
+            screenshotStable: (opts) => this.screenshotStable(opts),
+            nowIso: () => this.nowIso(),
+            clock: this.clock,
+          },
+          ...(signal !== undefined ? { signal } : {}),
+        });
         return inputProbeResultSchema.parse({
           status: 'verified',
           inputMode: mode,
@@ -1461,6 +1476,7 @@ export class WindowsDevice implements DevicePort {
           attempts,
           before: { frame: toFrameRef(beforeFrame), window: beforeWindow },
           after: { frame: toFrameRef(after.frame), window: after.window },
+          recovery,
           decidedAt: this.nowIso(),
         });
       }

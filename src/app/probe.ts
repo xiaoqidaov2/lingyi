@@ -321,6 +321,7 @@ export class DeviceRuntimeProbe implements RuntimeProbe {
         recordedAt: new Date(clock.now()).toISOString(),
       }),
       clientArea: binding.clientArea,
+      ...(result.recovery !== undefined ? { recovery: result.recovery } : {}),
     };
   }
 

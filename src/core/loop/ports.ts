@@ -5,6 +5,7 @@ import type {
   EnvFingerprint,
   Frame,
   InputMode,
+  ProbeRecoveryResult,
   WindowState,
 } from '../../contracts/device.js';
 import type { ToolArtifactRef } from '../../contracts/model.js';
@@ -80,6 +81,8 @@ export type ProbeOutcome = {
   evidenceRefs: EvidenceRef[];
   envFingerprint: EnvFingerprint;
   clientArea: ClientArea;
+  /** 探测后目标恢复结果；缓存命中时没有执行恢复，字段缺省。 */
+  recovery?: ProbeRecoveryResult;
 };
 
 /** Device probe chain, owned by the device layer (TRD §6.4). */
