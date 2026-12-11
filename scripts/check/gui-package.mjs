@@ -20,6 +20,7 @@ const REQUIRED_IN_ASAR = [
   'dist/node_modules/@maaxyz/maa-node/dist/index-client.js',
   'dist/src/main/main.js',
   'dist/renderer/index.html',
+  'dist/renderer/app.js',
   'dist/preload/main/preload.cjs',
 ];
 
@@ -57,6 +58,14 @@ function main() {
     );
     for (const required of REQUIRED_IN_ASAR) {
       if (!entries.has(required)) problems.push(`app.asar is missing ${required}`);
+    }
+    // 渲染产物由 electron-vite 打包后仍必须是独立的 `<script src>`，不能退回内联脚本。
+    if (entries.has('dist/renderer/index.html')) {
+      const htmlEntry = path.join('dist', 'renderer', 'index.html');
+      const html = asar.extractFile(asarPath, htmlEntry).toString('utf8');
+      if (!/<script[^>]*\bsrc="\.\/app\.js"/.test(html)) {
+        problems.push('dist/renderer/index.html does not load ./app.js via <script src>');
+      }
     }
   }
 

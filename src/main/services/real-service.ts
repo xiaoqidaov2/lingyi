@@ -852,7 +852,8 @@ type DevicePortLike = Pick<
  * 没有（开发树 / 测试）才回退 `<repo>/resources/input-hook/hook.ps1`。
  *
  * `process.resourcesPath` 是 Electron 注入的只读属性，Node 测试里不存在；把它
- * 显式作为参数传入，测试不用改全局对象。
+ * 显式作为参数传入，测试不用改全局对象。开发树按模块 URL 上溯（兼容 tsc 与
+ * electron-vite 单文件两种层数），再按 cwd 兜底。
  */
 export function resolveDefaultHookScript(
   resourcesPath: string | undefined = (process as NodeJS.Process & { resourcesPath?: string })
@@ -863,7 +864,13 @@ export function resolveDefaultHookScript(
     const packaged = path.join(resourcesPath, 'input-hook', 'hook.ps1');
     if (existsSync(packaged)) return packaged;
   }
-  return fileURLToPath(new URL('../../../../resources/input-hook/hook.ps1', moduleUrl));
+  // 两种已知布局：tsc 的 `dist/src/main/services`（上溯四层）与 electron-vite 的单文件
+  // `dist/src/main/main.js`（上溯三层）。都不命中时按 cwd 兜底（npm 脚本在仓库根运行）。
+  for (const depth of ['../../../../', '../../../']) {
+    const candidate = fileURLToPath(new URL(`${depth}resources/input-hook/hook.ps1`, moduleUrl));
+    if (existsSync(candidate)) return candidate;
+  }
+  return path.resolve(process.cwd(), 'resources', 'input-hook', 'hook.ps1');
 }
 
 const DEFAULT_HOOK_SCRIPT = resolveDefaultHookScript();

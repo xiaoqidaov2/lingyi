@@ -31,6 +31,8 @@ npm run lint
 npm run typecheck
 npm test
 npm run verify   # lint + typecheck + 边界检查 + 故障矩阵 + 测试 + DirectML 检查（扫描 dist，排在测试的构建之后）
+npm run build:gui   # electron-vite 构建 + electron-builder --dir → dist-gui/
+npm run package     # NSIS 安装包（Windows x64）
 ```
 
 ## 依赖
@@ -46,9 +48,10 @@ npm run verify   # lint + typecheck + 边界检查 + 故障矩阵 + 测试 + Dir
 | `@radix-ui/react-dialog` / `react-dropdown-menu` / `react-tooltip` / `react-slot` / `react-toggle-group` | 1.3.4 / 2.2.4 / 1.4.4 / 1.5.3 / 1.2.4 | G4 | shadcn/ui 基础件（Radix） |
 | `zustand` | 5.1.0 | G4 | 渲染进程状态容器 |
 | `electron` | 45.6.1 | G4 | 桌面壳（开发依赖） |
+| `electron-vite` / `vite` | 5.0.0 / 7.3.8 | G4 | main/preload/renderer 构建（开发依赖，PRD §14） |
 | `electron-builder` | 26.18.0 | G4 | NSIS 打包（开发依赖） |
 
-shadcn/ui（Radix）与 zustand 已接入；`electron-vite` 尚未接入（#56）。界面样式与状态容器为 shadcn/Radix + zustand，构建为 `tsc -p tsconfig.json` + `scripts/build/prepare-gui.mjs` + electron-builder。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
+shadcn/ui（Radix）与 zustand 已接入；构建由 `electron-vite`（`electron.vite.config.ts`）统一接管 main/preload/renderer：渲染层打包成单文件 `dist/renderer/app.js`，仍由 `<script src>` 加载（ES 模块脚本，不内联、不 eval），CSP 与 `sandbox`/`contextIsolation` 不变；preload 产出 `dist/preload/main/preload.cjs`（CJS），main 产出 `dist/src/main/main.js`。`tsc -p tsconfig.build.json` 仍负责 CLI 与 Node 侧模块。`@maaxyz/maa-node` 未声明包级许可证，核实记录在 `compliance/overrides.json`；其 Windows 包内含 `DirectML.dll`，发布打包时必须排除。
 
 ## 结构
 
