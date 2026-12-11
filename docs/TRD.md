@@ -1399,6 +1399,7 @@ type ContextReport = {
 
 - 状态机必须显式包含 `Paused`、`AwaitingAuthorization`、`CorrectionPending` 与 `PendingSideEffectConfirmation`；每个事件定义合法来源状态、目标状态与返回值。非法迁移返回登记错误码，不静默忽略。
 - 验证失败后的重试必须重新进入 Observing 与 Guarding；不得由 Verifying 直接回 Acting。`irreversible` 与 `dangerous` 步骤禁止自动重试。
+- 同一 `actionDigest` 的授权被拒绝后，模型不得重试该动作；同一摘要累计被拒绝达到 2 次即在本步提交拒绝记录（ToolResult + Trace）后终止运行，返回 `AUTHORIZATION_REQUIRED`，不得发出第 3 次授权请求。不同摘要各自计数、互不影响；拒绝原因与“勿重试同一动作”随该步结果反馈给模型。授权门不得因拒绝而放行危险动作。
 - 设备发送超时、取消竞态或窗口丢失若不能证明 `not_sent`，一律记为 `unknown` 并进入待确认副作用流程。
 - 危险或不可逆输入发送前先持久化 intent/pending 记录，至少含 Workflow 引用、stepId、参数摘要哈希、GameProfileRef、窗口绑定与授权引用；发送后再更新结果。崩溃恢复先读 pending 记录，未确认前禁止重试该步及后续副作用。
 - `AuthorizationRecord` 必须绑定 runId、Workflow 版本、stepId、动作摘要哈希、目标区域、签发与失效条件；首版授权一次性使用，不提供按版本复用。探索、手动复跑与调度的授权矩阵分别定义，调度不得执行 `dangerous` 步骤。
@@ -1413,7 +1414,7 @@ type ContextReport = {
 | LY-04 模型探索与预算控制 | `BudgetPolicy`、`BudgetSnapshot`、`run.ended(terminal=BudgetExhausted)`、`RunReport.modelCalls` | `FakeModel` 固定返回动作，超出 `maxSteps` 后断言进入 `BudgetExhausted` 且 Trace 保留完整步骤；`npm test`（G1） |
 | LY-07 确定性复跑 | `RunReport.modelCalls`、`decisionSource='workflow'` | 复跑期间 `FakeModel` 被调用即抛错，断言全程零调用；`npm test` |
 | LY-08 失败诊断与模型修复 | 修复作业仅输出 `Candidate`；诊断包结构 | 注入断言失败 → 诊断包 → 假模型补丁；断言修复作业无 `DevicePort` 输入调用、输出类型为 Candidate；`npm run accept:repair`（G3） |
-| LY-15 危险动作策略 | `AuthorizationRecord`、`PendingSideEffect`、`guard.rejected` | 注入未授权 `dangerous` 动作，断言 `AUTHORIZATION_REQUIRED` 且零输入；注入已发输入后中断的 `irreversible` 步骤，断言后续副作用步骤零调用直至确认；`npm test` |
+| LY-15 危险动作策略 | `AuthorizationRecord`、`PendingSideEffect`、`guard.rejected` | 注入未授权 `dangerous` 动作，断言 `AUTHORIZATION_REQUIRED` 且零输入；注入已发输入后中断的 `irreversible` 步骤，断言后续副作用步骤零调用直至确认；注入连续拒绝：同一动作摘要第 2 次被拒绝后运行终止且不再产生第 3 次授权请求，不同摘要不受影响；`npm test` |
 | LY-19 上下文分层与预算分配 | `ContextReport.totalTokens`、`ModelProfile.contextWindowTokens` | 构造超限轨迹，断言每步决策包不超过档案上限，且约束层与目标层不被挤出；`npm test` |
 | LY-20 上下文压缩与证据回溯 | `EvidenceRef`、`ContextReport.compressed`、`fetchEvidence` 结果 | Golden 任务压缩前后关键状态问答一致；按引用取回原帧裁剪图成功；`npm test` |
 | LY-21 Agent Loop 状态机 | `RunEvent` 迁移序列、`RunCheckpoint`、`CancelStepResult` | 覆盖三边界取消、取消整个 Loop、checkpoint 恢复、`interrupted` 不计无进展但进入诊断；`npm test` |
