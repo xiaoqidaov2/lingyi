@@ -1285,15 +1285,28 @@ export class WindowsDevice implements DevicePort {
     send: (controller: BoundController, target: { x: number; y: number }) => Promise<void>,
   ): Promise<InputDispatchResult> {
     const started = this.clock();
-    // 1) 取消 / 绑定 / 窗口 / 方式 / 最小化 / 授权——全部在发送之前。
+    // 1) 取消 / 绑定 / 窗口 / 方式 / 焦点 / 最小化 / 授权——全部在发送之前。
     this.assertNotCancelled();
     const binding = this.requireBinding();
     const signal = this.combinedSignal(opts.signal);
     if (signal.aborted) {
       return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined);
     }
-    await this.assertBindingIntact();
-    this.assertInputAllowed(binding, opts);
+    let facts: WindowFacts | null;
+    try {
+      facts = await this.assertBindingIntact();
+    } catch (error) {
+      // 窗口在发送前消失：确定未发送，按 not_sent 返回，保留错误码供运行时终止。
+      if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_LOST) {
+        return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, error.code);
+      }
+      throw error;
+    }
+    this.assertInputAllowed(opts);
+    const blocked = this.assertInputTarget(binding, facts, opts.mode);
+    if (blocked !== undefined) {
+      return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, blocked);
+    }
     const frame = this.assertFrameGeometry();
 
     // 2) 坐标换算只做一次：0–1 × 完整截图空间（§6.5）。
@@ -1520,10 +1533,10 @@ export class WindowsDevice implements DevicePort {
   }
 
   /** 每次操作前重做绑定校验：存在、pid、类名、进程启动时间（§6.2）。 */
-  private async assertBindingIntact(): Promise<void> {
+  private async assertBindingIntact(): Promise<WindowFacts | null> {
     const binding = this.requireBinding();
     const facts: WindowFacts | null = await this.query.query(binding.hwndHex);
-    if (facts === null) return; // 只读查询不可用时不阻断，几何与发送仍由绑定层校验。
+    if (facts === null) return null; // 只读查询不可用时不阻断，几何与发送仍由绑定层校验。
     if (!facts.exists) {
       throw new LingyiError(ERROR.DEVICE_WINDOW_LOST, 'bound window no longer exists');
     }
@@ -1557,20 +1570,15 @@ export class WindowsDevice implements DevicePort {
         minimized: facts.minimized,
       };
     }
+    return facts;
   }
 
-  private assertInputAllowed(binding: WindowBinding, opts: InputOptions): void {
+  private assertInputAllowed(opts: InputOptions): void {
     const capabilities = this.capabilities();
     if (!capabilities.inputModes.includes(opts.mode)) {
       throw new LingyiError(
         ERROR.DEVICE_INPUT_UNAVAILABLE,
         `input mode ${opts.mode} is not exposed by the binding layer`,
-      );
-    }
-    if (binding.minimized) {
-      throw new LingyiError(
-        ERROR.DEVICE_INPUT_UNAVAILABLE,
-        'window is minimized; input is refused until it is restored',
       );
     }
     if (opts.mode === 'anchored_touch' && capabilities.anchoredTouchAvailability !== 'available') {
@@ -1582,6 +1590,29 @@ export class WindowsDevice implements DevicePort {
         'foreground input needs explicit consent for this run',
       );
     }
+  }
+
+  /**
+   * 发送前的模式化目标检查（§6.4、Issue #94）：
+   * - 窗口丢失/最小化：确定未发送，返回 `not_sent`；
+   * - `foreground` 依赖系统前台焦点，`foregroundHwndHex` 不是绑定窗口时不发送；
+   * - `post_message` / `send_message_with_window_pos` 是后台投递，焦点在别处仍可送达，
+   *   不能按焦点拒绝，否则会把已送达误报为 `not_sent` 并触发重复输入；
+   * - `anchored_touch` 不加焦点门槛，遮挡/置顶仍由绑定层与探测副作用判定负责。
+   */
+  private assertInputTarget(
+    binding: WindowBinding,
+    facts: WindowFacts | null,
+    mode: InputMode,
+  ): ErrorCode | undefined {
+    if (facts !== null && !facts.exists) return ERROR.DEVICE_WINDOW_LOST;
+    if (facts?.minimized ?? binding.minimized) return ERROR.DEVICE_INPUT_UNAVAILABLE;
+    if (mode !== 'foreground') return undefined;
+    // 只读查询不可用时无法证明焦点，前台模式 fail-closed（§6.4）。
+    if (facts === null) return ERROR.DEVICE_INPUT_UNAVAILABLE;
+    return sameWindowHandle(facts.foregroundHwndHex, binding.hwndHex)
+      ? undefined
+      : ERROR.DEVICE_INPUT_UNAVAILABLE;
   }
 
   /** 输入必须有当轮帧，且帧尺寸自上次截图后未变化（§6.5 几何时效）。 */
@@ -1672,6 +1703,15 @@ function cancelledError(reason: CancelReason | undefined): LingyiError {
 
 function uniqueCaptureOrder(first: CaptureMode): CaptureMode[] {
   return first === 'frame_pool' ? ['frame_pool', 'print_window'] : ['print_window', 'frame_pool'];
+}
+
+/** 比较两个 `0x` 句柄字符串；大小写/前导零不同仍视为同一窗口。 */
+function sameWindowHandle(a: string, b: string): boolean {
+  try {
+    return BigInt(a) === BigInt(b);
+  } catch {
+    return a.toLowerCase() === b.toLowerCase();
+  }
 }
 
 /** `anchored_touch` 需要 Windows 10 1809（build 17763）及以上（PRD §8.3）。 */

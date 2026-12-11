@@ -236,10 +236,10 @@ test('key requires keys and refuses input once the window is lost', async () => 
   await expectCode(device.screenshot(), ERROR.DEVICE_WINDOW_LOST);
 
   const dispatchedBefore = device.dispatchedCount;
-  await expectCode(
-    device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' }),
-    ERROR.DEVICE_WINDOW_LOST,
-  );
+  const lost = await device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' });
+  assert.equal(lost.outcome, 'not_sent');
+  assert.equal(lost.dispatched, false);
+  assert.equal(lost.errorCode, ERROR.DEVICE_WINDOW_LOST);
   assert.equal(device.dispatchedCount, dispatchedBefore);
 });
 
@@ -339,10 +339,32 @@ test('listWindows hides minimized windows unless asked; minimized input is refus
   assert.equal(listed[0]?.minimized, true);
 
   await device.screenshot();
-  await expectCode(
-    device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' }),
-    ERROR.DEVICE_INPUT_UNAVAILABLE,
+  const refused = await device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' });
+  assert.equal(refused.outcome, 'not_sent');
+  assert.equal(refused.dispatched, false);
+  assert.equal(refused.errorCode, ERROR.DEVICE_INPUT_UNAVAILABLE);
+});
+
+test('post_message still sends when focus is elsewhere; foreground refuses', async () => {
+  const device = new MockDevice({ clock: fixedClock().now });
+  await device.screenshot();
+  device.setForeground('0x0000000000FFEEDD');
+
+  const posted = await device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' });
+  assert.equal(posted.outcome, 'sent');
+  assert.equal(posted.dispatched, true);
+
+  const before = device.dispatchedCount;
+  const foreground = await device.click(
+    { x: 0.5, y: 0.5 },
+    {
+      mode: 'foreground',
+      foregroundConsent: { grantedAt: new Date(START).toISOString(), scope: 'test' },
+    },
   );
+  assert.equal(foreground.outcome, 'not_sent');
+  assert.equal(foreground.dispatched, false);
+  assert.equal(device.dispatchedCount, before);
 });
 
 test('frame size changes block input until the next screenshot', async () => {

@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "item": "focus-guard",
+  "title": "前台焦点守卫 A/B：SetForegroundWindow 不可靠，后台 post_message 不依赖焦点",
+  "status": "passed",
+  "mode": "real-device",
+  "observedAt": "2026-12-09T03:47:22Z",
+  "recordedAt": "2026-12-11T09:30:00+08:00",
+  "source": {
+    "issue": 20,
+    "issueUrl": "https://github.com/xiaoqidaov2/lingyi/issues/20",
+    "capturedBy": "Issue #20 手工 A/B（artifacts/focus-ab.mjs；脚本未入库）",
+    "note": "以下为 #20 报告中的逐条观察；复核时游戏已退出，未能重跑。"
+  },
+  "environment": {
+    "os": "Windows 11 26H2 (10.0.26300)",
+    "game": "Slay the Spire 2 v0.107.1",
+    "hwndHex": "0x01D00B86",
+    "windowMode": "borderless",
+    "clientArea": { "width": 1922, "height": 1080 }
+  },
+  "attempts": [
+    {
+      "id": "focus-away-setforegroundwindow",
+      "action": "SetForegroundWindow(terminal)",
+      "intent": "把前台焦点从游戏移到终端",
+      "observed": {
+        "setForegroundWindow": false,
+        "foregroundHwndHex": "0x01D00B86"
+      },
+      "raw": "SetForegroundWindow 把焦点给终端：失败，set=False，前台仍是游戏",
+      "result": "failed"
+    },
+    {
+      "id": "focus-away-attachthreadinput",
+      "action": "AttachThreadInput + BringWindowToTop",
+      "intent": "绕过前台锁，把终端带到前台",
+      "observed": {
+        "foregroundHwndHex": "0x01D00B86"
+      },
+      "raw": "加 AttachThreadInput + BringWindowToTop：仍失败",
+      "result": "failed"
+    },
+    {
+      "id": "focus-away-alt-trick",
+      "action": "Alt 键欺骗 + SetForegroundWindow",
+      "intent": "让系统认为调用方有近期输入后切换前台",
+      "observed": {
+        "firstAttempt": "succeeded",
+        "subsequentAttempts": "failed"
+      },
+      "raw": "Alt 键欺骗：第一次成功，之后失败",
+      "result": "unreliable"
+    },
+    {
+      "id": "post-message-while-unfocused",
+      "action": "post_message 点击游戏窗口",
+      "focus": "终端，不是游戏",
+      "observed": {
+        "screenAdvanced": true,
+        "outcomeReported": "sent"
+      },
+      "raw": "焦点不在游戏时 post_message 仍然送达（画面推进）",
+      "result": "delivered"
+    }
+  ],
+  "conclusions": [
+    "本机无法可靠把前台焦点从游戏移走；SetForegroundWindow、AttachThreadInput 均被拒绝，Alt 欺骗只成功过一次。",
+    "焦点不在游戏时 post_message 仍能送达；若按焦点把它拒绝成 not_sent，Loop 会重试并造成重复输入。",
+    "焦点守卫只对 foreground 生效：发送前比较 foregroundHwndHex 与绑定 hwndHex；后台投递方式不设焦点门槛，anchored_touch 只保留遮挡/置顶处理。"
+  ],
+  "limitations": [
+    "证据来自 Issue #20 的原始观察，不是 2026-12-11 的重跑结果。",
+    "post_message 是否送达取决于占焦点窗口是否响应消息循环；outcome='sent' 不能单独证明送达，仍需后置断言。"
+  ]
+}

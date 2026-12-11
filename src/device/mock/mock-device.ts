@@ -105,6 +105,8 @@ export type MockWindowDefinition = {
   minimized: boolean;
   windowMode: WindowMode;
   monitor: Monitor;
+  /** 当前系统前台窗口；缺省等于 `hwndHex`（模拟目标持有焦点）。 */
+  foregroundHwndHex?: string;
 };
 
 export type MockFault =
@@ -449,6 +451,11 @@ export class MockDevice implements DevicePort {
     this.windowLost = false;
   }
 
+  /** 模拟焦点被其他窗口占用，或传回绑定句柄恢复焦点。 */
+  setForeground(hwndHex: string): void {
+    this.windowDef.foregroundHwndHex = hwndHex;
+  }
+
   setFrameSize(width: number, height: number): void {
     this.frame.width = width;
     this.frame.height = height;
@@ -595,7 +602,8 @@ export class MockDevice implements DevicePort {
   async click(point: { x: number; y: number }, opts: InputOptions): Promise<InputDispatchResult> {
     return this.invoke('click', { point, opts }, async () => {
       this.assertNotCancelled();
-      this.assertWindow();
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
       this.assertInputAllowed(opts);
       this.assertCapture();
 
@@ -635,7 +643,8 @@ export class MockDevice implements DevicePort {
   ): Promise<InputDispatchResult> {
     return this.invoke('drag', { from, to, opts }, async () => {
       this.assertNotCancelled();
-      this.assertWindow();
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
       this.assertInputAllowed(opts);
       this.assertCapture();
 
@@ -673,10 +682,11 @@ export class MockDevice implements DevicePort {
   async key(keys: string[], opts: InputOptions): Promise<InputDispatchResult> {
     return this.invoke('key', { keys, opts }, async () => {
       this.assertNotCancelled();
-      this.assertWindow();
       if (keys.length === 0 || keys.some((value) => value.length === 0)) {
         throw new LingyiError(ERROR.CONTRACT_PARAM_INVALID, 'key() needs at least one key');
       }
+      const blocked = this.blockedInput(opts.mode);
+      if (blocked !== undefined) return blocked;
       this.assertInputAllowed(opts);
       this.assertCapture();
 
@@ -735,7 +745,7 @@ export class MockDevice implements DevicePort {
       return windowStateSchema.parse({
         windowExists: true,
         minimized: this.windowDef.minimized,
-        foregroundHwndHex: this.windowDef.hwndHex,
+        foregroundHwndHex: this.windowDef.foregroundHwndHex ?? this.windowDef.hwndHex,
         topmost: false,
         zOrderKey: `z0:${this.windowDef.hwndHex}`,
         layered: false,
@@ -956,6 +966,27 @@ export class MockDevice implements DevicePort {
     }
   }
 
+  /**
+   * 发送前的目标检查（§6.4、Issue #94）：丢失/最小化/前台焦点不匹配都确定未发送。
+   * 后台投递方式不检查焦点，避免把已送达误报为 `not_sent`。
+   */
+  private blockedInput(mode: InputMode): InputDispatchResult | undefined {
+    let errorCode: ErrorCode | undefined;
+    if (this.windowLost) {
+      errorCode = ERROR.DEVICE_WINDOW_LOST;
+    } else if (this.windowDef.minimized) {
+      errorCode = ERROR.DEVICE_INPUT_UNAVAILABLE;
+    } else if (
+      mode === 'foreground' &&
+      (this.windowDef.foregroundHwndHex ?? this.windowDef.hwndHex).toLowerCase() !==
+        this.windowDef.hwndHex.toLowerCase()
+    ) {
+      errorCode = ERROR.DEVICE_INPUT_UNAVAILABLE;
+    }
+    if (errorCode === undefined) return undefined;
+    return this.dispatchResult(mode, false, 'not_sent', this.clock(), undefined, errorCode);
+  }
+
   private assertInputAllowed(opts: InputOptions): void {
     if (opts.signal?.aborted) {
       throw new LingyiError(ERROR.DEVICE_CANCELLED, 'input aborted before dispatch');
@@ -964,12 +995,6 @@ export class MockDevice implements DevicePort {
       throw new LingyiError(
         ERROR.DEVICE_INPUT_UNAVAILABLE,
         `input mode ${opts.mode} is not exposed by the binding layer`,
-      );
-    }
-    if (this.windowDef.minimized) {
-      throw new LingyiError(
-        ERROR.DEVICE_INPUT_UNAVAILABLE,
-        'window is minimized; input is refused until it is restored',
       );
     }
     if (opts.mode === 'anchored_touch' && this.caps.anchoredTouchAvailability !== 'available') {
