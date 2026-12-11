@@ -29,9 +29,9 @@ export { estimateTextTokens } from '../../contracts/tokens.js';
  * constraints or goal and never pretends the package fits.
  *
  * Token counts are conservative estimates (ASCII ≈ 4 chars/token, non-ASCII ≈
- * 1 token/char, one full frame ≈ 1000 tokens). They are deterministic so tests
- * and budgets are reproducible; calibration against a real endpoint belongs to
- * the model adapter, not to this pure assembler.
+ * 1 token/char, image tokens by frame-size table). They are deterministic so
+ * tests and budgets are reproducible; calibration against a real endpoint
+ * belongs to the model adapter, not to this pure assembler.
  */
 
 const MAX_TRAJECTORY_SUMMARIES = 2;
