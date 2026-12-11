@@ -1,0 +1,8 @@
+build: npm run build
+exit: 0
+app: 0.1.0
+electron: 45.6.1
+branch: fix/101-probe-recovery
+commit: 7fd05aa8e871ca585620a2e1d159121fd889bba6
+baseline: e306f2fa55237675cbb2c17ebb16a8e12ca28659 (origin/main)
+built-at: 2026-12-11 19:48 +08:00
