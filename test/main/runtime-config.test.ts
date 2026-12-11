@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
+import { DEFAULT_RERUN_BUDGET } from '../../src/core/workflow/runner.js';
 import { DemoGuiService } from '../../src/main/services/demo-service.js';
 import type { EventSink } from '../../src/main/services/gui-service.js';
 import {
@@ -231,6 +232,26 @@ test('save：写盘失败不留半文件，目标保持原状', async () => {
     );
     assert.deepEqual(leftovers, []);
     assert.equal((await stat(target)).isDirectory(), true);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('budget：work 读工作配置、rerun 用复跑默认，输入区不套窗口默认值', async () => {
+  const dataRoot = await tempRoot();
+  try {
+    // 只带 budget 的文件对 work 合法、对窗口运行缺必填字段；真实机器上正是这种
+    // 配置让输入区退回 12 步，而 work 运行按文件里的 16 步执行。
+    await writeFile(
+      path.join(dataRoot, RUNTIME_CONFIG_FILE),
+      JSON.stringify({ budget: { maxSteps: 16, maxDurationMs: 600_000, maxTokens: 200_000 } }),
+      'utf8',
+    );
+    const service = new RealGuiService({ sink: sink(), dataRoot });
+    assert.equal((await service.getBudget({})).policy.maxSteps, 12);
+    assert.equal((await service.getBudget({ mode: 'work' })).policy.maxSteps, 16);
+    assert.deepEqual((await service.getBudget({ mode: 'rerun' })).policy, DEFAULT_RERUN_BUDGET);
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });

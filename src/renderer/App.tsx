@@ -35,7 +35,7 @@ import type { WindowSummary } from '../contracts/device.js';
 import type { RunMode } from '../contracts/common.js';
 import { Badge, Button, StatusDot } from './components/ui.js';
 import { Tooltip } from './components/ui/tooltip.js';
-import { Conversation, sessionHeading } from './components/Conversation.js';
+import { Conversation, roundOfSession, sessionHeading } from './components/Conversation.js';
 import type { GuiActions } from './components/actions.js';
 import { EditCandidateDialog, PublishDialog, InterruptDialog } from './components/Dialogs.js';
 import { RuntimeConfigDialog } from './components/RuntimeConfigDialog.js';
@@ -51,7 +51,7 @@ import { WorkflowPicker } from './components/WorkflowPicker.js';
 import { WindowPicker } from './components/WindowPicker.js';
 import { WorkspacePicker } from './components/WorkspacePicker.js';
 import { errorText, fill, T } from './i18n/zh-CN.js';
-import { formatClock, formatCost } from './format.js';
+import { formatClock } from './format.js';
 import { intentForComposerKey } from './state/keyboard.js';
 import { loadInitialState, type Snapshots } from './state/initial-load.js';
 import {
@@ -85,7 +85,12 @@ import {
 } from './state/gui-reducer.js';
 import type { AppAction } from './state/app-reducer.js';
 import { useGuiStore } from './state/gui-store.js';
-import { deriveRunCard, runCardStatus, type RunCardView } from './state/stores.js';
+import { deriveRunCard, latestRunIdOf, runCardStatus, type RunCardView } from './state/stores.js';
+import {
+  type BudgetView,
+  budgetViewOf,
+  composerBudgetLine,
+} from './state/budget-view.js';
 
 /**
  * 三栏壳（设计规范 §3）：左栏会话与 Workflow、中栏对话流与输入、右栏状态与预算。
@@ -910,6 +915,23 @@ export function App(): ReactNode {
     };
   }, [bridge, refreshCapability, refreshSessionList]);
 
+  /**
+   * 输入区预算随模式读取：work 用工作配置（运行时的同一 `loadGuiWorkConfig`），
+   * rerun 用默认复跑预算，其余用窗口配置。避免「输入区 0/12、运行卡 /16」两套来源。
+   */
+  useEffect(() => {
+    if (bridge === undefined) return;
+    let cancelled = false;
+    void (async () => {
+      const result = await bridge.invoke('lingyi:budget:get', { mode });
+      if (cancelled || !result.ok) return;
+      setSnapshot((previous) => ({ ...previous, budget: result.data as BudgetView }));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, mode]);
+
   // 绑定/重新探测后没有事件可等时，用有界轮询收尾；探测结果一出现就停。
   useEffect(() => {
     if (bridge === undefined || !picker.probing) return;
@@ -935,9 +957,15 @@ export function App(): ReactNode {
   }, [bridge, picker.probing, refreshCapability]);
 
   const run = useMemo(() => {
-    const first = Object.values(state.gui.run.runs)[0];
-    return first;
-  }, [state.gui.run.runs]);
+    const scopedId = latestRunIdOf(state.gui.session.items);
+    if (scopedId !== undefined) return state.gui.run.runs[scopedId];
+    // 新会话的首个事件可能早于 session:open 到达；没有当前会话时才回退到最新运行。
+    if (state.gui.session.currentSessionId !== undefined) return undefined;
+    return Object.values(state.gui.run.runs).at(-1);
+  }, [state.gui.session.currentSessionId, state.gui.session.items, state.gui.run.runs]);
+
+  const round = roundOfSession(state.gui.session.items);
+  const budgetView = budgetViewOf(run, snapshot.budget);
 
   const runCard: RunCardView | undefined = run === undefined ? undefined : deriveRunCard(run);
   const pendingAuth = run?.pendingAuthIds[0];
@@ -971,6 +999,14 @@ export function App(): ReactNode {
         dispatch({ kind: 'toggle', id });
         // 运行卡的证据按需读取；其它卡片（Candidate diff）只在本地位图展开。
         if (expanding && state.gui.run.runs[id] !== undefined) loadEvidence(id);
+      },
+      toggleAuthorizationEvidence: (authId) => {
+        const card = authorizationCardOf(state, authId);
+        if (card === undefined) return;
+        const id = `auth-evidence:${authId}`;
+        const expanding = state.expanded[id] !== true;
+        dispatch({ kind: 'toggle', id });
+        if (expanding) loadEvidence(card.runId);
       },
       stopRun: (runId) => send('lingyi:run:stop', { runId }),
       pauseRun: (runId) => send('lingyi:run:pause', { runId }),
@@ -1493,10 +1529,14 @@ export function App(): ReactNode {
 
       <main className="center">
         <header className="titlebar">
-          <h1 title={sessionHeading(session, 3)}>{session?.title ?? sessionHeading(session, 3)}</h1>
+          <h1 title={sessionHeading(session, round)}>
+            {session?.title ?? sessionHeading(session, round)}
+          </h1>
           {session === undefined ? null : <Badge tone="accent">{T.modes[session.mode]}</Badge>}
           <span className="titlebar-meta">
-            {run?.startedAt === undefined ? null : `${T.titlebar.round} 3 · ${formatClock(run.startedAt)}`}
+            {run?.startedAt === undefined
+              ? null
+              : `${T.titlebar.round} ${round} · ${formatClock(run.startedAt)}`}
           </span>
           <span className="titlebar-spacer" />
           {mode === 'work' ? (
@@ -1611,15 +1651,7 @@ export function App(): ReactNode {
               />
             ) : undefined
           }
-          budget={
-            snapshot.budget === undefined
-              ? undefined
-              : fill(T.composer.budget, {
-                  steps: snapshot.budget.snapshot.stepsUsed,
-                  maxSteps: snapshot.budget.policy.maxSteps,
-                  cost: formatCost(snapshot.budget.snapshot.costUsed),
-                })
-          }
+          budget={composerBudgetLine(budgetView)}
           onStop={() => {
             if (run !== undefined) actions.stopRun(run.runId);
           }}
@@ -1632,7 +1664,7 @@ export function App(): ReactNode {
         workspacePath={workspace.path.trim().length === 0 ? undefined : workspace.path}
         capability={snapshot.capability}
         run={runCard}
-        budget={snapshot.budget}
+        budget={budgetView}
         schedules={snapshot.schedules}
         activity={snapshot.activity}
         probing={picker.probing}
