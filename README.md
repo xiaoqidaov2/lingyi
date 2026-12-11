@@ -21,6 +21,7 @@
 | `docs/archive/` | 历史文档 |
 | `docs/PROCESS.md` | 工作流：Issue 驱动、阶段门里程碑、派活与收口约定 |
 | `docs/CHECKPOINT-RESUME.md` | checkpoint 恢复：CLI `--resume`、GUI 回执与完整性校验 |
+| `CONTRIBUTING.md` | 贡献指南：分支与提交、PR 门槛、发布与安装走查 |
 
 
 ## 命令
@@ -85,6 +86,12 @@ compliance/        原生组件与许可证记录
 - 不注入进程、不读内存、不改包、不做账号托管。
 - 跨模块数据先定义 Zod 契约；错误码只在 `contracts/errors.ts` 登记。
 - 设备层只经 MaaFramework；不引入第二套设备库、通用 Agent 框架或通用工作流引擎。
+
+## 贡献与发布
+
+- 贡献约定见 [`CONTRIBUTING.md`](CONTRIBUTING.md)；Issue 模板见 `.github/ISSUE_TEMPLATE/`（bug / task，固定目标 / 范围 / 验收 / 依赖）。
+- 发布由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 在 `v*` 标签或手动触发：verify 与验收 → NSIS 打包 → 静默安装 → 安装版 `灵弈.exe --smoke` → 静默卸载，任一失败即阻断发布；证据随 workflow artifact 保留。
+- 安装包签名是外部条件（Authenticode 证书，经 `CSC_LINK` / `CSC_KEY_PASSWORD` 注入）；未提供证书时保持未签名，不使用自签或伪造证书。
 
 ## 许可
 

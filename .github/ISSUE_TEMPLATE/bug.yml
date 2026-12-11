@@ -1,0 +1,51 @@
+name: Bug 报告
+description: 报告可复现的缺陷（目标 / 范围 / 验收 / 依赖）
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索是否已有相同问题。正文按 **目标 / 范围 / 验收 / 依赖** 四段填写；验收写成可执行命令或可观察结果。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 期望行为，以及实际发生了什么、影响多大。
+      placeholder: 期望……；实际……；影响……
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围
+      description: 涉及的模块、版本或提交、影响面；明确不包含什么。
+      placeholder: 涉及……；不包含……
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收
+      description: 可执行的复现步骤与判定标准（命令、期望输出、截图位置）。
+      placeholder: |
+        1. 执行 ……
+        2. 期望 ……；实际 ……
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖
+      description: 依赖的 Issue / PR、外部条件；没有写“无”。
+      placeholder: 无
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      description: 系统版本、安装包版本或提交哈希。
+      placeholder: Windows 11 26H2 / 0.1.0 安装包 / 提交 abc1234
+    validations:
+      required: false

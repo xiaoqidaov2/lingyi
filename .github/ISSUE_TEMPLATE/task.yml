@@ -1,0 +1,44 @@
+name: 任务
+description: 有明确范围与验收的开发、测试或文档任务（目标 / 范围 / 验收 / 依赖）
+title: "[Gx] "
+labels: ["type:task"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        标题中的 `[Gx]` 填写所属阶段门（G0–G4）。提交后在右侧补充 `gate:Gx` 与至少一个 `area:*` 标签。
+        正文按 **目标 / 范围 / 验收 / 依赖** 四段填写；验收写成可执行命令或可观察结果。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 这项工作要达成什么，完成后什么会不一样。
+      placeholder: 完成……，使……
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围
+      description: 要改的文件/模块与明确不做的事；跨门工作请拆开。
+      placeholder: 包含……；不包含……
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收
+      description: 可执行的命令或可观察的结果，逐条列出。
+      placeholder: |
+        - `npm run verify` 通过
+        - ……
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖
+      description: 依赖的 Issue / PR、外部条件；没有写“无”。
+      placeholder: 无
+    validations:
+      required: true
