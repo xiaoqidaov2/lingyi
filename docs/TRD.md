@@ -4002,6 +4002,7 @@ type Config = {
 ### 9.7 调度、运行锁与历史
 
 - `schedules.json` 保存本地定时任务：`{ id, workflowRef, cron/at, missedPolicy, retryLimit, enabled, unattendedAllowed }`；只允许已发布且无人值守资格为真的 Workflow（PRD §11.2）。
+- 绑定已发布 Workflow 的任务按 rerun 触发：goal、断言与预算来自 Workflow，执行体是确定性回放（`modelCalls=0`）；加载 `schedules.json` 与每次触发前都重新解析 `workflowRef`，解析失败显式报错，不降级 explore；恢复后的步骤继续受 dangerous/无人值守检查约束。
 - 运行锁按窗口绑定键（`gameProfileRef.id + gameProfileRef.version + hwnd + processStartedAt`）建立文件锁，内容含 `runId`、`pid`、`startedAt`；进程存活检查用于清理陈旧锁。
 - 调度与手动启动互斥：锁被占返回 `SCHED_LOCK_CONFLICT`，写调度历史，不排队重试（PRD §11.2、LY-13）。
 - 错过任务按 `missedPolicy`：`skip` 记一条跳过；`run_once` 补跑一次；`fail` 返回 `SCHED_MISSED_POLICY_REJECTED` 并记历史。
