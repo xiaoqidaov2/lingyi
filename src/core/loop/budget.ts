@@ -1,5 +1,5 @@
 import type { Usage } from '../../contracts/model.js';
-import type { BudgetPolicy, BudgetSnapshot } from '../../contracts/run.js';
+import type { BudgetPolicy, BudgetRemaining, BudgetSnapshot } from '../../contracts/run.js';
 import type { Clock } from './ports.js';
 
 /**
@@ -121,17 +121,18 @@ export class BudgetMeter {
   }
 
   /**
-   * Remaining capacities in the `BudgetSnapshot` shape (TRD §4.9 constraints
-   * layer): the same four dimensions, expressed as what is left rather than used.
+   * What is left in each dimension (TRD §4.9 constraints layer). The fields are
+   * `*Left`, never `*Used`: the prompt renders them directly, so a "remaining"
+   * value can no longer be subtracted a second time.
    */
-  remaining(): BudgetSnapshot {
+  remaining(): BudgetRemaining {
     const exhaustedBy = this.exhausted();
     const cap = this.policy.maxCost;
     return {
-      stepsUsed: Math.max(0, this.policy.maxSteps - this.steps),
-      durationMs: Math.max(0, this.policy.maxDurationMs - this.durationMs()),
-      tokensUsed: Math.max(0, this.policy.maxTokens - this.tokens),
-      costUsed: cap !== undefined && this.hasCost ? Math.max(0, cap.amount - this.cost) : null,
+      stepsLeft: Math.max(0, this.policy.maxSteps - this.steps),
+      durationLeftMs: Math.max(0, this.policy.maxDurationMs - this.durationMs()),
+      tokensLeft: Math.max(0, this.policy.maxTokens - this.tokens),
+      costLeft: cap !== undefined && this.hasCost ? Math.max(0, cap.amount - this.cost) : null,
       ...(exhaustedBy === undefined ? {} : { exhaustedBy }),
     };
   }

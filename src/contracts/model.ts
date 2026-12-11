@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { EvidenceRef, FrameRef, Region, RelPoint, RunMode } from './common.js';
 import { evidenceRefSchema, sideEffectLevelSchema, terminalStateSchema } from './common.js';
 import { hostActionSchema } from './host.js';
-import type { BudgetPolicy, BudgetSnapshot, StateLedger, VerifyResult } from './run.js';
+import type { BudgetPolicy, BudgetRemaining, StateLedger, VerifyResult } from './run.js';
 import type { Assertion, AssertionResult } from './workflow.js';
 import { assertionSchema, targetAnchorSchema } from './workflow.js';
 
@@ -256,7 +256,7 @@ export type ConstraintsLayer = {
   dangerousElements: string[];
   tools: ToolName[];
   budget: BudgetPolicy;
-  budgetRemaining: BudgetSnapshot;
+  budgetRemaining: BudgetRemaining;
 };
 
 /** Goal layer: never compressed, only structured. */
@@ -418,7 +418,7 @@ export type DecisionInput = {
   mode: RunMode;
   package: DecisionPackage;
   tools: ToolName[];
-  budgetRemaining: BudgetSnapshot;
+  budgetRemaining: BudgetRemaining;
   lastResult?: VerifyResult;
 };
 

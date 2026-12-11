@@ -186,7 +186,6 @@ function describeSkill(input: DecisionInput): string {
 export function buildUserText(input: DecisionInput): string {
   const decisionPackage = input.package;
   const budget = input.budgetRemaining;
-  const policy = decisionPackage.constraints.budget;
   const lastResult =
     input.lastResult === undefined
       ? '(none)'
@@ -207,8 +206,8 @@ export function buildUserText(input: DecisionInput): string {
     describeConstraints(input),
     '',
     '## Budget',
-    `  steps left: ${policy.maxSteps - budget.stepsUsed}`,
-    `  tokens left: ${policy.maxTokens - budget.tokensUsed}`,
+    `  steps left: ${budget.stepsLeft}`,
+    `  tokens left: ${budget.tokensLeft}`,
     '',
     '## Current state',
     `  frame: ${

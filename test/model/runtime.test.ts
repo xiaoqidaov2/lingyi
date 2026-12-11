@@ -131,10 +131,10 @@ function decisionInput(): DecisionInput {
         tools: ['tap', 'key', 'done'],
         budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 1000 },
         budgetRemaining: {
-          stepsUsed: 1,
-          durationMs: 100,
-          tokensUsed: 10,
-          costUsed: null,
+          stepsLeft: 9,
+          durationLeftMs: 59_900,
+          tokensLeft: 990,
+          costLeft: null,
         },
       },
       goal: {
@@ -157,10 +157,10 @@ function decisionInput(): DecisionInput {
     },
     tools: ['tap', 'key', 'done'],
     budgetRemaining: {
-      stepsUsed: 1,
-      durationMs: 100,
-      tokensUsed: 10,
-      costUsed: null,
+      stepsLeft: 9,
+      durationLeftMs: 59_900,
+      tokensLeft: 990,
+      costLeft: null,
     },
   };
 }

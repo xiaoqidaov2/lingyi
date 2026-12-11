@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { DecisionInput, DecisionPackage } from '../../src/contracts/model.js';
+import type { BudgetPolicy } from '../../src/contracts/run.js';
+import { BudgetMeter } from '../../src/core/loop/budget.js';
 import { workSystemPolicy } from '../../src/core/loop/loop.js';
 import { buildHistoryMessages, buildSystemPrompt, buildUserText } from '../../src/model/prompt.js';
 
@@ -11,7 +13,12 @@ function decisionInput(): DecisionInput {
       dangerousElements: [],
       tools: ['applyPatch'],
       budget: { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 10_000 },
-      budgetRemaining: { stepsUsed: 1, durationMs: 1, tokensUsed: 1, costUsed: null },
+      budgetRemaining: {
+        stepsLeft: 9,
+        durationLeftMs: 59_999,
+        tokensLeft: 9_999,
+        costLeft: null,
+      },
     },
     goal: {
       goalText: 'fix the failing test',
@@ -60,6 +67,25 @@ test('the system prompt teaches patches, ranges, and tail-preserving results', (
   assert.match(prompt, /"offset":120,"limit":80/);
   assert.match(prompt, /Never rewrite a whole file/);
   assert.match(prompt, /keep the END/);
+});
+
+test('the budget line reports what is left, never subtracting usage a second time', () => {
+  const policy: BudgetPolicy = { maxSteps: 8, maxDurationMs: 60_000, maxTokens: 80_000 };
+  const meter = new BudgetMeter(policy, { now: () => 0 });
+  const input = decisionInput();
+  input.package.constraints.budget = policy;
+  input.budgetRemaining = meter.remaining();
+
+  let text = buildUserText(input);
+  assert.match(text, /^ {2}steps left: 8$/m);
+  assert.match(text, /^ {2}tokens left: 80000$/m);
+
+  meter.recordStep(2);
+  meter.recordUsage({ inputTokens: 500, outputTokens: 200, imageCount: null, costUsd: null });
+  input.budgetRemaining = meter.remaining();
+  text = buildUserText(input);
+  assert.match(text, /^ {2}steps left: 6$/m);
+  assert.match(text, /^ {2}tokens left: 79300$/m);
 });
 
 test('the decision message carries the latest tool result and its artifact', () => {

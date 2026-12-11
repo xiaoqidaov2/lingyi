@@ -294,7 +294,12 @@ test('a long selected body is still cut by the context assembler', async () => {
       dangerousElements: [],
       tools: ['tap'],
       budget,
-      budgetRemaining: { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null },
+      budgetRemaining: {
+        stepsLeft: 10,
+        durationLeftMs: 60_000,
+        tokensLeft: 10_000,
+        costLeft: null,
+      },
     };
     const goal: GoalLayer = {
       goalText: GOAL_TEXT,

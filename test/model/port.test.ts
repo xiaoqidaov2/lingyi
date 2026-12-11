@@ -17,7 +17,7 @@ const AT = new Date(0).toISOString();
 
 function decisionInput(): DecisionInput {
   const budget = { maxSteps: 10, maxDurationMs: 60_000, maxTokens: 10_000 };
-  const remaining = { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
+  const remaining = { stepsLeft: 10, durationLeftMs: 60_000, tokensLeft: 10_000, costLeft: null };
   return {
     mode: 'work',
     package: {
