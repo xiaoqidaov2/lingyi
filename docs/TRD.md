@@ -2545,6 +2545,13 @@ PRD v3.0 未给出截图/输入延迟指标（旧稿的延迟数字不进入本 
 **G0 实测补充（§6.9A 新增门控）**
 
 - **前台焦点检查（仅依赖前台的输入方式）**：`foreground` 在发送前必须确认目标窗口持有系统前台焦点（`WindowState.foregroundHwndHex` 等于绑定 `hwndHex`）；不匹配或只读查询不可用时返回 `not_sent`、不调用发送。`post_message` / `send_message_with_window_pos` 是后台投递，不要求焦点：实测焦点在终端时 post 消息仍能送达并推进画面，若统一按焦点拒绝，会把已送达误报为 `not_sent`，Loop 重试造成重复输入。`anchored_touch` 不加焦点门槛，遮挡/置顶仍由绑定层处理并由探测副作用判定。原始 A/B 观察见 `docs/g0-evidence/focus-guard.json`。
+- **前台焦点恢复（Issue #100）**：`foreground` 在发送前发现焦点不在绑定窗口时，允许恢复一次前台焦点，成功后重新查询 `WindowFacts` 再发送；恢复失败才返回 `not_sent`。恢复只服务 `foreground`，且必须在 `foregroundConsent` 已通过之后执行；顺序固定为：
+  1. `AttachThreadInput(GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow()), true)`；
+  2. `SetForegroundWindow(绑定 hwnd)`；
+  3. 同一次尝试内再调用 `BringWindowToTop(绑定 hwnd)`：本机的隐藏 PowerShell 宿主上 `SetForegroundWindow` 仍返回 false 且前台不变，共享输入队列后 `BringWindowToTop` 能完成激活；
+  4. detach（无论前两步返回什么）；
+  5. 250 ms 后校验 `GetForegroundWindow() == 绑定 hwnd`。
+  每次发送最多执行一次恢复，不做循环重试，也不伪造键盘输入（Alt 欺骗仅作为兜底研究，不进入默认路径）。恢复失败、恢复后重查仍不匹配、只读查询不可用或恢复超时，均返回 `not_sent` 且不调用发送；错误码为 `DEVICE_INPUT_UNAVAILABLE`（发送前已检测到窗口丢失时保留 `DEVICE_WINDOW_LOST`）。`post_message` / `send_message_with_window_pos` / `anchored_touch` 永不调用恢复，绝不抢焦点。恢复实现是注入式后端（Windows 实现 + mock），单次恢复预算默认 5 s；真机 6 轮控制台↔游戏复跑见 `docs/g0-evidence/focus-recovery.json`。
 - **目标遮挡检查**：选中/悬停会在目标附近弹出预览层的游戏（如卡牌类把选中牌放大到目标区域），后台点击会落在预览层上。探测与执行前需判断目标区域是否被同进程 UI 遮挡；被遮挡时该步骤只能走前台，或改用不经过遮挡区的路径。
 - 上述两条不改变候选顺序，但会缩小每种方式实际可用的动作集合，必须写入 `ProbeAttempt` 证据。
 - `anchored_touch` 只服务指针通道；键盘由首个被接受的消息方式承载。`keyMode` 缺省取 `inputMode`（若其为消息方式），否则取按同一链探测中被接受的消息方式；参考任务若依赖按键，G0 需单独验证键盘送达（6.9、6.11 待决 7）。

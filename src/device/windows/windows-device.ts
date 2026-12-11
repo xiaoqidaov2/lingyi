@@ -45,6 +45,8 @@ import { ERROR, LingyiError } from '../../contracts/errors.js';
 import type { WindowMode } from '../../contracts/game.js';
 import { hashProbeCacheKey } from '../mock/mock-device.js';
 import { captureStableFrame } from '../stable-frame.js';
+import type { FocusRecoveryBackend } from './win32-focus.js';
+import { Win32Focus } from './win32-focus.js';
 import type { WindowFacts, WindowQueryBackend } from './win32-query.js';
 import { buildWindowState, Win32Query } from './win32-query.js';
 
@@ -684,6 +686,8 @@ function parseChord(chord: string): { modifiers: number[]; key: number } | null 
 export type WindowsDeviceOptions = {
   binding?: Win32BindingLayer;
   query?: WindowQueryBackend;
+  /** 前台焦点恢复后端；默认 `Win32Focus`，测试注入替身（Issue #100）。 */
+  focus?: FocusRecoveryBackend;
   clock?: () => number;
   /** 无显式 `mode` 时的首选截图方式；默认 `frame_pool`（§6.3 后台首选）。 */
   defaultCaptureMode?: CaptureMode;
@@ -730,6 +734,7 @@ const ASPECT_TOLERANCE = 0.01;
 export class WindowsDevice implements DevicePort {
   private readonly binding: Win32BindingLayer;
   private readonly query: WindowQueryBackend;
+  private readonly focus: FocusRecoveryBackend;
   private readonly clock: () => number;
   private readonly defaultCapture: CaptureMode;
   private readonly blackFrameFallback: boolean;
@@ -751,6 +756,7 @@ export class WindowsDevice implements DevicePort {
   constructor(options: WindowsDeviceOptions = {}) {
     this.binding = options.binding ?? new MaaBindingLayer();
     this.query = options.query ?? new Win32Query();
+    this.focus = options.focus ?? new Win32Focus();
     this.clock = options.clock ?? Date.now;
     this.defaultCapture = options.defaultCaptureMode ?? 'frame_pool';
     this.blackFrameFallback = options.blackFrameFallback ?? true;
@@ -784,6 +790,7 @@ export class WindowsDevice implements DevicePort {
     }
     this.controllers.clear();
     await this.query.close();
+    await this.focus.close();
   }
 
   /* ---------------------------------------------------------------- port */
@@ -1303,9 +1310,43 @@ export class WindowsDevice implements DevicePort {
       throw error;
     }
     this.assertInputAllowed(opts);
-    const blocked = this.assertInputTarget(binding, facts, opts.mode);
+    let blocked = this.assertInputTarget(binding, facts, opts.mode);
     if (blocked !== undefined) {
-      return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, blocked);
+      const canRecover =
+        blocked === ERROR.DEVICE_INPUT_UNAVAILABLE &&
+        opts.mode === 'foreground' &&
+        facts?.exists === true &&
+        !facts.minimized &&
+        !sameWindowHandle(facts.foregroundHwndHex, binding.hwndHex);
+      if (!canRecover) {
+        return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, blocked);
+      }
+      // Issue #100：仅前台模式、授权已通过、焦点确实在别处时恢复一次。
+      // 后台投递方式永不进入这里，绝不抢焦点。
+      const recovered = await this.recoverForeground(binding.hwndHex);
+      if (!recovered) {
+        return this.dispatchResult(
+          opts.mode,
+          false,
+          'not_sent',
+          started,
+          undefined,
+          ERROR.DEVICE_INPUT_UNAVAILABLE,
+        );
+      }
+      try {
+        // 恢复后必须重新查询事实：焦点可能被别的窗口抢回，几何也可能变化。
+        facts = await this.assertBindingIntact();
+      } catch (error) {
+        if (error instanceof LingyiError && error.code === ERROR.DEVICE_WINDOW_LOST) {
+          return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, error.code);
+        }
+        throw error;
+      }
+      blocked = this.assertInputTarget(this.requireBinding(), facts, opts.mode);
+      if (blocked !== undefined) {
+        return this.dispatchResult(opts.mode, false, 'not_sent', started, undefined, blocked);
+      }
     }
     const frame = this.assertFrameGeometry();
 
@@ -1593,9 +1634,23 @@ export class WindowsDevice implements DevicePort {
   }
 
   /**
-   * 发送前的模式化目标检查（§6.4、Issue #94）：
+   * 前台焦点恢复（Issue #100）：最多调用一次注入后端；后端契约上不抛错，
+   * 这里仍兜底把任何异常视为未恢复，保证发送前 fail-closed。
+   */
+  private async recoverForeground(hwndHex: string): Promise<boolean> {
+    try {
+      const result = await this.focus.recover(hwndHex);
+      return result.recovered;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 发送前的模式化目标检查（§6.4、Issue #94/#100）：
    * - 窗口丢失/最小化：确定未发送，返回 `not_sent`；
-   * - `foreground` 依赖系统前台焦点，`foregroundHwndHex` 不是绑定窗口时不发送；
+   * - `foreground` 依赖系统前台焦点：焦点不在绑定窗口时先走一次恢复（#100），
+   *   恢复仍失败才拒绝；
    * - `post_message` / `send_message_with_window_pos` 是后台投递，焦点在别处仍可送达，
    *   不能按焦点拒绝，否则会把已送达误报为 `not_sent` 并触发重复输入；
    * - `anchored_touch` 不加焦点门槛，遮挡/置顶仍由绑定层与探测副作用判定负责。

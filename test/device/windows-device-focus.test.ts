@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ERROR } from '../../src/contracts/errors.js';
+import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import { solidPng } from '../../src/device/mock/mock-device.js';
+import { MockFocusRecovery } from '../../src/device/mock/mock-focus.js';
 import type { WindowFacts, WindowQueryBackend } from '../../src/device/windows/win32-query.js';
 import {
   type BoundController,
@@ -109,7 +110,11 @@ class RecordingController implements BoundController {
   destroy(): void {}
 }
 
-function makeDevice(controller: RecordingController, query: MutableQuery): WindowsDevice {
+function makeDevice(
+  controller: RecordingController,
+  query: MutableQuery,
+  focus: MockFocusRecovery = new MockFocusRecovery(),
+): WindowsDevice {
   const binding: Win32BindingLayer = {
     environment: () => ({
       maa: { major: 5, minor: 14, patch: 2 },
@@ -125,27 +130,30 @@ function makeDevice(controller: RecordingController, query: MutableQuery): Windo
   return new WindowsDevice({
     binding,
     query,
+    focus,
     clock: () => NOW,
     blackFrameFallback: false,
     selfPid: 1,
   });
 }
 
-async function boundDevice(): Promise<{
+async function boundDevice(focus?: MockFocusRecovery): Promise<{
   device: WindowsDevice;
   controller: RecordingController;
   query: MutableQuery;
+  focus: MockFocusRecovery;
 }> {
   const query = new MutableQuery(windowFacts());
   const controller = new RecordingController();
-  const device = makeDevice(controller, query);
+  const recovery = focus ?? new MockFocusRecovery();
+  const device = makeDevice(controller, query, recovery);
   await device.bind(TARGET);
   await device.screenshot();
-  return { device, controller, query };
+  return { device, controller, query, focus: recovery };
 }
 
-test('post_message sends when focus is on another window', async () => {
-  const { device, controller, query } = await boundDevice();
+test('post_message sends when focus is on another window and never recovers focus', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts(windowFacts({ foregroundHwndHex: OTHER_HWND }));
 
   const result = await device.click({ x: 0.25, y: 0.5 }, { mode: 'post_message' });
@@ -154,20 +162,48 @@ test('post_message sends when focus is on another window', async () => {
   assert.equal(result.dispatched, true);
   assert.deepEqual(result.point, { x: 480, y: 507 });
   assert.deepEqual(controller.clicks, [{ x: 480, y: 507 }]);
+  assert.deepEqual(focus.calls, []);
 });
 
-test('send_message_with_window_pos also ignores focus', async () => {
-  const { device, controller, query } = await boundDevice();
+test('send_message_with_window_pos also ignores focus and never recovers', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts(windowFacts({ foregroundHwndHex: OTHER_HWND }));
 
   const result = await device.click({ x: 0.5, y: 0.5 }, { mode: 'send_message_with_window_pos' });
 
   assert.equal(result.outcome, 'sent');
   assert.equal(controller.clicks.length, 1);
+  assert.deepEqual(focus.calls, []);
 });
 
-test('foreground returns not_sent without calling send when focus is elsewhere', async () => {
-  const { device, controller, query } = await boundDevice();
+test('foreground recovers focus once and sends after the window is foreground', async () => {
+  let queryRef: MutableQuery | undefined;
+  const focus = new MockFocusRecovery({
+    recovered: true,
+    onRecover: () => queryRef?.setFacts(windowFacts()),
+  });
+  const { device, controller, query } = await boundDevice(focus);
+  queryRef = query;
+  query.setFacts(windowFacts({ foregroundHwndHex: OTHER_HWND }));
+
+  const result = await device.click(
+    { x: 0.5, y: 0.5 },
+    {
+      mode: 'foreground',
+      foregroundConsent: { grantedAt: new Date(NOW).toISOString(), scope: 'test' },
+    },
+  );
+
+  assert.equal(result.outcome, 'sent');
+  assert.equal(result.dispatched, true);
+  assert.deepEqual(focus.calls, [HWND]);
+  assert.deepEqual(controller.clicks, [{ x: 960, y: 507 }]);
+  // bind 一次 + 截图前校验一次 + 发送前一次 + 恢复后重查一次。
+  assert.equal(query.calls, 4);
+});
+
+test('foreground returns not_sent without sending when recovery fails', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts(windowFacts({ foregroundHwndHex: OTHER_HWND }));
 
   const result = await device.click(
@@ -181,11 +217,45 @@ test('foreground returns not_sent without calling send when focus is elsewhere',
   assert.equal(result.outcome, 'not_sent');
   assert.equal(result.dispatched, false);
   assert.equal(result.errorCode, ERROR.DEVICE_INPUT_UNAVAILABLE);
+  assert.deepEqual(focus.calls, [HWND]);
   assert.deepEqual(controller.clicks, []);
 });
 
-test('foreground sends when the bound window holds focus', async () => {
-  const { device, controller } = await boundDevice();
+test('foreground stays not_sent when focus is still elsewhere after recovery', async () => {
+  const focus = new MockFocusRecovery({ recovered: true });
+  const { device, controller, query } = await boundDevice(focus);
+  query.setFacts(windowFacts({ foregroundHwndHex: OTHER_HWND }));
+
+  const result = await device.click(
+    { x: 0.5, y: 0.5 },
+    {
+      mode: 'foreground',
+      foregroundConsent: { grantedAt: new Date(NOW).toISOString(), scope: 'test' },
+    },
+  );
+
+  assert.equal(result.outcome, 'not_sent');
+  assert.equal(result.dispatched, false);
+  assert.equal(result.errorCode, ERROR.DEVICE_INPUT_UNAVAILABLE);
+  assert.deepEqual(focus.calls, [HWND]);
+  assert.deepEqual(controller.clicks, []);
+});
+
+test('foreground without consent throws before any recovery attempt', async () => {
+  const { device, controller, focus } = await boundDevice();
+
+  await assert.rejects(
+    device.click({ x: 0.5, y: 0.5 }, { mode: 'foreground' }),
+    (error: unknown) =>
+      error instanceof LingyiError && error.code === ERROR.DEVICE_FOREGROUND_NOT_ALLOWED,
+  );
+
+  assert.deepEqual(focus.calls, []);
+  assert.deepEqual(controller.clicks, []);
+});
+
+test('foreground sends without recovery when the bound window holds focus', async () => {
+  const { device, controller, focus } = await boundDevice();
 
   const result = await device.click(
     { x: 0.75, y: 0.25 },
@@ -197,10 +267,11 @@ test('foreground sends when the bound window holds focus', async () => {
 
   assert.equal(result.outcome, 'sent');
   assert.deepEqual(controller.clicks, [{ x: 1440, y: 253 }]);
+  assert.deepEqual(focus.calls, []);
 });
 
-test('minimized target returns not_sent without calling send', async () => {
-  const { device, controller, query } = await boundDevice();
+test('minimized target returns not_sent without calling send or recovery', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts(windowFacts({ minimized: true }));
 
   const result = await device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' });
@@ -209,10 +280,11 @@ test('minimized target returns not_sent without calling send', async () => {
   assert.equal(result.dispatched, false);
   assert.equal(result.errorCode, ERROR.DEVICE_INPUT_UNAVAILABLE);
   assert.deepEqual(controller.clicks, []);
+  assert.deepEqual(focus.calls, []);
 });
 
-test('lost target returns not_sent without calling send', async () => {
-  const { device, controller, query } = await boundDevice();
+test('lost target returns not_sent without calling send or recovery', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts({ ...windowFacts(), exists: false });
 
   const result = await device.click({ x: 0.5, y: 0.5 }, { mode: 'post_message' });
@@ -221,10 +293,11 @@ test('lost target returns not_sent without calling send', async () => {
   assert.equal(result.dispatched, false);
   assert.equal(result.errorCode, ERROR.DEVICE_WINDOW_LOST);
   assert.deepEqual(controller.clicks, []);
+  assert.deepEqual(focus.calls, []);
 });
 
-test('foreground fails closed when the read-only query is unavailable', async () => {
-  const { device, controller, query } = await boundDevice();
+test('foreground fails closed without recovery when the read-only query is unavailable', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts(null);
 
   const result = await device.click(
@@ -238,14 +311,16 @@ test('foreground fails closed when the read-only query is unavailable', async ()
   assert.equal(result.outcome, 'not_sent');
   assert.equal(result.dispatched, false);
   assert.deepEqual(controller.clicks, []);
+  assert.deepEqual(focus.calls, []);
 });
 
-test('anchored_touch has no extra focus gate', async () => {
-  const { device, controller, query } = await boundDevice();
+test('anchored_touch has no focus gate and never recovers focus', async () => {
+  const { device, controller, query, focus } = await boundDevice();
   query.setFacts(windowFacts({ foregroundHwndHex: OTHER_HWND }));
 
   const result = await device.click({ x: 0.5, y: 0.5 }, { mode: 'anchored_touch' });
 
   assert.equal(result.outcome, 'sent');
   assert.equal(controller.clicks.length, 1);
+  assert.deepEqual(focus.calls, []);
 });

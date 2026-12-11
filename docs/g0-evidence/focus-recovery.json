@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "item": "focus-recovery",
+  "title": "foreground 焦点丢失后自动恢复：控制台↔游戏 6 轮，恢复后点击 6/6 送达",
+  "status": "passed",
+  "mode": "real-device",
+  "observedAt": "2026-12-11T11:11:31Z",
+  "recordedAt": "2026-12-11T19:14:00+08:00",
+  "source": {
+    "issue": 100,
+    "issueUrl": "https://github.com/xiaoqidaov2/lingyi/issues/100",
+    "capturedBy": "WindowsDevice 真实绑定 + Win32Focus + Win32Query（临时脚本，未入库）"
+  },
+  "environment": {
+    "os": "Windows 11 26H2 (10.0.26300)",
+    "game": "Slay the Spire 2 v0.107.1",
+    "gameHwndHex": "0x002B0AC4",
+    "gamePid": 14052,
+    "windowMode": "borderless",
+    "clientArea": { "width": 1922, "height": 1080 },
+    "screenshotSpace": { "width": 1281, "height": 720 },
+    "console": "TK Console #100 (Windows Terminal)",
+    "consoleHwndHex": "0x000B0A58",
+    "renderingDriver": "opengl3",
+    "note": "游戏默认渲染驱动与 d3d12 在本机启动后 D3D12 device hung；证据复跑使用 launch 参数 --rendering-driver opengl3。"
+  },
+  "method": [
+    "每轮先用同一 Win32Focus 后端把控制台窗口提为前台，并用 Win32Query 确认 foregroundHwndHex 是控制台。",
+    "随后调用 WindowsDevice.click(point, { mode: 'foreground', foregroundConsent })：发送前检测到焦点不在游戏，只调用一次恢复后端。",
+    "恢复顺序：AttachThreadInput(GetCurrentThreadId(), 前台线程, true) → SetForegroundWindow(游戏) → BringWindowToTop(游戏) → detach → 250 ms 后校验 GetForegroundWindow()。",
+    "恢复成功后重新 query WindowFacts，确认焦点已在游戏，再交给绑定层发送 foreground 点击；点击后再次 query 前台窗口并截图。",
+    "点击目标是设置页的 General / Graphics 标签（交替），点击生效表现为标签页切换，6 轮后回到 General，未改动任何游戏设置。"
+  ],
+  "navigationProof": {
+    "description": "主菜单上同一条恢复路径的 first click 把 Settings 菜单项点亮，画面从主菜单切到设置页。",
+    "foregroundBeforeClick": "0x000B0A58",
+    "click": { "x": 505, "y": 575, "outcome": "sent", "dispatchMs": 915 },
+    "recoveryElapsedMs": 754,
+    "foregroundAfterClick": "0x002B0AC4",
+    "screenshots": {
+      "before": "docs/g0-evidence/focus-recovery-navigation-menu.jpg",
+      "after": "docs/g0-evidence/focus-recovery-navigation-settings.jpg"
+    }
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "target": "graphics-tab",
+      "consoleRecoveryElapsedMs": 839,
+      "foregroundBeforeClick": "0x000B0A58",
+      "click": { "point": { "x": 555, "y": 96 }, "outcome": "sent", "dispatched": true, "dispatchMs": 950 },
+      "recovery": { "recovered": true, "elapsedMs": 760, "foregroundHwndHex": "0x002B0AC4" },
+      "foregroundAfterClick": "0x002B0AC4",
+      "frameHash": "904fb2ecc7bcd786edf2554a355d169e65cebb8cddc91cdff241f4f482e4fe1b"
+    },
+    {
+      "round": 2,
+      "target": "general-tab",
+      "consoleRecoveryElapsedMs": 860,
+      "foregroundBeforeClick": "0x000B0A58",
+      "click": { "point": { "x": 378, "y": 96 }, "outcome": "sent", "dispatched": true, "dispatchMs": 818 },
+      "recovery": { "recovered": true, "elapsedMs": 753, "foregroundHwndHex": "0x002B0AC4" },
+      "foregroundAfterClick": "0x002B0AC4",
+      "frameHash": "710beef9986b3e775178850c953e7c16484dd06f48828b0e4cba533d17d1f9e4"
+    },
+    {
+      "round": 3,
+      "target": "graphics-tab",
+      "consoleRecoveryElapsedMs": 866,
+      "foregroundBeforeClick": "0x000B0A58",
+      "click": { "point": { "x": 555, "y": 96 }, "outcome": "sent", "dispatched": true, "dispatchMs": 819 },
+      "recovery": { "recovered": true, "elapsedMs": 753, "foregroundHwndHex": "0x002B0AC4" },
+      "foregroundAfterClick": "0x002B0AC4",
+      "frameHash": "693c2cf8c76ff3b16301b383f2d64e5a27304bad259382fd28e4e627361367f6"
+    },
+    {
+      "round": 4,
+      "target": "general-tab",
+      "consoleRecoveryElapsedMs": 843,
+      "foregroundBeforeClick": "0x000B0A58",
+      "click": { "point": { "x": 378, "y": 96 }, "outcome": "sent", "dispatched": true, "dispatchMs": 814 },
+      "recovery": { "recovered": true, "elapsedMs": 748, "foregroundHwndHex": "0x002B0AC4" },
+      "foregroundAfterClick": "0x002B0AC4",
+      "frameHash": "a32d85a034f7ae4ca1999f9b17cb877c40c3a65b055abab40db0dd6eed3b90d6"
+    },
+    {
+      "round": 5,
+      "target": "graphics-tab",
+      "consoleRecoveryElapsedMs": 818,
+      "foregroundBeforeClick": "0x000B0A58",
+      "click": { "point": { "x": 555, "y": 96 }, "outcome": "sent", "dispatched": true, "dispatchMs": 828 },
+      "recovery": { "recovered": true, "elapsedMs": 749, "foregroundHwndHex": "0x002B0AC4" },
+      "foregroundAfterClick": "0x002B0AC4",
+      "frameHash": "b28120b1bfb26a2c3364cd827ffe26a4998f545d3c6ac3af70f6ee6a52930f69",
+      "screenshot": "docs/g0-evidence/focus-recovery-round5-graphics.jpg"
+    },
+    {
+      "round": 6,
+      "target": "general-tab",
+      "consoleRecoveryElapsedMs": 835,
+      "foregroundBeforeClick": "0x000B0A58",
+      "click": { "point": { "x": 378, "y": 96 }, "outcome": "sent", "dispatched": true, "dispatchMs": 810 },
+      "recovery": { "recovered": true, "elapsedMs": 746, "foregroundHwndHex": "0x002B0AC4" },
+      "foregroundAfterClick": "0x002B0AC4",
+      "frameHash": "6da1a611bed902fbdb61c718cebadbab80fae49dd641ff351fd237f10314c0c1",
+      "screenshot": "docs/g0-evidence/focus-recovery-round6-general.jpg"
+    }
+  ],
+  "summary": {
+    "rounds": 6,
+    "sent": 6,
+    "recovered": 6,
+    "foregroundBeforeClickIsConsole": 6,
+    "foregroundAfterClickIsGame": 6
+  },
+  "limitations": [
+    "本机隐藏 PowerShell 宿主上 SetForegroundWindow 返回 false 且不改变前台；同一次 attach 窗口内追加 BringWindowToTop 后完成激活，仍为单次恢复尝试，未使用按键伪造。",
+    "直接 SetForegroundWindow / ShowWindow / SwitchToThisWindow / AppActivate 的失败对照来自 #100 的原始报告，本次未重复。",
+    "游戏启动后默认渲染驱动与 d3d12 均因显卡驱动 device hung 退出；证据使用 opengl3 复跑，与焦点恢复代码无关。",
+    "截图在每轮点击后 400 ms 截取，标签页切换已生效；游戏保持走进度/设置页状态，未改动任何设置项。"
+  ]
+}
