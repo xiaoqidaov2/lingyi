@@ -16,6 +16,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      # 分支名含 `/` 时不能直接用作 artifact 名；tag 名（v*）原样保留。
+      - name: Compute artifact suffix
+        id: artifact
+        shell: pwsh
+        run: |
+          $suffix = ($env:GITHUB_REF_NAME -replace '[/\\:*?"<>|]', '-')
+          "suffix=$suffix" >> $env:GITHUB_OUTPUT
       - run: npm ci
       - run: node scripts/dev/fetch-ocr-models.mjs
       - run: npm run verify
@@ -24,9 +31,28 @@ jobs:
       - run: npm run accept:repair
       - run: npm run check:reports
       - run: npm run package
+      # TRD §8.7：在干净的 windows runner 上真跑 静默安装 → 安装版 --smoke → 静默卸载。
+      # 走查脚本逐项打印 PASS/FAIL，任一 FAIL 以 exit 1 结束，让本 job 变红。
+      - name: Install → smoke → uninstall
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/accept/g4 | Out-Null
+          $installer = Get-ChildItem dist-gui -Filter "*setup*.exe" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer not found in dist-gui" }
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "installer=$($installer.Name) bytes=$($installer.Length) sha256=$hash" |
+            Tee-Object -FilePath artifacts/accept/g4/installer.txt
+          $installDir = Join-Path $env:RUNNER_TEMP "lingyi-install"
+          & ./scripts/accept/install-walkthrough.ps1 `
+            -Installer $installer.FullName `
+            -InstallDir $installDir `
+            -OutFile artifacts/accept/g4/install-walkthrough.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: lingyi-setup-${{ github.ref_name }}
+          name: lingyi-setup-${{ steps.artifact.outputs.suffix }}
           if-no-files-found: error
           retention-days: 30
           path: |
@@ -35,10 +61,19 @@ jobs:
             compliance/SBOM.json
             compliance/LGPL-COMPLIANCE.json
             compliance/replacement-verification.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lingyi-install-walkthrough-${{ steps.artifact.outputs.suffix }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            artifacts/accept/g4/install-walkthrough.json
+            artifacts/accept/g4/installer.txt
       # G4 只在真机 pilot 后存在，缺报告不阻塞发布。
       - uses: actions/upload-artifact@v4
         with:
-          name: lingyi-reports-${{ github.ref_name }}
+          name: lingyi-reports-${{ steps.artifact.outputs.suffix }}
           if-no-files-found: warn
           retention-days: 30
           path: |

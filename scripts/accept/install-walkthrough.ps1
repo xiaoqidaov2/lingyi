@@ -30,6 +30,9 @@ if ($Installer -eq "" -or -not (Test-Path $Installer)) {
   exit 2
 }
 $Installer = (Resolve-Path $Installer).Path
+# 显式 -InstallDir 时通过 NSIS /D= 装到该目录（CI 用 runner 临时目录）；
+# 未指定时沿用 electron-builder 的默认按用户安装目录。
+$InstallDirExplicit = $PSBoundParameters.ContainsKey("InstallDir")
 if ($InstallDir -eq "") { $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\lingyi" }
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 
@@ -111,8 +114,10 @@ if ($installExistedBefore) {
 }
 
 # --- 静默安装 ---------------------------------------------------------------
-$installProc = Start-Process -FilePath $Installer -ArgumentList "/S" -Wait -PassThru
-Add-Check "install.exit-code" ($installProc.ExitCode -eq 0) "installer /S exit $($installProc.ExitCode)"
+$installArgs = @("/S")
+if ($InstallDirExplicit) { $installArgs += "/D=$InstallDir" }
+$installProc = Start-Process -FilePath $Installer -ArgumentList $installArgs -Wait -PassThru
+Add-Check "install.exit-code" ($installProc.ExitCode -eq 0) "installer /S $(if ($InstallDirExplicit) { "/D=$InstallDir " })exit $($installProc.ExitCode)"
 $installed = Wait-Until { Test-Path (Join-Path $InstallDir "灵弈.exe") } 90
 if (-not $installed) {
   # 默认目录由 electron-builder 的 APP_FILENAME 决定（package.json name），
