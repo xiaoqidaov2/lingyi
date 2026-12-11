@@ -99,6 +99,7 @@ export type CandidateRecord = z.infer<typeof candidateRecordSchema>;
 export const candidateAuditActionSchema = z.enum([
   'created',
   'edited',
+  'validated',
   'approved',
   'rejected',
   'published',

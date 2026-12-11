@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
-import { workflowCandidateSchema } from '../../src/contracts/candidate.js';
+import { type ValidationSummary, workflowCandidateSchema } from '../../src/contracts/candidate.js';
 import { ERROR, LingyiError } from '../../src/contracts/errors.js';
 import { traceSchema } from '../../src/contracts/trace.js';
 import { type CompileOptions, compile } from '../../src/core/compiler/compile.js';
@@ -47,6 +47,27 @@ async function compiledCandidate(overrides: Partial<CompileOptions> = {}, create
 function storeAt(root: string, iso = CREATED_AT): AssetStore {
   const at = Date.parse(iso);
   return new AssetStore(root, { clock: { now: () => at } });
+}
+
+/** 模拟验证执行器写出的逐次证据；发布门只认这种记录。 */
+function passedValidation(runs = 3): ValidationSummary {
+  return {
+    runs,
+    passRate: 1,
+    performedAt: LATER,
+    status: 'passed',
+    attempts: Array.from({ length: runs }, (_, index) => ({
+      attempt: index + 1,
+      runId: `val-run-${index + 1}`,
+      startedAt: LATER,
+      finishedAt: LATER,
+      outcome: 'passed',
+      terminal: 'Done',
+      modelCalls: 0,
+      steps: 2,
+      tracePath: `traces/val-run-${index + 1}/trace.jsonl`,
+    })),
+  };
 }
 
 test('candidate.json round-trips with its audit trail and list summary', async (t) => {
@@ -259,11 +280,11 @@ test('approval needs replay validation before the publish gate opens', async (t)
       error.detail === 'validation_missing',
   );
 
-  const verified = await store.candidates.approve(candidate.candidateId, {
-    actor: 'reviewer:ui',
-    at: LATER,
-    validation: { runs: 3, passRate: 1, performedAt: LATER },
-  });
+  const verified = await store.candidates.recordValidation(
+    candidate.candidateId,
+    passedValidation(),
+    { actor: 'system:validation', at: LATER },
+  );
   assert.deepEqual(verified.publishBlockers, []);
 
   const published = await store.publish('wf.cand', '1.0.0');
@@ -287,7 +308,7 @@ test('approval needs replay validation before the publish gate opens', async (t)
   assert.equal(servedCandidate.status, 'published');
   assert.deepEqual(
     (await store.candidates.audit(candidate.candidateId)).map((entry) => entry.action),
-    ['created', 'approved', 'blocked', 'approved', 'published'],
+    ['created', 'approved', 'blocked', 'validated', 'published'],
   );
 });
 
@@ -311,7 +332,6 @@ test('a dangerous step needs explicit per-step acknowledgement in review', async
   const unconfirmed = await store.candidates.approve(dangerous.candidateId, {
     actor: 'reviewer:ui',
     at: LATER,
-    validation: { runs: 3, passRate: 1 },
   });
   assert.ok(
     unconfirmed.publishBlockers.some(
@@ -321,13 +341,17 @@ test('a dangerous step needs explicit per-step acknowledgement in review', async
     ),
   );
 
-  const confirmed = await store.candidates.approve(dangerous.candidateId, {
+  await store.candidates.approve(dangerous.candidateId, {
     actor: 'reviewer:ui',
     at: LATER,
-    validation: { runs: 3, passRate: 1 },
     acknowledgedDangerousStepIds: [stepId],
   });
-  assert.deepEqual(confirmed.publishBlockers, []);
+  const validated = await store.candidates.recordValidation(
+    dangerous.candidateId,
+    passedValidation(),
+    { actor: 'system:validation', at: LATER },
+  );
+  assert.deepEqual(validated.publishBlockers, []);
 });
 
 test('a workflow that references process-injection APIs is blocked', async (t) => {
@@ -343,7 +367,10 @@ test('a workflow that references process-injection APIs is blocked', async (t) =
   const approved = await store.candidates.approve(unsafe.candidateId, {
     actor: 'reviewer:ui',
     at: LATER,
-    validation: { runs: 3, passRate: 1 },
+  });
+  await store.candidates.recordValidation(unsafe.candidateId, passedValidation(), {
+    actor: 'system:validation',
+    at: LATER,
   });
   assert.ok(
     approved.publishBlockers.some(
@@ -394,7 +421,10 @@ test('rollback keeps the published audit badge and package export includes it', 
   await store.candidates.approve(first.candidateId, {
     actor: 'reviewer:ui',
     at: LATER,
-    validation: { runs: 3, passRate: 1 },
+  });
+  await store.candidates.recordValidation(first.candidateId, passedValidation(), {
+    actor: 'system:validation',
+    at: LATER,
   });
   await store.publish('wf.cand', '1.0.0');
 
@@ -404,7 +434,10 @@ test('rollback keeps the published audit badge and package export includes it', 
   await store.candidates.approve(next.candidateId, {
     actor: 'reviewer:ui',
     at: LATER,
-    validation: { runs: 3, passRate: 1 },
+  });
+  await store.candidates.recordValidation(next.candidateId, passedValidation(), {
+    actor: 'system:validation',
+    at: LATER,
   });
   await store.publish('wf.cand', '1.0.1');
 

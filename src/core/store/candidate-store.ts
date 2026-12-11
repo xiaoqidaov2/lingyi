@@ -1,6 +1,10 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { WorkflowCandidate, WorkflowCandidateStatus } from '../../contracts/candidate.js';
+import type {
+  ValidationSummary,
+  WorkflowCandidate,
+  WorkflowCandidateStatus,
+} from '../../contracts/candidate.js';
 import { MAX_ATOMIC_EDITS_PER_CANDIDATE, reviewBadgeSchema } from '../../contracts/candidate.js';
 import type {
   CandidateAuditEntry,
@@ -82,7 +86,6 @@ export type ReviewInput = {
   readonly reason?: string;
   readonly acknowledgedBadges?: readonly string[];
   readonly acknowledgedDangerousStepIds?: readonly string[];
-  readonly validation?: { runs: number; passRate: number; performedAt?: string };
 };
 
 export type EditCandidateInput = {
@@ -561,7 +564,6 @@ export class CandidateStore {
       const next: CandidateRecord = {
         ...record,
         status: 'ready_for_review',
-        ...(input.validation === undefined ? {} : { validation: { ...input.validation } }),
         reviewedAt: at,
         reviewRef: review.reviewRef,
         review,
@@ -582,6 +584,52 @@ export class CandidateStore {
         at,
         status: parsed.status,
         note: `reviewRef=${review.reviewRef}`,
+      });
+      return parsed;
+    });
+  }
+
+  /**
+   * 写入验证执行器的逐次复跑证据。只改验证字段与重算的发布阻塞项；候选内容、
+   * 审查记录与已发布资产都不改。手填数字不再经过这里，`approve` 也不接受验证。
+   */
+  async recordValidation(
+    candidateId: string,
+    validation: ValidationSummary,
+    input: { readonly actor: string; readonly at?: string },
+  ): Promise<CandidateRecord> {
+    const id = assertCandidateId(candidateId);
+    const at = input.at ?? this.nowIso();
+    return withRootLock(this.root, async () => {
+      const record = await this.requireRecord(id);
+      if (record.status === 'published') {
+        throw new LingyiError(
+          ERROR.CANDIDATE_INVALID,
+          `candidate ${id} is published; validation no longer changes it`,
+        );
+      }
+      if (record.status === 'rejected') {
+        throw new LingyiError(
+          ERROR.CANDIDATE_INVALID,
+          `candidate ${id} is rejected; compile a new candidate before validating`,
+        );
+      }
+      const next: CandidateRecord = { ...record, validation: { ...validation } };
+      const parsed = candidateRecordSchema.parse({
+        ...next,
+        publishBlockers: publishBlockersFor(next, {
+          acknowledgedDangerousStepIds: record.review?.acknowledgedDangerousStepIds ?? [],
+        }),
+      });
+      await this.writeRecord(parsed);
+      await this.appendAudit({
+        schemaVersion: 1,
+        candidateId: id,
+        action: 'validated',
+        actor: input.actor,
+        at,
+        status: parsed.status,
+        note: `validation ${validation.status ?? 'unknown'} (${validation.runs} run(s), passRate=${validation.passRate})`,
       });
       return parsed;
     });

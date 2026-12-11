@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "issue": 107,
+  "date": "2026-12-12",
+  "branch": "fix/107-validation-executor",
+  "summary": "发布前由应用层验证执行器连续复跑候选 Workflow 至少 3 次，逐次写入验证证据；GUI 发布自动调用，手填 --runs/--pass-rate 已移除且不再能打开发布门。",
+  "commands": {
+    "verify": {
+      "command": "npm run verify",
+      "exitCode": 0,
+      "result": "lint/typecheck/boundaries/faults/test/reports/directml 全部通过"
+    },
+    "test": {
+      "command": "npm test",
+      "exitCode": 0,
+      "tests": 1000,
+      "pass": 1000,
+      "fail": 0,
+      "skipped": 0,
+      "scriptChecks": {
+        "tests": 11,
+        "pass": 11,
+        "fail": 0
+      }
+    },
+    "build": {
+      "command": "npm run build",
+      "exitCode": 0
+    }
+  },
+  "unitCoverage": {
+    "threePasses": "test/app/candidate-validation.test.ts › 3 次复跑全部 Done：passRate=1，逐次证据落库，发布门打开",
+    "oneFailure": "同文件 › 3 次中 1 次失败：passRate<1，发布门给出 validation_failed",
+    "cancel": "同文件 › 取消：第二次复跑开始前中止，验证记为 cancelled 且不发布",
+    "timeout": "同文件 › 超时：单次复跑不返回时由执行器中止，验证记为 timeout",
+    "noWorkflow": "同文件 › 没有 Workflow：拒绝验证，不伪造通过记录"
+  },
+  "serviceCoverage": {
+    "autoValidateBeforePublish": "test/main/real-service.test.ts › 发布前自动验证：GUI 发布跑 3 次 rerun，逐次证据落盘后才发布",
+    "failureBlocksPublish": "同文件 › 发布前验证任一次失败：发布被拒，候选保持 ready_for_review",
+    "cancel": "同文件 › 候选验证可取消：candidate:validate 返回 cancelled 状态并停止复跑",
+    "realCompositionTraces": "同文件 › 发布前自动验证走真实组合根：3 条 rerun Trace、modelCalls=0 后才发布（runWorkflowReplayComposition + MockDevice，断言 3 条 Trace 各 2 个步骤、0 条模型调用）"
+  },
+  "publishGate": {
+    "machineEvidenceRequired": "validation.status='passed' 且 runs>=3 且 passRate=1 且 attempts.length>=runs",
+    "manualNumbers": "CLI review 的 --runs/--pass-rate 返回 UsageError；旧记录没有 status/attempts 时发布门报 validation_unverified",
+    "blockerDetails": [
+      "validation_missing",
+      "validation_unverified",
+      "validation_incomplete",
+      "validation_failed",
+      "validation_cancelled",
+      "validation_timeout"
+    ]
+  },
+  "notVerified": [
+    "真实桌面上的 GUI 交互走查（点击发布→3 次真机复跑→发布）未执行；本次用真实组合根（runWorkflowReplayComposition + MockDevice）覆盖复跑与 Trace，用渲染层 DOM 测试覆盖发布对话框/按钮状态。真机窗口与游戏状态相关的走查仍需人工执行。"
+  ]
+}

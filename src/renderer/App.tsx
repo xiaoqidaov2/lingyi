@@ -269,6 +269,8 @@ export function App(): ReactNode {
   const [runtimeConfigSaved, setRuntimeConfigSaved] = useState<RuntimeConfigSaveResponse | undefined>(
     undefined,
   );
+  /** 正在验证并发布的候选；对话框据此禁用确认并显示取消验证。 */
+  const [publishingId, setPublishingId] = useState<string | undefined>(undefined);
 
   const bridge = typeof window === 'undefined' ? undefined : window.lingyi;
   const [picker, setPicker] = useState<WindowPickerState>(INITIAL_WINDOW_PICKER);
@@ -1720,30 +1722,50 @@ export function App(): ReactNode {
           dangerSteps={actions.dangerStepsOf(dialog.candidateId)}
           uncertainty={candidate.uncertaintyCount}
           blockers={candidate.blockers.map((blocker) => blocker.message)}
-          onCancel={() => dispatch({ kind: 'dialog', dialog: undefined })}
+          validationRequired={candidate.validationRequired}
+          confirmDisabled={!candidate.canPublish}
+          busy={publishingId === dialog.candidateId}
+          onCancel={() => {
+            if (publishingId === dialog.candidateId && bridge !== undefined) {
+              void bridge.invoke('lingyi:candidate:validate:cancel', {
+                candidateId: dialog.candidateId,
+              });
+            }
+            dispatch({ kind: 'dialog', dialog: undefined });
+          }}
           onConfirm={() => {
-            if (bridge === undefined) {
+            if (bridge === undefined || publishingId !== undefined) {
               return;
             }
             const candidateId = dialog.candidateId;
+            setPublishingId(candidateId);
             void (async () => {
-              const published = await bridge.invoke('lingyi:candidate:publish', {
-                candidateId,
-                acknowledgedBadges: [...candidate.badges],
-              });
-              if (!published.ok) {
-                dispatch({ kind: 'notice', severity: 'error', text: published.message });
-                return;
+              try {
+                const published = await bridge.invoke('lingyi:candidate:publish', {
+                  candidateId,
+                  acknowledgedBadges: [...candidate.badges],
+                });
+                if (!published.ok) {
+                  dispatch({ kind: 'notice', severity: 'error', text: published.message });
+                  // 失败也要刷新卡片：验证证据与阻塞项可能已经更新。
+                  const view = await bridge.invoke('lingyi:candidate:get', { candidateId });
+                  if (view.ok) {
+                    dispatch({ kind: 'candidate', view: view.data as CandidateView });
+                  }
+                  return;
+                }
+                const ref = published.data as PublishedRef;
+                dispatch({
+                  kind: 'published',
+                  candidateId,
+                  version: ref.version,
+                  at: ref.publishedAt,
+                });
+                dispatch({ kind: 'dialog', dialog: undefined });
+                loadWorkflows();
+              } finally {
+                setPublishingId(undefined);
               }
-              const ref = published.data as PublishedRef;
-              dispatch({
-                kind: 'published',
-                candidateId,
-                version: ref.version,
-                at: ref.publishedAt,
-              });
-              dispatch({ kind: 'dialog', dialog: undefined });
-              loadWorkflows();
             })();
           }}
         />

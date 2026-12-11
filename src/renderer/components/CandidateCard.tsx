@@ -100,10 +100,15 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
           {' · '}
           {view.validation === undefined
             ? T.candidateCard.unvalidated
-            : fill(T.candidateCard.validation, {
-                runs: view.validation.runs,
-                rate: formatPercent(view.validation.passRate),
-              })}
+            : view.validation.status !== undefined && view.validation.status !== 'passed'
+              ? fill(T.candidateCard.validationNotPassed, {
+                  runs: view.validation.runs,
+                  rate: formatPercent(view.validation.passRate),
+                })
+              : fill(T.candidateCard.validation, {
+                  runs: view.validation.runs,
+                  rate: formatPercent(view.validation.passRate),
+                })}
           {' · '}
           {fill(T.candidateCard.uncertainty, { n: view.uncertaintyCount })}
         </span>
@@ -127,7 +132,7 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
           disabled={!view.canPublish}
           title={view.canPublish ? undefined : (view.blockers[0]?.message ?? T.candidateCard.readOnlyReason)}
         >
-          {T.candidateCard.publish}
+          {view.validationRequired ? T.candidateCard.validateAndPublish : T.candidateCard.publish}
         </Button>
         <Button onClick={props.onEdit} disabled={!view.canEdit}>
           {T.candidateCard.edit}
@@ -139,6 +144,10 @@ export function CandidateCard(props: CandidateCardProps): ReactNode {
           {props.expanded ? T.candidateCard.collapseDiff : T.candidateCard.expandDiff}
         </Button>
       </div>
+
+      {view.canPublish && view.validationRequired ? (
+        <div className="blocker">{T.candidateCard.validationHint}</div>
+      ) : null}
 
       {view.canPublish ? null : (
         <div className="blocker">

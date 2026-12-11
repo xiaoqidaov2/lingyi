@@ -7,6 +7,7 @@ import test from 'node:test';
 import { z } from 'zod';
 import { type CliIO, runCli } from '../../src/cli/index.js';
 import { ERROR } from '../../src/contracts/errors.js';
+import { CandidateStore } from '../../src/core/store/candidate-store.js';
 
 type Captured = { io: CliIO; out: string[]; err: string[] };
 
@@ -63,11 +64,34 @@ async function compileAsset(
 
 async function approveAsset(root: string, candidateId: string): Promise<void> {
   const captured = capture();
-  const code = await runCli(
-    ['--root', root, 'review', candidateId, '--approve', '--runs', '3', '--pass-rate', '1'],
-    { io: captured.io, now: NOW },
-  );
+  const code = await runCli(['--root', root, 'review', candidateId, '--approve'], {
+    io: captured.io,
+    now: NOW,
+  });
   assert.equal(code, 0, captured.err.join('\n'));
+  // 手填数字已移除；发布前验证由执行器写入逐次证据，测试在这里模拟执行器结果。
+  const at = NOW().toISOString();
+  await new CandidateStore(root).recordValidation(
+    candidateId,
+    {
+      runs: 3,
+      passRate: 1,
+      performedAt: at,
+      status: 'passed',
+      attempts: Array.from({ length: 3 }, (_, index) => ({
+        attempt: index + 1,
+        runId: `val-${index + 1}`,
+        startedAt: at,
+        finishedAt: at,
+        outcome: 'passed',
+        terminal: 'Done',
+        modelCalls: 0,
+        steps: 1,
+        tracePath: `traces/val-${index + 1}/trace.jsonl`,
+      })),
+    },
+    { actor: 'test:validation', at },
+  );
 }
 
 test('compile saves a workflow asset and repeated compilation is idempotent', async (t) => {
@@ -155,6 +179,47 @@ test('publish switches the current version and refuses an unknown version', asyn
     1,
   );
   assert.match(missing.err.join('\n'), new RegExp(ERROR.STORE_VERSION_NOT_FOUND));
+});
+
+test('review refuses hand-filled run counts and publish stays blocked without evidence', async (t) => {
+  const root = await tempRoot(t);
+  const compiled = await compileAsset(root);
+
+  const handFilled = capture();
+  assert.equal(
+    await runCli(
+      [
+        '--root',
+        root,
+        'review',
+        compiled.candidateId,
+        '--approve',
+        '--runs',
+        '3',
+        '--pass-rate',
+        '1',
+      ],
+      { io: handFilled.io, now: NOW },
+    ),
+    1,
+  );
+  assert.match(handFilled.err.join('\n'), /--runs\/--pass-rate 已移除/);
+
+  const approved = capture();
+  assert.equal(
+    await runCli(['--root', root, 'review', compiled.candidateId, '--approve'], {
+      io: approved.io,
+      now: NOW,
+    }),
+    0,
+  );
+
+  const blocked = capture();
+  assert.equal(
+    await runCli(['--root', root, 'publish', 'wf.cli', '0.1.0'], { io: blocked.io, now: NOW }),
+    1,
+  );
+  assert.match(blocked.err.join('\n'), /validation_missing/);
 });
 
 test('rollback returns to the previous version and refuses an unknown version', async (t) => {

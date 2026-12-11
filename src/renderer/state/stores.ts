@@ -1,4 +1,4 @@
-import type { CandidateOrigin } from '../../contracts/candidate.js';
+import type { CandidateOrigin, ValidationOutcome } from '../../contracts/candidate.js';
 import type { RunMode, SideEffectLevel, TerminalState } from '../../contracts/common.js';
 import type { ErrorCode } from '../../contracts/errors.js';
 import type {
@@ -372,7 +372,16 @@ export type CandidateCardView = {
   badges: readonly string[];
   blockers: CandidateView['publishBlockers'];
   evidence: CandidateView['evidence'];
-  validation: { runs: number; passRate: number; performedAt: string | undefined } | undefined;
+  validation:
+    | {
+        runs: number;
+        passRate: number;
+        performedAt: string | undefined;
+        status: ValidationOutcome | undefined;
+      }
+    | undefined;
+  /** 只有验证类阻塞项：卡片允许点「验证并发布」，由主进程跑完复跑再发布。 */
+  validationRequired: boolean;
   uncertaintyCount: number;
   /** 编辑生成新候选后指向新 ID，旧卡保留可追溯（TRD §7.5.2）。 */
   supersededBy: string | undefined;
@@ -590,6 +599,16 @@ export function appendProgressLines(
 
 /* ------------------------------------------------------ candidate store reducers */
 
+/** 发布阻塞项里只有这些由「验证并发布」自动解决；其余阻塞仍需先处理。 */
+const VALIDATION_BLOCKER_DETAILS: Readonly<Record<string, true>> = {
+  validation_missing: true,
+  validation_incomplete: true,
+  validation_failed: true,
+  validation_cancelled: true,
+  validation_timeout: true,
+  validation_unverified: true,
+};
+
 /** `CandidateView` → 卡片投影：可用操作与阻塞原因一次算清，视图不再二次判断。 */
 export function deriveCandidateCard(view: CandidateView): CandidateCardView {
   const { candidate } = view;
@@ -602,6 +621,9 @@ export function deriveCandidateCard(view: CandidateView): CandidateCardView {
       : (SKILL_CARD_STATUS[candidate.status] ?? 'not_reviewable');
   const reviewable = cardStatus === 'ready_for_review';
   const badges = candidate.badges ?? [];
+  const otherBlockers = view.publishBlockers.filter(
+    (blocker) => VALIDATION_BLOCKER_DETAILS[blocker.detail ?? ''] !== true,
+  );
   return {
     candidateId: candidate.candidateId,
     candidateType: candidate.candidateType,
@@ -617,15 +639,18 @@ export function deriveCandidateCard(view: CandidateView): CandidateCardView {
             runs: candidate.validation.runs,
             passRate: candidate.validation.passRate,
             performedAt: candidate.validation.performedAt,
+            status: candidate.validation.status,
           }
         : undefined,
+    validationRequired: view.publishBlockers.length > otherBlockers.length,
     uncertaintyCount: candidate.candidateType === 'workflow' ? candidate.uncertainty.length : 0,
     supersededBy: undefined,
     published: undefined,
     rejectionReason: undefined,
     // 迁移候选只可查看、导出与回滚（PRD §6.4）。
     canEdit: reviewable && !migration && candidate.candidateType === 'workflow',
-    canPublish: reviewable && !migration && view.publishBlockers.length === 0,
+    // 验证类阻塞项由发布路径自动复跑解决，所以它们不再禁用发布按钮。
+    canPublish: reviewable && !migration && otherBlockers.length === 0,
     canReject: reviewable && !migration,
     canRerun: candidate.status === 'published' && !migration,
     canExport: true,

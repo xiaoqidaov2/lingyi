@@ -70,6 +70,12 @@ export type GuiService = {
   publishCandidate(
     payload: InvokeRequestOf<'lingyi:candidate:publish'>,
   ): Awaitable<InvokeResponseOf<'lingyi:candidate:publish'>>;
+  validateCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:validate'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:candidate:validate'>>;
+  cancelCandidateValidation(
+    payload: InvokeRequestOf<'lingyi:candidate:validate:cancel'>,
+  ): Awaitable<InvokeResponseOf<'lingyi:candidate:validate:cancel'>>;
   rejectCandidate(payload: InvokeRequestOf<'lingyi:candidate:reject'>): Awaitable<null>;
   respondAuthorization(
     payload: InvokeRequestOf<'lingyi:auth:respond'>,
@@ -151,6 +157,8 @@ export const CHANNEL_METHOD: Readonly<Record<InvokeChannelName, keyof GuiService
   'lingyi:candidate:get': 'getCandidate',
   'lingyi:candidate:edit': 'editCandidate',
   'lingyi:candidate:publish': 'publishCandidate',
+  'lingyi:candidate:validate': 'validateCandidate',
+  'lingyi:candidate:validate:cancel': 'cancelCandidateValidation',
   'lingyi:candidate:reject': 'rejectCandidate',
   'lingyi:auth:respond': 'respondAuthorization',
   'lingyi:capability:get': 'getCapability',

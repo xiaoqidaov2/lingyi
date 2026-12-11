@@ -1853,7 +1853,25 @@ type WorkflowCandidate = {
   diff: JsonPatchOp[];               // RFC 6902，路径限定在负载白名单子树
   evidence: EvidenceRef[];           // Trace 步骤、帧、用户反馈
   compileReport?: CompileReport;
-  validation?: { runs: number; passRate: number; performedAt?: string };
+  validation?: {
+    runs: number;
+    passRate: number;
+    performedAt?: string;
+    status?: 'passed' | 'failed' | 'cancelled' | 'timeout';
+    attempts?: {
+      attempt: number;
+      runId: string;
+      startedAt: string;
+      finishedAt: string;
+      outcome: 'passed' | 'failed' | 'cancelled' | 'timeout';
+      terminal?: 'Done' | 'Failed' | 'Aborted' | 'BudgetExhausted';
+      modelCalls: number;
+      steps: number;
+      tracePath?: string;
+      errorCode?: string;
+      detail?: string;
+    }[];
+  };
   uncertainty: UncertaintyFlag[];    // 不确定步骤、回退锚点、歧义断言
   canary?: CanaryResult;             // 仅 Skill
   badges: ReviewBadge[];
@@ -1872,7 +1890,7 @@ type ReviewBadge = 'not_golden_validated' | 'canary_insufficient' | 'canary_insu
 - 迁移审查卡固定只读：不可发布、不可运行、不可调度，只可查看、导出与回滚（5.4）；
 - 发布/拒绝必须由用户确认，发布生成新版本；拒绝写入拒绝历史（Skill 用于 5.10 的相似度拦截）。
 
-**验证与发布**：Candidate 必须通过 5.6 的结构与语义校验；发布前验证次数与通过率按 08 章发布门执行（旧 `docs/SKILL.md` 的“回放 ≥3 次、pass_rate 1.0”作为历史参考，不直接作为本章数字）。验证失败保留旧版本继续可用，Candidate 标为已拒绝（PRD §4.3）。
+**验证与发布**：Candidate 必须通过 5.6 的结构与语义校验；发布前由验证执行器（应用层 `validateCandidate`）按 Workflow 的 goal/断言/预算连续复跑 ≥3 次，逐次记录结果、Trace、时间与 `modelCalls`，任一次失败 `passRate<1`，取消/超时分别记为 `cancelled`/`timeout`。GUI 发布前自动调用执行器；CLI `review --runs --pass-rate` 已移除，手填数字不再进入验证记录。发布门只认逐次证据齐全的 `status=passed`，不能跳过。验证失败保留旧版本继续可用，Candidate 保持不变（PRD §4.3）。
 
 **diff 约束**：路径不得指向 `permissions`、`version`、`schemaVersion` 等元数据字段；企图扩大权限的 diff 直接 `CANDIDATE_INVALID`（PRD §9.4-2）。
 
@@ -3207,7 +3225,7 @@ type CandidateEditRequest = {
 | 变更 diff | 步骤增删改、断言、副作用等级变化、`progressFields`、`noProgressWindowSteps`；RFC 6902 渲染为分组表格 | 逐条展开证据 |
 | 不确定项 | `uncertainty[]`：回退锚点、歧义断言、可选步骤、动态值 | 链接到对应步骤 |
 | 证据 | `evidence[]`：Trace 步骤、帧、用户反馈；帧懒加载 | 卡片内展开，不跳页 |
-| 验证 | `validation.runs/passRate/performedAt`；编译报告的拒绝与警告 | 未验证时显示「未验证」 |
+| 验证 | `validation.runs/passRate/performedAt/status/attempts`；编译报告的拒绝与警告 | 未验证时显示「未验证」；失败/取消/超时显示原因 |
 | Canary（Skill） | 证据 Trace 与 Canary Trace 隔离结果；不足 3 条时显示具体类别 | 只读 |
 | 发布阻塞 | `publishBlockers[]`：`CANDIDATE_INVALID` 明细、`progress_fields_missing` 子原因、危险步骤未授权 | 点击定位字段 |
 
@@ -3786,6 +3804,8 @@ NFR-08 与 PRD §14 要求“依赖版本锁定；发布前生成许可证、第
 | G3 模型闭环 | `npm run accept:repair` 全绿：修复只出 Candidate、三类门控、Canary 隔离、单一活跃候选 | 抽查诊断包、证据引用与候选结构校验；确认自动化未被用户确认替代 | 不进入 G4 |
 | G4 试点发布 | `npm run accept:pilot` 全绿；`package` 与 `compliance` 作业通过；替换验证证据通过；DirectML 检查通过 | 干净 Windows 10/11 安装/启动/卸载；中文与可访问性走查；无高危缺陷；LGPL 记录与法律复核；最终许可证确认（PRD §17） | 不发布；修复后重跑全部门 |
 | G5 通用 Work | `npm test` 的 work 三轮集成用例（§8.5）+ `npm run verify`；不配置游戏 exe/档案也能启动 work run | 同一 session 三轮人工走查：读 → 改 → 跑并修；确认第 2 轮引用第 1 轮内容、补丁只改目标行、失败尾部可见；`git diff` 只含预期改动 | 不进入 P2 |
+
+**候选发布门**：Workflow 候选的 `validation` 必须是验证执行器写入的逐次复跑证据——`status='passed'`、`runs≥3`、`passRate=1`、`attempts.length≥runs`，且每次 `modelCalls=0`。`validation_missing`、`validation_unverified`（手填数字）、`validation_incomplete`、`validation_failed`、`validation_cancelled`、`validation_timeout` 任一存在即拒绝发布，不提供 skip 分支。GUI 发布前自动执行验证；`candidate:validate:cancel` 只中止本次验证，不改候选内容或已发布资产。
 
 **发布包清单**：安装包、sha256 校验和、SBOM、`THIRD_PARTY_NOTICES`、`LGPL-COMPLIANCE.json`、GPL/LGPL 全文、Maa 对应源码或书面要约、`BUILD-INFO.json`、pilot 与 G0–G3 验收报告。缺任一项，`release` 作业失败。
 

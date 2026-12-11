@@ -209,6 +209,60 @@ test('重复发布回执不改变卡片（幂等）', () => {
   assert.equal(twice, once);
 });
 
+test('只有验证类阻塞时发布仍可用：卡片改为「验证并发布」并提示自动复跑', () => {
+  const missing: CandidateView = {
+    ...demoCandidateView,
+    publishBlockers: [
+      {
+        code: 'CANDIDATE_INVALID',
+        detail: 'validation_missing',
+        message: 'candidate has no replay validation',
+      },
+    ],
+  };
+  const state = applyCandidateView(initialAppState(), missing);
+  const view = state.gui.candidate.cards['cand-01'];
+  assert.ok(view !== undefined);
+  assert.equal(view.canPublish, true);
+  assert.equal(view.validationRequired, true);
+
+  const html = render(view, missing);
+  assert.match(html, /验证并发布/);
+  assert.match(html, /发布前自动复跑 3 次/);
+  const publishButton = html.match(/<button[^>]*>验证并发布<\/button>/)?.[0] ?? '';
+  assert.ok(publishButton.length > 0, '找不到验证并发布按钮');
+  assert.doesNotMatch(publishButton, /disabled=""/);
+});
+
+test('验证失败的候选显示未通过与阻塞原因，发布按钮仍可重试验证', () => {
+  const failed: CandidateView = {
+    ...demoCandidateView,
+    candidate: {
+      ...demoCandidateView.candidate,
+      validation: {
+        runs: 3,
+        passRate: 2 / 3,
+        performedAt: '2026-12-09T09:00:00.000Z',
+        status: 'failed',
+      },
+    },
+    publishBlockers: [
+      {
+        code: 'CANDIDATE_INVALID',
+        detail: 'validation_failed',
+        message: 'validation pass rate is 0.6666666666666666, expected 1.0',
+      },
+    ],
+  } as CandidateView;
+  const state = applyCandidateView(initialAppState(), failed);
+  const view = state.gui.candidate.cards['cand-01'];
+  assert.ok(view !== undefined);
+  assert.equal(view.canPublish, true);
+  const html = render(view, failed);
+  assert.match(html, /验证未通过/);
+  assert.match(html, /pass rate is 0\.66/);
+});
+
 test('候选卡键盘可达：发布/编辑/拒绝/展开都是原生按钮', () => {
   const { view, raw } = stateWithCandidate();
   const html = render(view, raw);

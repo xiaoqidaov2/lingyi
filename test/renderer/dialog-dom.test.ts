@@ -42,6 +42,9 @@ function publishProps(overrides: Partial<PublishDialogProps> = {}): PublishDialo
     dangerSteps: 2,
     uncertainty: 1,
     blockers: [],
+    validationRequired: false,
+    confirmDisabled: false,
+    busy: false,
     onCancel: () => undefined,
     onConfirm: () => undefined,
     ...overrides,
@@ -116,6 +119,34 @@ test('危险确认不因点击遮罩而关闭', async () => {
   await settle(20);
   assert.ok(document.querySelector('[data-dialog="publish"]') !== null, '遮罩点击不关闭');
   await mounted.unmount();
+});
+
+test('验证并发布：只有验证阻塞时可确认，验证中禁用并显示取消验证', async () => {
+  const mounted = await renderUi(
+    createElement(
+      PublishDialog,
+      publishProps({
+        validationRequired: true,
+        blockers: ['candidate has no replay validation'],
+      }),
+    ),
+  );
+  const confirm = document.querySelector<HTMLElement>('#publish-confirm');
+  assert.ok(confirm !== null);
+  assert.equal(confirm.getAttribute('disabled'), null, '验证类阻塞不阻止点击');
+  assert.match(confirm.textContent ?? '', /验证并发布/);
+  assert.match(document.body.textContent ?? '', /自动复跑 3 次/);
+  await mounted.unmount();
+
+  const busy = await renderUi(
+    createElement(PublishDialog, publishProps({ validationRequired: true, busy: true })),
+  );
+  const busyConfirm = document.querySelector<HTMLElement>('#publish-confirm');
+  assert.ok(busyConfirm !== null);
+  assert.notEqual(busyConfirm.getAttribute('disabled'), null);
+  assert.match(busyConfirm.textContent ?? '', /正在复跑验证/);
+  assert.match(document.body.textContent ?? '', /取消验证/);
+  await busy.unmount();
 });
 
 test('中断确认保留 alertdialog 语义', async () => {
