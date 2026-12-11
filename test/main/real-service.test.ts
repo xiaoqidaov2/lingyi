@@ -677,6 +677,14 @@ test('控制通道：待确认副作用阻断恢复（RUN_RESUME_BLOCKED）', as
     await paused.promise;
 
     await assert.rejects(
+      () => service.resumeRun({ runId, fromCheckpoint: true }),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.CONTRACT_PARAM_INVALID);
+        return true;
+      },
+    );
+    await assert.rejects(
       () => service.resumeRun({ runId }),
       (error: unknown) => {
         assert.ok(error instanceof LingyiError);
@@ -825,7 +833,14 @@ test('控制通道：进程重启后从磁盘 checkpoint 重建运行', async ()
       executor: resumeExecutor,
       clock: { now: () => 1_700_000_000_000 },
     });
-    const receipt = await second.resumeRun({ runId });
+    // 重启后的 session:open 必须直接给出可重建状态，而不是等用户点一次才发现。
+    const recovered = await second.openSession({ sessionId: acceptance.sessionId });
+    assert.deepEqual(recovered.runs[0]?.recovery, {
+      available: true,
+      resumedFrom: 0,
+      pendingSideEffects: [],
+    });
+    const receipt = await second.resumeRun({ runId, fromCheckpoint: true });
     assert.deepEqual(receipt, {
       resumed: true,
       pendingSideEffects: [],
@@ -838,6 +853,84 @@ test('控制通道：进程重启后从磁盘 checkpoint 重建运行', async ()
     assert.equal(seen[0]?.resume?.runId, runId);
     const session = await second.openSession({ sessionId: acceptance.sessionId });
     assert.equal(session.items.filter((item) => item.kind === 'user_goal').length, 1);
+    assert.equal(session.runs[0]?.terminal, 'Done');
+    assert.equal(session.runs[0]?.recovery, undefined);
+    await second.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('控制通道：重启后有未确认副作用时恢复卡直接标记阻断', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const started = Promise.withResolvers<void>();
+    const hangExecutor: GuiRunExecutor = async () => {
+      started.resolve();
+      return await new Promise<never>(() => undefined);
+    };
+    const first = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor: hangExecutor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+    const acceptance = await first.submitGoal({
+      text: '待确认副作用重启',
+      mode: 'explore',
+      budget: BUDGET,
+    });
+    const runId = acceptance.runId;
+    assert.ok(runId);
+    await started.promise;
+    await first.dispose();
+
+    const pending: PendingSideEffect = {
+      stepId: 'S12',
+      actionDigest: 'digest-s12',
+      sideEffect: 'dangerous',
+      status: 'possibly_executed',
+      confirmation: 'pending',
+      recordedAt: new Date(1_700_000_000_000).toISOString(),
+    };
+    const ledger = { schemaVersion: 1 as const, entries: {}, pendingSideEffects: [pending] };
+    await new FileCheckpointStore(dataRoot).write({
+      runId,
+      seq: 0,
+      mode: 'explore',
+      schemaVersion: 1,
+      workflowState: { stepId: 'S12', attempt: 0, counters: { rounds: 0, modelCalls: 0 } },
+      ledger,
+      ledgerHash: ledgerDigest(ledger),
+      pendingSideEffects: [pending],
+      budget: { stepsUsed: 2, durationMs: 0, tokensUsed: 0, costUsed: null },
+      envFingerprint: 'env-digest',
+      traceSeq: 2,
+      createdAt: new Date(1_700_000_000_000).toISOString(),
+    });
+
+    const second = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor: hangExecutor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+    const recovered = await second.openSession({ sessionId: acceptance.sessionId });
+    assert.equal(recovered.runs[0]?.recovery?.available, false);
+    assert.equal(recovered.runs[0]?.recovery?.blockedReason, 'pending_side_effect');
+    assert.equal(recovered.runs[0]?.recovery?.resumedFrom, 2);
+    assert.deepEqual(recovered.runs[0]?.recovery?.pendingSideEffects, [pending]);
+    await assert.rejects(
+      () => second.resumeRun({ runId, fromCheckpoint: true }),
+      (error: unknown) => {
+        assert.ok(error instanceof LingyiError);
+        assert.equal(error.code, ERROR.RUN_RESUME_BLOCKED);
+        return true;
+      },
+    );
     await second.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });

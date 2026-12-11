@@ -26,6 +26,8 @@ export type GuiActions = {
   stopRun(runId: string): void;
   pauseRun(runId: string): void;
   resumeRun(runId: string): void;
+  /** 进程重启后的运行：显式从 checkpoint 重建（`run:resume.fromCheckpoint=true`）。 */
+  rebuildRun(runId: string): void;
   requestInterrupt(runId: string): void;
   publishCandidate(candidateId: string): void;
   requestEditCandidate(candidateId: string): void;

@@ -114,6 +114,30 @@ test('出口：示例候选视图满足 CandidateView 契约', async () => {
   assert.equal((result as { ok: boolean }).ok, true);
 });
 
+test('run:resume 接受 fromCheckpoint 并原样交给服务层', async () => {
+  let seen: unknown;
+  const router = routerWithService({
+    resumeRun(payload) {
+      seen = payload;
+      return { resumed: true, pendingSideEffects: [], kind: 'rebuilt', resumedFrom: 7 };
+    },
+  });
+  const result = await router.dispatch('lingyi:run:resume', {
+    requestId: 'r9',
+    payload: { runId: 'run-01', fromCheckpoint: true },
+  });
+  const checked = parseInvokeResult('lingyi:run:resume', result);
+  assert.equal(checked.ok, true);
+  if (!checked.ok) return;
+  assert.deepEqual(seen, { runId: 'run-01', fromCheckpoint: true });
+  assert.deepEqual(checked.data, {
+    resumed: true,
+    pendingSideEffects: [],
+    kind: 'rebuilt',
+    resumedFrom: 7,
+  });
+});
+
 test('出口：服务抛出的契约错误码原样透传，消息不含堆栈', async () => {
   const service = new DemoGuiService({
     runEvent: () => undefined,

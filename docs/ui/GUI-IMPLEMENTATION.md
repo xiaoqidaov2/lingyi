@@ -62,7 +62,8 @@
 
 | RunEvent | 运行状态卡 | Candidate 卡 | 危险动作确认卡 |
 |---|---|---|---|
-| `run.started` | 新建卡：状态「运行中」、执行对象（`id@version` 或「模型探索」）、模式徽标、预算上限与四条预算归零（费用 `null` → 「—」） | — | — |
+| `session:open.runs[].recovery` | 未终止运行建「已中断」卡：显示开始时间与 `resumedFrom`；`available` 且无待确认副作用时出现「从检查点重建」 | — | 已有 live 快照的 run 不覆盖 |
+| `run.started` | 新建卡：状态「运行中」、执行对象（`id@version` 或「模型探索」）、模式徽标、预算上限与四条预算归零（费用 `null` → 「—」）；重建分段显示「续接 Trace #N」并收起恢复卡 | — | — |
 | `probe.completed` / `context.assembled` | 无可见变化（阶段由 `run.state` 推进） | — | — |
 | `run.state` | 七步进度条下标推进；`Paused`/`AwaitingAuthorization`/`CorrectionPending`/`PendingSideEffectConfirmation` 不推进，保留最后主阶段 | — | — |
 | `observe.completed` | 记录 `lastFrameSha256`（证据区显示当前帧哈希） | — | — |
@@ -146,3 +147,17 @@ npm run dev:gui     # 构建后用真实服务启动窗口（示例数据用 npm
 | 11 | Sheet 打开后连续 Tab / Shift+Tab | 焦点在面板内循环，不跑到背景对话流 |
 
 G4 复跑时把本表 #1–#11 的截图与结果贴到 Issue #42。
+
+## 8. G4 手动走查：重启后从 checkpoint 重建（Issue #62）
+
+前置：真实服务已跑到至少第 2 步并写过 checkpoint；`gui/sessions.json` 里该 run 没有 terminal。
+
+| # | 操作 | 期望 |
+|---|---|---|
+| 1 | 直接杀 GUI 进程后重启 | 会话恢复，原运行卡以「已中断」出现，显示开始时间与「从检查点重建」 |
+| 2 | 观察卡头 | 有 checkpoint 时显示「续接 Trace #N」；按钮可用 |
+| 3 | 点击「从检查点重建」 | 按钮变「正在重建…」并禁用；回执后出现「已从检查点重建：续接 Trace #N」 |
+| 4 | 观察新分段 | 卡片转「运行中」；`run.started` 带 `resumedFrom`；已提交步骤不重复出现 `action.dispatched` |
+| 5 | 在 checkpoint 留一个 `confirmation:"pending"` 的副作用后重启 | 卡头显示「待确认副作用」，按钮禁用，正文列出步骤号与「确认前不能重建」 |
+| 6 | 删除该 run 的 checkpoint 目录后重启 | 按钮禁用，原因「没有找到可用的检查点」 |
+| 7 | 双击重建按钮 / 键盘连续 Enter | 只发一次 `run:resume`；第二次点击被在途锁挡住 |

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { BudgetPolicy } from '../../contracts/run.js';
-import { formatCost, formatDuration, ratio, shortHash } from '../format.js';
+import { formatClock, formatCost, formatDuration, ratio, shortHash } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import { type RunCardStatus, type RunCardView, SEVEN_PHASES } from '../state/stores.js';
 import { FrameThumb } from './FrameThumb.js';
@@ -25,6 +25,7 @@ const STATUS_TONE: Readonly<Record<RunCardStatus, Tone>> = {
   awaiting_authorization: 'warning',
   paused: 'neutral',
   pending_side_effect: 'danger',
+  interrupted: 'warning',
   done: 'accent',
   failed: 'danger',
   aborted: 'neutral',
@@ -102,8 +103,42 @@ export type RunCardProps = {
   onStop: () => void;
   onPause: () => void;
   onResume: () => void;
+  onRebuild: () => void;
   onInterrupt: () => void;
 };
+
+/** 恢复卡不可重建的原因；可用时返回 undefined。 */
+function recoveryReason(view: RunCardView): string | undefined {
+  const recovery = view.recovery;
+  if (
+    recovery === undefined ||
+    (recovery.available && recovery.blockedReason === undefined)
+  ) {
+    return undefined;
+  }
+  if (
+    recovery.pendingSideEffects.length > 0 ||
+    recovery.blockedReason === 'pending_side_effect'
+  ) {
+    return fill(T.runCard.recoveryPending, {
+      step: recovery.pendingSideEffects[0]?.stepId ?? recovery.blockedDetail ?? '—',
+    });
+  }
+  switch (recovery.blockedReason) {
+    case 'checkpoint_missing':
+      return T.runCard.recoveryMissing;
+    case 'checkpoint_invalid':
+      return T.runCard.recoveryInvalid;
+    case 'mode_unwired':
+      return fill(T.runCard.recoveryModeUnwired, {
+        mode: view.mode === undefined ? '—' : T.modes[view.mode],
+      });
+    case 'resume_rejected':
+      return fill(T.runCard.recoveryRejected, { code: recovery.blockedDetail ?? '—' });
+    case undefined:
+      return T.runCard.recoveryInvalid;
+  }
+}
 
 export function RunCard(props: RunCardProps): ReactNode {
   const { view } = props;
@@ -130,8 +165,18 @@ export function RunCard(props: RunCardProps): ReactNode {
         <span aria-live="polite">
           <Badge tone={tone}>{statusText}</Badge>
         </span>
+        {view.recovery !== undefined &&
+        (view.recovery.pendingSideEffects.length > 0 ||
+          view.recovery.blockedReason === 'pending_side_effect') ? (
+          <Badge tone="danger">{T.runStatus.pending_side_effect}</Badge>
+        ) : null}
         <Badge>{view.workflowLabel ?? T.runCard.modelExplore}</Badge>
         {view.mode === undefined ? null : <Badge tone="info">{T.modes[view.mode]}</Badge>}
+        {view.resumedFrom === undefined ? null : (
+          <Badge tone="info">
+            {fill(T.runCard.resumedFrom, { seq: view.resumedFrom })}
+          </Badge>
+        )}
         {view.stream === 'reconnecting' ? (
           <Badge tone="warning">{T.runCard.lastKnown}</Badge>
         ) : null}
@@ -145,9 +190,11 @@ export function RunCard(props: RunCardProps): ReactNode {
                 })}
           </Badge>
         )}
-        <Button variant="quiet" onClick={props.onToggleEvidence}>
-          {props.expanded ? T.runCard.collapseEvidence : T.runCard.expandEvidence}
-        </Button>
+        {view.recovery === undefined ? (
+          <Button variant="quiet" onClick={props.onToggleEvidence}>
+            {props.expanded ? T.runCard.collapseEvidence : T.runCard.expandEvidence}
+          </Button>
+        ) : null}
         {view.canStop ? (
           <Tooltip content={T.runCard.stopHint}>
             <Button variant="stop" onClick={props.onStop} ariaLabel={T.runCard.stopHint}>
@@ -163,6 +210,23 @@ export function RunCard(props: RunCardProps): ReactNode {
         {view.canResume ? (
           <Button variant="primary" onClick={props.onResume}>
             {T.runCard.resume}
+          </Button>
+        ) : null}
+        {view.canRebuild ? (
+          <Tooltip content={T.runCard.rebuildHint}>
+            <Button variant="primary" onClick={props.onRebuild}>
+              {T.runCard.rebuild}
+            </Button>
+          </Tooltip>
+        ) : null}
+        {view.recovery !== undefined && !view.canRebuild ? (
+          <Button
+            variant="default"
+            disabled
+            title={recoveryReason(view) ?? T.runCard.rebuilding}
+            ariaLabel={recoveryReason(view) ?? T.runCard.rebuilding}
+          >
+            {view.recovery.rebuilding ? T.runCard.rebuilding : T.runCard.rebuild}
           </Button>
         ) : null}
         <DropdownMenu>
@@ -190,6 +254,8 @@ export function RunCard(props: RunCardProps): ReactNode {
         </div>
       ) : null}
 
+      {view.recovery === undefined ? (
+        <>
       {view.pendingSideEffects.length === 0 ? (
         <PhaseBar barIndex={view.barIndex} status={view.status} />
       ) : (
@@ -261,6 +327,29 @@ export function RunCard(props: RunCardProps): ReactNode {
           </div>
         )}
       </div>
+        </>
+      ) : (
+        <div className="recovery">
+          <div
+            className="banner"
+            data-severity={recoveryReason(view) === undefined ? 'warning' : 'error'}
+            role="status"
+          >
+            <strong>{T.runCard.recoveryTitle}</strong>{' '}
+            {view.recovery?.rebuilding === true
+              ? T.runCard.rebuilding
+              : (recoveryReason(view) ??
+                fill(T.runCard.recoveryAvailable, {
+                  seq: view.recovery?.resumedFrom ?? 0,
+                }))}
+          </div>
+          {view.startedAt === undefined ? null : (
+            <div className="card-meta">
+              {fill(T.runCard.recoveryStartedAt, { time: formatClock(view.startedAt) })}
+            </div>
+          )}
+        </div>
+      )}
 
       {terminal === undefined ? null : (
         <div className="card-meta" data-terminal={terminal.state}>

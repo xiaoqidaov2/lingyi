@@ -22,6 +22,8 @@ import {
   type GuiState,
   initialGuiState,
   initialRunView,
+  type RunRecoveryBlockedReason,
+  type RunRecoveryView,
   type RunViewState,
   setCurrentSession,
   setSessions,
@@ -94,6 +96,46 @@ export function applySessionView(state: GuiAppState, view: SessionView): GuiAppS
           kind: 'card',
           itemId: `card-run-${active.report.runId}`,
           cardRef: { cardType: 'run', id: active.report.runId },
+        },
+      ];
+    }
+  }
+
+  // 进程重启后没有活跃快照：带 `recovery` 的未终止运行用 checkpoint 摘要恢复成
+  // 可重建的运行卡。没有 recovery 的旧响应/演示数据保持原样，不伪造「无检查点」。
+  for (const summary of view.runs) {
+    if (summary.terminal !== undefined || summary.recovery === undefined) continue;
+    if (runs[summary.runId] !== undefined) continue;
+    const recovery: RunRecoveryView = {
+      available: summary.recovery.available,
+      resumedFrom: summary.recovery.resumedFrom,
+      workflowRef: summary.recovery.workflowRef,
+      pendingSideEffects: [...summary.recovery.pendingSideEffects],
+      blockedReason: summary.recovery.blockedReason,
+      blockedDetail: undefined,
+      rebuilding: false,
+    };
+    runs[summary.runId] = {
+      ...initialRunView(summary.runId),
+      mode: summary.mode,
+      workflowRef: recovery.workflowRef,
+      startedAt: summary.startedAt,
+      recovery,
+    };
+    if (
+      !items.some(
+        (item) =>
+          item.kind === 'card' &&
+          item.cardRef.cardType === 'run' &&
+          item.cardRef.id === summary.runId,
+      )
+    ) {
+      items = [
+        ...items,
+        {
+          kind: 'card',
+          itemId: `card-run-${summary.runId}`,
+          cardRef: { cardType: 'run', id: summary.runId },
         },
       ];
     }
@@ -346,6 +388,73 @@ export function setDialog(state: GuiAppState, dialog: GuiDialog | undefined): Gu
 
 export function setDraft(state: GuiAppState, draft: string): GuiAppState {
   return { ...state, gui: { ...state.gui, session: { ...state.gui.session, draft } } };
+}
+
+function withRun(
+  state: GuiAppState,
+  runId: string,
+  update: (run: RunViewState) => RunViewState,
+): GuiAppState {
+  const run = state.gui.run.runs[runId];
+  if (run === undefined) return state;
+  const next = update(run);
+  if (next === run) return state;
+  return {
+    ...state,
+    gui: {
+      ...state.gui,
+      run: { ...state.gui.run, runs: { ...state.gui.run.runs, [runId]: next } },
+    },
+  };
+}
+
+/** 重建请求已发出：按钮置忙，等待 `run.started` 或失败回执，防止重复派发。 */
+export function markRunRebuilding(state: GuiAppState, runId: string): GuiAppState {
+  return withRun(state, runId, (run) =>
+    run.recovery === undefined
+      ? run
+      : { ...run, recovery: { ...run.recovery, rebuilding: true, blockedDetail: undefined } },
+  );
+}
+
+/** 重建成功：收起恢复卡，记住续接点；之后由新分段的 `run.started` 接管。 */
+export function settleRunRebuilt(
+  state: GuiAppState,
+  runId: string,
+  resumedFrom: number | undefined,
+): GuiAppState {
+  return withRun(state, runId, (run) => ({
+    ...run,
+    recovery: undefined,
+    resumedFrom: resumedFrom ?? run.resumedFrom ?? run.recovery?.resumedFrom,
+    seqBuffer: new Map(),
+    gapSinceSeq: undefined,
+    rebuildRequested: false,
+    stream: 'live',
+  }));
+}
+
+/** 重建被服务层拒绝：保留卡片并显示原因，按钮保持禁用。 */
+export function blockRunRecovery(
+  state: GuiAppState,
+  runId: string,
+  reason: RunRecoveryBlockedReason,
+  detail: string | undefined,
+): GuiAppState {
+  return withRun(state, runId, (run) =>
+    run.recovery === undefined
+      ? run
+      : {
+          ...run,
+          recovery: {
+            ...run.recovery,
+            available: false,
+            blockedReason: reason,
+            blockedDetail: detail,
+            rebuilding: false,
+          },
+        },
+  );
 }
 
 export function upsertItem(state: GuiAppState, item: ConversationItem): GuiAppState {

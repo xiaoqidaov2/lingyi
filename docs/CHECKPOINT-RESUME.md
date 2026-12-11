@@ -51,6 +51,13 @@ lingyi run --resume <runId> \
 “已从检查点重建：续接 Trace #N”。待确认副作用在两条路径都返回
 `RUN_RESUME_BLOCKED`。
 
+重启后的 GUI 由 `session:open` 的 `runs[].recovery` 驱动：未终止运行会带
+`available`、`resumedFrom`、`pendingSideEffects` 与 `blockedReason`。渲染层只在
+`available` 且没有待确认副作用时启用「从检查点重建」；没有 checkpoint、checkpoint
+损坏、record/replay 未接线都在卡上直接标明并禁用按钮。点击后发
+`run:resume { fromCheckpoint: true }`，成功先收起恢复卡并显示续接点，再从新分段的
+`run.started` 开始应用事件；同一 `runId` 的重建在途时按钮置忙，不重复派发。
+
 ## 证据
 
 `npm test` 中的 `test/integration/checkpoint-resume.test.ts`：

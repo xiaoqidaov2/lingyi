@@ -10,6 +10,7 @@ import type {
   Notice,
   ProgressLine,
   PublishedRef,
+  RunRecovery,
   SequencedRunEvent,
   SessionSummary,
 } from '../../contracts/ipc.js';
@@ -114,6 +115,27 @@ export type CorrectionChipView = {
 /** 事件流状态：缺口时显示「最后已知状态」，不假装仍在实时推进（TRD §7.4）。 */
 export type StreamState = 'live' | 'reconnecting';
 
+export type RunRecoveryBlockedReason =
+  | NonNullable<RunRecovery['blockedReason']>
+  /** 契约枚举之外的通用拒绝（如活跃运行、响应校验失败）：只影响本卡文案。 */
+  | 'resume_rejected';
+
+/**
+ * 进程重启后的恢复视图（Issue #62）：来自 `session:open` 的 `RunSummary.recovery`。
+ * 页面不自行探测磁盘；可重建性、待确认副作用与 Trace 续接点都由主进程给出。
+ */
+export type RunRecoveryView = {
+  available: boolean;
+  resumedFrom: number | undefined;
+  workflowRef: WorkflowRef | undefined;
+  pendingSideEffects: PendingSideEffect[];
+  blockedReason: RunRecoveryBlockedReason | undefined;
+  /** 服务层拒绝时带回的诊断码或步骤（如 `RUN_RESUME_BLOCKED` 的 stepId）。 */
+  blockedDetail: string | undefined;
+  /** 已发出重建请求、等待 `run.started`；期间禁用按钮，避免重复派发。 */
+  rebuilding: boolean;
+};
+
 export type RunViewState = {
   runId: string;
   mode: RunMode | undefined;
@@ -142,6 +164,10 @@ export type RunViewState = {
   noProgress: NoProgressView | undefined;
   lastFrameSha256: string | undefined;
   lastCheckpointSeq: number | undefined;
+  /** 本次运行从哪条 Trace 续接；仅 checkpoint 重建的 `run.started` 携带。 */
+  resumedFrom: number | undefined;
+  /** 进程重启后、尚未收到 `run.started` 的恢复卡；一旦事件到达即清除。 */
+  recovery: RunRecoveryView | undefined;
   counters: RunCounters;
 };
 
@@ -150,6 +176,7 @@ export type RunCardStatus =
   | 'awaiting_authorization'
   | 'paused'
   | 'pending_side_effect'
+  | 'interrupted'
   | 'done'
   | 'failed'
   | 'aborted'
@@ -168,6 +195,7 @@ export function runCardStatus(run: RunViewState): RunCardStatus {
   if (run.pendingAuthIds.length > 0 || run.phase === 'AwaitingAuthorization') {
     return 'awaiting_authorization';
   }
+  if (run.recovery !== undefined) return 'interrupted';
   if (run.phase === 'Paused') return 'paused';
   if (run.terminal !== undefined) return TERMINAL_CARD_STATUS[run.terminal.state];
   return 'running';
@@ -182,6 +210,7 @@ export type RunCardView = {
   mode: RunMode | undefined;
   workflowLabel: string | undefined;
   stream: StreamState;
+  startedAt: string | undefined;
   currentStep: CurrentStepView | undefined;
   budget: BudgetSnapshot | undefined;
   terminal: RunTerminalView | undefined;
@@ -190,10 +219,14 @@ export type RunCardView = {
   correction: CorrectionChipView | undefined;
   noProgress: NoProgressView | undefined;
   lastFrameSha256: string | undefined;
+  resumedFrom: number | undefined;
+  recovery: RunRecoveryView | undefined;
   canStop: boolean;
   canPause: boolean;
   canInterruptStep: boolean;
   canResume: boolean;
+  /** 进程重启后的卡：允许从 checkpoint 重建，且没有待确认副作用。 */
+  canRebuild: boolean;
   canConfirmSideEffect: boolean;
   canRerun: boolean;
   canGenerateRepair: boolean;
@@ -206,6 +239,7 @@ const STOPPABLE: Readonly<Record<RunCardStatus, true | undefined>> = {
   awaiting_authorization: true,
   paused: true,
   pending_side_effect: true,
+  interrupted: undefined,
   done: undefined,
   failed: undefined,
   aborted: undefined,
@@ -222,6 +256,7 @@ export function deriveRunCard(run: RunViewState): RunCardView {
   // 探索模式没有 Workflow；复跑/录制显示 `id@version`（TRD §7.5.1「执行对象」）。
   const workflowLabel =
     run.workflowRef === undefined ? undefined : `${run.workflowRef.id}@${run.workflowRef.version}`;
+  const recovery = run.recovery;
   return {
     runId: run.runId,
     status,
@@ -230,6 +265,7 @@ export function deriveRunCard(run: RunViewState): RunCardView {
     mode: run.mode,
     workflowLabel,
     stream: run.stream,
+    startedAt: run.startedAt,
     currentStep: run.currentStep,
     budget: run.budget,
     terminal: run.terminal,
@@ -238,10 +274,19 @@ export function deriveRunCard(run: RunViewState): RunCardView {
     correction: run.correction,
     noProgress: run.noProgress,
     lastFrameSha256: run.lastFrameSha256,
+    resumedFrom: run.resumedFrom,
+    recovery,
     canStop: STOPPABLE[status] === true,
     canPause: status === 'running',
     canInterruptStep: status === 'running',
     canResume: status === 'paused',
+    canRebuild:
+      status === 'interrupted' &&
+      recovery !== undefined &&
+      recovery.available &&
+      recovery.blockedReason === undefined &&
+      recovery.pendingSideEffects.length === 0 &&
+      !recovery.rebuilding,
     canConfirmSideEffect: status === 'pending_side_effect',
     canRerun: terminal,
     canGenerateRepair: status === 'failed',
@@ -415,6 +460,8 @@ export function initialRunView(runId: string): RunViewState {
     noProgress: undefined,
     lastFrameSha256: undefined,
     lastCheckpointSeq: undefined,
+    resumedFrom: undefined,
+    recovery: undefined,
     counters: { decisions: 0, modelCalls: 0, guardRejections: 0, dispatches: 0, verifyFailures: 0 },
   };
 }

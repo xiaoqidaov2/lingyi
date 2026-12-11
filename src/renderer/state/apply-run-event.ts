@@ -113,6 +113,9 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
       next.startedAt = event.timestamp;
       next.budgetPolicy = event.budgetPolicy;
       next.budget = { stepsUsed: 0, durationMs: 0, tokensUsed: 0, costUsed: null };
+      // checkpoint 重建的新分段：记住续接点并收起恢复卡；之后的事件只属于新分段。
+      next.resumedFrom = event.resumedFrom;
+      next.recovery = undefined;
       break;
 
     case 'run.state':

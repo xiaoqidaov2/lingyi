@@ -154,6 +154,7 @@ function CardItem(
         onStop={() => props.actions.stopRun(cardRef.id)}
         onPause={() => props.actions.pauseRun(cardRef.id)}
         onResume={() => props.actions.resumeRun(cardRef.id)}
+        onRebuild={() => props.actions.rebuildRun(cardRef.id)}
         onInterrupt={() => props.actions.requestInterrupt(cardRef.id)}
       />
     );

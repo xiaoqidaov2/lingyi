@@ -158,12 +158,34 @@ export const sessionSummarySchema = z.strictObject({
 });
 export type SessionSummary = z.infer<typeof sessionSummarySchema>;
 
+/**
+ * 进程重启后一张运行卡的恢复元数据（Issue #62）。
+ *
+ * `session:open` 对未终止的运行附带此项；渲染层据此显示「从 checkpoint 重建」。
+ * 有未确认副作用时为不可用，而不是让用户点了才被服务层拒绝。
+ */
+export const runRecoverySchema = z.strictObject({
+  available: z.boolean(),
+  /** checkpoint 的 trace seq；重建后的新分段从这里续接。 */
+  resumedFrom: z.number().int().nonnegative().optional(),
+  /** rerun 的已发布 Workflow；重建前也要让运行卡显示正确的执行对象。 */
+  workflowRef: workflowRefSchema.optional(),
+  /** checkpoint 与账本里仍未确认的副作用；非空时禁止重建。 */
+  pendingSideEffects: z.array(pendingSideEffectSchema),
+  /** 不可重建的原因；`available` 为 true 时缺省。 */
+  blockedReason: z
+    .enum(['pending_side_effect', 'checkpoint_missing', 'checkpoint_invalid', 'mode_unwired'])
+    .optional(),
+});
+export type RunRecovery = z.infer<typeof runRecoverySchema>;
+
 export const runSummarySchema = z.strictObject({
   runId: idSchema,
   mode: runModeSchema,
   startedAt: z.iso.datetime(),
   terminal: terminalStateSchema.optional(),
   reportRef: idSchema.optional(),
+  recovery: runRecoverySchema.optional(),
 });
 export type RunSummary = z.infer<typeof runSummarySchema>;
 

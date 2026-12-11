@@ -64,6 +64,7 @@ function renderRun(state: GuiAppState, runId: string, expanded = false): string 
       onStop: () => undefined,
       onPause: () => undefined,
       onResume: () => undefined,
+      onRebuild: () => undefined,
       onInterrupt: () => undefined,
     }),
   );

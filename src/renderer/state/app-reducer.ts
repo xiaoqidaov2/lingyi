@@ -14,9 +14,12 @@ import {
   applyRunBatch,
   applySessionView,
   applySnapshot,
+  blockRunRecovery,
   type GuiAppState,
+  markRunRebuilding,
   setDialog,
   setDraft,
+  settleRunRebuilt,
   toggleExpanded,
 } from './gui-reducer.js';
 
@@ -43,6 +46,14 @@ export type AppAction =
   | { kind: 'rejected'; candidateId: string; reason: string | undefined }
   | { kind: 'candidateEdit'; from: string; to: string }
   | { kind: 'snapshot'; runId: string; snapshot: RunSnapshot }
+  | { kind: 'rebuildStart'; runId: string }
+  | { kind: 'rebuildReceipt'; runId: string; resumedFrom: number | undefined }
+  | {
+      kind: 'rebuildBlocked';
+      runId: string;
+      reason: Parameters<typeof blockRunRecovery>[2];
+      detail: string | undefined;
+    }
   | { kind: 'toggle'; id: string }
   | { kind: 'dialog'; dialog: GuiAppState['dialog'] }
   | { kind: 'draft'; text: string }
@@ -73,6 +84,12 @@ export function reduceAppState(state: GuiAppState, action: AppAction): GuiAppSta
       return applyCandidateEdit(state, action.from, action.to);
     case 'snapshot':
       return applySnapshot(state, action.runId, action.snapshot);
+    case 'rebuildStart':
+      return markRunRebuilding(state, action.runId);
+    case 'rebuildReceipt':
+      return settleRunRebuilt(state, action.runId, action.resumedFrom);
+    case 'rebuildBlocked':
+      return blockRunRecovery(state, action.runId, action.reason, action.detail);
     case 'toggle':
       return toggleExpanded(state, action.id);
     case 'dialog':
