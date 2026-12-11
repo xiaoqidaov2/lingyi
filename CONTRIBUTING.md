@@ -1,6 +1,6 @@
 # 贡献指南
 
-灵弈（LingYi）以 Issue 驱动开发，工作流与阶段门见 [`docs/PROCESS.md`](docs/PROCESS.md)，测试与发布标准见 `docs/TRD.md` §8。
+灵弈（LingYi）以 Issue 驱动开发，工作流与阶段门见 [`docs/PROCESS.md`](docs/PROCESS.md)，测试与发布标准见本文件「Pull Request」与「发布」两节。0.1 的能力边界与未纳入项见 [`docs/RELEASE-0.1.md`](docs/RELEASE-0.1.md)。
 
 ## 开发环境
 

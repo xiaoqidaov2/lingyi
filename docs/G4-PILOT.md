@@ -1,5 +1,7 @@
 # G4 试点发布验收（Pilot）
 
+> **0.1 口径**：本文的 `accept:repair` 与 repair/canary 记录是历史回归项，不属于 0.1 发布门；0.1 不含 G3 自进化门。0.1 的发布口径见 `docs/RELEASE-0.1.md`。
+
 基线：`origin/main` = `08b949f`（2026-12-10），审阅修复、剩余收口与未实现清单合并后为 `60c1509`。§1–§5 是本轮第一次打包（分支
 `feat/g4-compliance`，基线 `c00c7b2`）的实测记录，原样保留并标注为历史；当前状态以 §8 为准。
 所有数字来自本机实际执行；未执行的项明确标为未执行，不用推断值填充。
@@ -190,3 +192,4 @@ npm run check:reports   # 扫描 artifacts/accept/*/report.json 与 artifacts/pi
 `artifacts/accept/**/report.json`、`summary.md`、G4 报告与 `artifacts/pilot/report.json`
 上传为 `lingyi-reports-<tag>`；G4 真机报告可能不存在，上传用 `if-no-files-found: warn`，
 不因缺单个 gate 失败。G4 真机报告由人工执行 `npm run accept:pilot` 后产出。
+其中 `accept:repair`（repair/canary）只作历史回归，**不属于 0.1 发布门**。
