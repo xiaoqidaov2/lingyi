@@ -16,7 +16,12 @@ import {
 } from './device.js';
 import { errorCodeSchema } from './errors.js';
 import { gameProfileRefSchema } from './game.js';
-import { agentActionSchema, usageSchema } from './model.js';
+import {
+  agentActionSchema,
+  cacheObservationSchema,
+  tokenEstimateSchema,
+  usageSchema,
+} from './model.js';
 import { assertionResultSchema, assertionSchema, workflowRefSchema } from './workflow.js';
 
 // Run contract (TRD §3.9, §4.2–§4.7). State machine, events and checkpoints are
@@ -642,6 +647,10 @@ export const modelCalledEventSchema = z.strictObject({
   latencyMs: z.number().int().nonnegative(),
   usage: usageSchema,
   outcome: z.enum(MODEL_CALL_OUTCOMES),
+  /** Prompt-cache evidence for this call (Issue #47). */
+  cache: cacheObservationSchema.optional(),
+  /** Request-token estimate recorded before the call (Issue #47). */
+  estimate: tokenEstimateSchema.optional(),
 });
 
 export const budgetUpdatedEventSchema = z.strictObject({

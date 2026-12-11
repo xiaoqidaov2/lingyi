@@ -39,6 +39,7 @@
 |---|---|---|
 | 七步状态机 | 有 | `Idle→Probing→Observing→Deciding→Guarding→Acting→Verifying` |
 | 预算（步/时/token/费用） | 有 | `BudgetMeter` |
+| 网络重试 | 有 | 429/5xx/网络错误指数退避 + 抖动，尊重 `Retry-After`；401/403 与 abort 不重试（Issue #47） |
 | 无进展检测 | 有 | 窗口 5 步、同动作 3 次 |
 | 取消 / 中断 / 纠正 | 有 | `RunController` 三边界 |
 | **子任务 / 子 agent** | 缺 | 无法把一段探索交给子流程 |
@@ -48,9 +49,9 @@
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | Trace 落盘 | 有 | JSONL 追加 + 内容寻址帧；v2 写入，v1 只读 |
-| checkpoint / 恢复 | 部分 | CLI explore `--resume` 已接生产链；work checkpoint 的指纹是 workspace 摘要，恢复入口未接；GUI 重启重建入口 #62 在办 |
+| checkpoint / 恢复 | 部分 | CLI explore `--resume` 已接生产链；work checkpoint 的指纹是 workspace 摘要，恢复入口未接；GUI 重启重建入口已并入 #62 |
 | 多轮会话历史 | 有 | work 同一 session 的历史层（最近 3 轮 + 早期摘要）进 `DecisionPackage.history` 与模型 messages；窗口模式传空层 |
-| 上下文压缩 | 部分 | 七层份额 + 确定性裁剪有；历史层超预算先摘要后裁剪。阶段小结仍固定 `summaries: []`（#47） |
+| 上下文压缩 | 有 | 七层份额 + 确定性裁剪；轨迹超窗先由模型压成阶段小结（最多 2 份，失败/空摘要回退确定性裁剪）；历史层超预算先摘要后裁剪（Issue #47） |
 | Skill 注册表 / 版本 | 有 | 资产、相关性选择、Canary、进化、运行时注入（published 版本 + 审计） |
 | **跨运行长期记忆** | 缺 | 每次运行都从零开始 |
 
@@ -70,8 +71,8 @@
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 事件流（17 类） | 有 | `RunEventBroker` 合批、seq 连续、从 seq 重放 |
-| 模型调用记录 | 部分 | 只记 callId/purpose/usage/cost/at；无 prompt、response、finish reason，`modelTextRef` 未赋值 |
-| 成本 / token 记账 | 有 | `BudgetMeter`；token 是字符估算，未按 provider usage 校准 |
+| 模型调用记录 | 部分 | 记 callId/purpose/usage（含 cache read/write）/cost/at，另记 cache 模式与状态、估算输入 token；仍无 prompt、response、finish reason，`modelTextRef` 未赋值 |
+| 成本 / token 记账 | 有 | `BudgetMeter` 计入 cache read/write；请求 token 按 provider usage 逐模型校准，图像 token 查表（Issue #47） |
 | 运行报告 | 有 | `RunReport` + 本地落盘 |
 | Host 参数审计 | 缺 | Trace 的 `toRecordedAction` 只留 kind/sideEffect，命令与路径不入审计 |
 
@@ -88,9 +89,10 @@
 
 按 2026-12-11 Phase A 收口后的代码重判，通用执行层的“有 API 但模型用不上”已大部分解决：
 
-- 已补齐：`applyPatch`/删除/移动/`mkdir`/`searchFiles`、`readFile` 行范围、工具结果尾部保留 + artifact + 读取缓存、Skill 运行时注入与审计、CLI checkpoint 恢复、Radix/zustand。
-- 仍然缺：work 模式与多轮历史（#44）、摘要压缩（#47）、GUI 的 checkpoint 重建入口（#62）、electron-vite（#56）、子任务/跨运行长期记忆/MCP（#48）。
-- 范围已更新：PRD v3.0 把 work 模式列入 G5；它不再是“范围外”，而是未实现。
+- 已补齐：`applyPatch`/删除/移动/`mkdir`/`searchFiles`、`readFile` 行范围、工具结果尾部保留 + artifact + 读取缓存、Skill 运行时注入与审计、CLI checkpoint 恢复、work 模式与多轮历史（#44）、阶段摘要与成本可观测（#47）。
+- 仍然缺：子任务/跨运行长期记忆/MCP（#48）。
+- 已并入 main：GUI 的 checkpoint 重建入口（#62）、electron-vite（#56）。
+- 范围已更新：PRD v3.0 把 work 模式列入 G5；它已实现，不再是“范围外”。
 
 游戏动作集没错，但它是第二层。第一层是「能用这台电脑」——启动程序、跑命令、读写文件、在任意窗口上按键。第一层现在能改真实文件、看得到失败尾部，剩下的断点是“跨轮记住上下文”和“脱离游戏窗口”。
 

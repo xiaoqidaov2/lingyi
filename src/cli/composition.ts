@@ -1179,6 +1179,12 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
                 pricing: {
                   inputPerMTok: choice.inputPerMTok,
                   outputPerMTok: choice.outputPerMTok,
+                  ...(choice.cacheReadPerMTok === null
+                    ? {}
+                    : { cacheReadPerMTok: choice.cacheReadPerMTok }),
+                  ...(choice.cacheWritePerMTok === null
+                    ? {}
+                    : { cacheWritePerMTok: choice.cacheWritePerMTok }),
                 },
               }),
         });
@@ -1324,6 +1330,12 @@ export async function createWorkPorts(options: WorkPortsOptions): Promise<Create
           pricing: {
             inputPerMTok: choice.inputPerMTok,
             outputPerMTok: choice.outputPerMTok,
+            ...(choice.cacheReadPerMTok === null
+              ? {}
+              : { cacheReadPerMTok: choice.cacheReadPerMTok }),
+            ...(choice.cacheWritePerMTok === null
+              ? {}
+              : { cacheWritePerMTok: choice.cacheWritePerMTok }),
           },
         }),
   });

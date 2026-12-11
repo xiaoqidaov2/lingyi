@@ -12,6 +12,7 @@ import type {
   TrajectoryStep,
 } from '../../src/contracts/model.js';
 import type { BudgetPolicy, StateLedger } from '../../src/contracts/run.js';
+import { estimateImageTokens } from '../../src/contracts/tokens.js';
 import {
   assembleDecisionPackage,
   type ContextInput,
@@ -338,6 +339,30 @@ test('token estimates and text truncation are deterministic', () => {
     constraints.systemPolicy,
   );
   assert.equal(HASH_A.length, 64);
+});
+
+test('image tokens come from the size table, with the tiling rule as fallback', () => {
+  assert.equal(estimateImageTokens(1280, 720), 1105);
+  assert.equal(estimateImageTokens(1920, 1080), 2125);
+  // 640×360 → 2×1 tiles → 85 + 170×2.
+  assert.equal(estimateImageTokens(640, 360), 425);
+
+  const large = frameRef(1);
+  const report = assembleDecisionPackage(
+    baseInput({
+      latest: {
+        frame: { ...large, width: 1920, height: 1080 },
+        anchors: [],
+        ocr: [],
+        assertions: [],
+        capturedAt: new Date(START_MS).toISOString(),
+      },
+    }),
+  ).report;
+  assert.ok(
+    report.layerTokens.observation >= 2125,
+    `expected the 1080p image estimate, got ${report.layerTokens.observation}`,
+  );
 });
 
 function historyLayer(count: number): HistoryLayer {

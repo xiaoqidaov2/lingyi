@@ -69,6 +69,25 @@ test('the decision message carries the latest tool result and its artifact', () 
   assert.match(text, /artifact tool-results\/run-1\/step-002\/shell\.json/);
 });
 
+test('stage summaries and repeated steps reach the decision message', () => {
+  const input = decisionInput();
+  input.package.trajectory.summaries = ['earlier: three reads, no changes'];
+  input.package.trajectory.steps = [
+    {
+      stepId: 'step-003',
+      seq: 3,
+      actionKind: 'readFile',
+      result: 'success',
+      brief: 'readFile: src/app.ts',
+      repeatCount: 3,
+    },
+  ];
+  const text = buildUserText(input);
+  assert.match(text, /Stage summaries of earlier steps:/);
+  assert.match(text, /earlier: three reads, no changes/);
+  assert.match(text, /readFile: src\/app\.ts \(×3\)/);
+});
+
 test('the work system prompt names the workspace and the host tool schema', () => {
   const prompt = buildSystemPrompt(['readFile', 'applyPatch', 'shell', 'done'], {
     mode: 'work',

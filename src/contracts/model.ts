@@ -62,6 +62,10 @@ export type ModelCapabilities = z.infer<typeof modelCapabilitiesSchema>;
 export const modelPricingSchema = z.strictObject({
   inputPerMTok: z.number().nonnegative(),
   outputPerMTok: z.number().nonnegative(),
+  /** Cache-read price per million tokens; absent when the catalog does not say. */
+  cacheReadPerMTok: z.number().nonnegative().optional(),
+  /** Cache-write price per million tokens; absent when the catalog does not say. */
+  cacheWritePerMTok: z.number().nonnegative().optional(),
   imagePerImage: z.number().nonnegative().optional(),
   currency: z.literal('USD'),
 });
@@ -88,13 +92,45 @@ export type ModelProfile = z.infer<typeof modelProfileSchema>;
 
 /** Token, image and cost accounting; unknown values are `null`, never faked. */
 export const usageSchema = z.strictObject({
+  /** Fresh (uncached) input tokens, as the provider reports them. */
   inputTokens: z.number().int().nonnegative().nullable(),
   outputTokens: z.number().int().nonnegative().nullable(),
   imageCount: z.number().int().nonnegative().nullable(),
   costUsd: z.number().nonnegative().nullable(),
+  /** Prompt-cache reads; absent when the provider has no cache accounting. */
+  cacheReadTokens: z.number().int().nonnegative().nullable().optional(),
+  /** Prompt-cache writes; absent when the provider has no cache accounting. */
+  cacheWriteTokens: z.number().int().nonnegative().nullable().optional(),
 });
 
 export type Usage = z.infer<typeof usageSchema>;
+
+/* ---------------------------------------------------------------- cache/estimate */
+
+/**
+ * What the adapter actually asked the endpoint to cache (Issue #47). `status`
+ * is evidence, not a guess: `unsupported` means no cache mechanism was
+ * configured and the provider reported no cache reads.
+ */
+export const cacheObservationSchema = z.strictObject({
+  mode: z.enum(['cache_control', 'prompt_cache_key', 'none']),
+  status: z.enum(['hit', 'miss', 'unsupported']),
+});
+
+export type CacheObservation = z.infer<typeof cacheObservationSchema>;
+
+/**
+ * The request estimate the adapter recorded for this call. `rawInputTokens` is
+ * the deterministic estimate before calibration; `inputTokens` applies the
+ * model-scoped factor learned from earlier provider usage.
+ */
+export const tokenEstimateSchema = z.strictObject({
+  inputTokens: z.number().int().nonnegative(),
+  rawInputTokens: z.number().int().nonnegative(),
+  factor: z.number().positive(),
+});
+
+export type TokenEstimate = z.infer<typeof tokenEstimateSchema>;
 
 /* ------------------------------------------------------------- ledger query */
 
@@ -189,6 +225,10 @@ export const actOutputSchema = z.strictObject({
   rawText: z.string(),
   usage: usageSchema,
   callId: z.string().min(1),
+  /** Prompt-cache evidence for this call (Issue #47). */
+  cache: cacheObservationSchema.optional(),
+  /** Request-token estimate recorded before this call. */
+  estimate: tokenEstimateSchema.optional(),
 });
 
 export type ActOutput = z.infer<typeof actOutputSchema>;
@@ -259,6 +299,8 @@ export type TrajectoryStep = {
   result: 'success' | 'failed' | 'interrupted' | 'skipped';
   brief: string;
   evidence?: EvidenceRef[];
+  /** Consecutive identical steps folded into this one (Issue #47). */
+  repeatCount?: number;
 };
 
 /** Full tool output stored under `<dataRoot>/tool-results`, addressable by the model. */
@@ -367,6 +409,8 @@ export type CallOptions = {
   timeoutMs: number;
   /** Parse retry budget: at most one retry (TRD §4.8). */
   parseRetries: 0 | 1;
+  /** Session scope for provider-side prompt-cache routing (never a secret). */
+  sessionId?: string;
 };
 
 export type DecisionInput = {
@@ -391,6 +435,8 @@ export type SummaryOutput = {
   callId: string;
   /** True when the caller must fall back to deterministic trimming. */
   degraded: boolean;
+  cache?: CacheObservation;
+  estimate?: TokenEstimate;
 };
 
 export interface ModelPort {
