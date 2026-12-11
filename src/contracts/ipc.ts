@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { candidateSchema } from './candidate.js';
+import { candidateSchema, validationSummarySchema } from './candidate.js';
 import {
   contentHashSchema,
   evidenceRefSchema,
@@ -950,6 +950,14 @@ export const IPC_INVOKE_CHANNELS = {
       acknowledgedBadges: z.array(z.string().min(1)),
     }),
     response: publishedRefSchema,
+  },
+  'lingyi:candidate:validate': {
+    request: z.strictObject({ candidateId: idSchema }),
+    response: validationSummarySchema,
+  },
+  'lingyi:candidate:validate:cancel': {
+    request: z.strictObject({ candidateId: idSchema }),
+    response: voidResponse,
   },
   'lingyi:candidate:reject': {
     request: z.strictObject({ candidateId: idSchema, reason: z.string().min(1).optional() }),

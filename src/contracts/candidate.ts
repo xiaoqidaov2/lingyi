@@ -1,6 +1,12 @@
 import { z } from 'zod';
-import { contentHashSchema, evidenceRefSchema, jsonPatchOpSchema } from './common.js';
+import {
+  contentHashSchema,
+  evidenceRefSchema,
+  jsonPatchOpSchema,
+  terminalStateSchema,
+} from './common.js';
 import type { ErrorCode } from './errors.js';
+import { errorCodeSchema } from './errors.js';
 import { semverSchema, workflowSchema } from './workflow.js';
 
 /**
@@ -83,10 +89,33 @@ export const compileReportSchema = z.strictObject({
 });
 export type CompileReport = z.infer<typeof compileReportSchema>;
 
+export const validationOutcomeSchema = z.enum(['passed', 'failed', 'cancelled', 'timeout']);
+export type ValidationOutcome = z.infer<typeof validationOutcomeSchema>;
+
+/** 一次复跑的证据：结果、Trace 与时间；发布门按逐次证据判定，不认汇总数字。 */
+export const validationAttemptSchema = z.strictObject({
+  attempt: z.number().int().min(1),
+  runId: z.string().min(1),
+  startedAt: z.iso.datetime(),
+  finishedAt: z.iso.datetime(),
+  outcome: validationOutcomeSchema,
+  terminal: terminalStateSchema.optional(),
+  modelCalls: z.number().int().nonnegative(),
+  steps: z.number().int().nonnegative(),
+  tracePath: z.string().min(1).optional(),
+  errorCode: errorCodeSchema.optional(),
+  detail: z.string().min(1).optional(),
+});
+export type ValidationAttempt = z.infer<typeof validationAttemptSchema>;
+
 export const validationSummarySchema = z.strictObject({
   runs: z.number().int().min(1),
   passRate: z.number().min(0).max(1),
   performedAt: z.iso.datetime().optional(),
+  /** 验证执行器写；手填/旧记录没有这一项，发布门视为未验证。 */
+  status: validationOutcomeSchema.optional(),
+  /** 每次复跑的结果与证据；发布门要求条数不少于 runs。 */
+  attempts: z.array(validationAttemptSchema).optional(),
 });
 export type ValidationSummary = z.infer<typeof validationSummarySchema>;
 

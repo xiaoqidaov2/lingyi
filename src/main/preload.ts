@@ -33,6 +33,8 @@ const INVOKE_CHANNELS = [
   'lingyi:candidate:get',
   'lingyi:candidate:edit',
   'lingyi:candidate:publish',
+  'lingyi:candidate:validate',
+  'lingyi:candidate:validate:cancel',
   'lingyi:candidate:reject',
   'lingyi:auth:respond',
   'lingyi:capability:get',

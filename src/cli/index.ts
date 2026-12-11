@@ -68,7 +68,7 @@ const USAGE = `lingyi — 本地资产生命周期
   lingyi list [--kind workflow|skill|profile] [--status candidate|published|stale|archived]
   lingyi publish <id> <version>
   lingyi rollback <id> <version>
-  lingyi review <candidateId> --approve|--reject [--reviewer <id>] [--runs <n> --pass-rate <p>] [--reason <text>] [--ack-dangerous <stepId,...>]
+  lingyi review <candidateId> --approve|--reject [--reviewer <id>] [--reason <text>] [--ack-dangerous <stepId,...>]
   lingyi export <id> <version> --out <file>
   lingyi import <file>
   lingyi template add --id <id> --file <png> [--root <dir>]
@@ -379,31 +379,14 @@ async function commandReview(
   }
   const runs = optionalFlag(flags, 'runs');
   const passRate = optionalFlag(flags, 'pass-rate');
-  if ((runs === undefined) !== (passRate === undefined)) {
-    throw new UsageError('--runs 与 --pass-rate 必须同时提供');
-  }
-  const validation =
-    runs === undefined
-      ? undefined
-      : {
-          runs: Number(runs),
-          passRate: Number(passRate),
-          performedAt: at,
-        };
-  if (
-    validation !== undefined &&
-    (!Number.isInteger(validation.runs) ||
-      validation.runs < 1 ||
-      !Number.isFinite(validation.passRate) ||
-      validation.passRate < 0 ||
-      validation.passRate > 1)
-  ) {
-    throw new UsageError('--runs 必须是正整数，--pass-rate 必须在 0–1 之间');
+  if (runs !== undefined || passRate !== undefined) {
+    throw new UsageError(
+      '--runs/--pass-rate 已移除：发布验证由复跑执行器写入，手填数字不能打开发布门',
+    );
   }
   const record = await store.candidates.approve(candidateId, {
     actor,
     at,
-    ...(validation === undefined ? {} : { validation }),
     ...(acknowledged.length === 0 ? {} : { acknowledgedDangerousStepIds: acknowledged }),
   });
   io.out(

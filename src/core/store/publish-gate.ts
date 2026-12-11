@@ -1,4 +1,8 @@
-import type { ReviewBadge, WorkflowCandidate } from '../../contracts/candidate.js';
+import type {
+  ReviewBadge,
+  ValidationSummary,
+  WorkflowCandidate,
+} from '../../contracts/candidate.js';
 import { ERROR } from '../../contracts/errors.js';
 import type { PublishBlocker } from '../../contracts/ipc.js';
 import type { Workflow, WorkflowStep } from '../../contracts/workflow.js';
@@ -8,7 +12,8 @@ import type { Workflow, WorkflowStep } from '../../contracts/workflow.js';
  *
  * 只覆盖契约里能直接判定的项：
  *  - 断言齐全：每个 click/key 步骤都有后置断言，候选至少有一条断言；
- *  - 验证通过：`validation.runs ≥ 3` 且 `passRate === 1`（SKILL.md 的回放口径）；
+ *  - 验证通过：`validation.status='passed'`、`runs ≥ 3`、`passRate === 1`，且逐次复跑
+ *    证据 `attempts.length ≥ runs`（执行器写入；手填数字不打开此门）；
  *  - 无危险步骤：`dangerous` 步骤必须在审查时逐项确认；
  *  - 审查通过：状态必须是 `ready_for_review`（或已发布的重放）；
  *  - 无注入/内存读取 API：工作流所有字符串字段不得引用进程注入与内存读取接口；
@@ -20,6 +25,24 @@ import type { Workflow, WorkflowStep } from '../../contracts/workflow.js';
 
 /** 发布前最少回放次数（docs/SKILL.md「回放 ≥3 次」；TRD §5.7 将数字交给发布门）。 */
 export const MIN_PUBLISH_VALIDATION_RUNS = 3;
+
+/**
+ * 机器验证是否足以打开发布门：执行器写出的逐次证据必须齐全，且全部通过。
+ * 手填的 `runs/passRate`（旧 CLI `review --runs --pass-rate`）没有 `status` 与
+ * `attempts`，在这里一律视为未验证。
+ */
+export function validationIsMachinePassing(validation: ValidationSummary | undefined): boolean {
+  return (
+    validation !== undefined &&
+    validation.status === 'passed' &&
+    validation.runs >= MIN_PUBLISH_VALIDATION_RUNS &&
+    validation.passRate === 1 &&
+    (validation.attempts?.length ?? 0) >= validation.runs &&
+    (validation.attempts ?? []).every(
+      (attempt) => attempt.outcome === 'passed' && attempt.modelCalls === 0,
+    )
+  );
+}
 
 export type PublishGateContext = {
   /** 审查记录中的逐项确认；缺省表示尚未确认任何危险步骤。 */
@@ -175,19 +198,34 @@ export function publishBlockersFor(
     blockers.push({
       code: ERROR.CANDIDATE_INVALID,
       detail: 'validation_missing',
-      message: 'candidate has no replay validation; run at least 3 replays before publishing',
+      message: 'candidate has no replay validation; run the validation executor first',
     });
-  } else if (validation.runs < MIN_PUBLISH_VALIDATION_RUNS) {
+  } else if (validation.status === 'cancelled') {
     blockers.push({
       code: ERROR.CANDIDATE_INVALID,
-      detail: 'validation_incomplete',
-      message: `candidate has ${validation.runs} replays; ${MIN_PUBLISH_VALIDATION_RUNS} are required`,
+      detail: 'validation_cancelled',
+      message: 'validation was cancelled before all replays finished',
     });
-  } else if (validation.passRate < 1) {
+  } else if (validation.status === 'timeout') {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: 'validation_timeout',
+      message: `validation timed out after ${validation.runs} replay(s)`,
+    });
+  } else if (validation.status === 'failed' || validation.passRate < 1) {
     blockers.push({
       code: ERROR.CANDIDATE_INVALID,
       detail: 'validation_failed',
       message: `validation pass rate is ${validation.passRate}, expected 1.0`,
+    });
+  } else if (!validationIsMachinePassing(validation)) {
+    blockers.push({
+      code: ERROR.CANDIDATE_INVALID,
+      detail: validation.status === undefined ? 'validation_unverified' : 'validation_incomplete',
+      message:
+        validation.status === undefined
+          ? 'validation has no per-run replay evidence; manual run counts cannot open the publish gate'
+          : `validation has ${validation.runs} replay(s) with ${validation.attempts?.length ?? 0} evidence record(s); ${MIN_PUBLISH_VALIDATION_RUNS} complete replays are required`,
     });
   }
 

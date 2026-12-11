@@ -3,6 +3,8 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/pr
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { PolicyAuthorizationGate } from '../../app/authorization.js';
+import { validateCandidate as executeCandidateValidation } from '../../app/candidate-validation.js';
 import { buildEnvFingerprint, buildProbeCacheKey } from '../../app/probe.js';
 import { StateChangeVerifier } from '../../app/probe-verifier.js';
 import { snapshotFromProgress } from '../../app/run-progress.js';
@@ -22,7 +24,11 @@ import {
   runWorkComposition,
   runWorkflowReplayComposition,
 } from '../../cli/composition.js';
-import { candidateSchema, type WorkflowCandidate } from '../../contracts/candidate.js';
+import {
+  candidateSchema,
+  type ValidationSummary,
+  type WorkflowCandidate,
+} from '../../contracts/candidate.js';
 import type { CandidateRecord } from '../../contracts/candidate-record.js';
 import type { RunMode, TerminalState } from '../../contracts/common.js';
 import type {
@@ -76,6 +82,7 @@ import type { Assertion, Workflow, WorkflowRef } from '../../contracts/workflow.
 import { assertionSchema, workflowSchema } from '../../contracts/workflow.js';
 import { LocalLogReader } from '../../core/logs/log-reader.js';
 import type { LoopControlChannel } from '../../core/loop/control.js';
+import { LoopControl } from '../../core/loop/control.js';
 import { RunController, type RunHandle } from '../../core/loop/controller.js';
 import { ledgerDigest } from '../../core/loop/integrity.js';
 import type { LoopResult } from '../../core/loop/loop.js';
@@ -97,6 +104,7 @@ import { deriveHistoryLayer } from '../../core/session/history.js';
 import type { AssetSummary as StoredAssetSummary } from '../../core/store/asset-store.js';
 import { AssetStore } from '../../core/store/asset-store.js';
 import { CandidateStore, workflowCandidateOf } from '../../core/store/candidate-store.js';
+import { validationIsMachinePassing } from '../../core/store/publish-gate.js';
 import { SettingsStore } from '../../core/store/settings-store.js';
 import { FileCheckpointStore } from '../../core/trace/checkpoint.js';
 import { FileFrameStore } from '../../core/trace/frame-store.js';
@@ -105,7 +113,11 @@ import { isRecord } from '../../core/trace/json.js';
 import { assertCheckpointResumable } from '../../core/trace/resume.js';
 import { FileTraceSink, readTrace } from '../../core/trace/trace-sink.js';
 import { createAssertionEvaluator } from '../../core/verify/assertions.js';
-import { buildRerunRequest, DEFAULT_RERUN_BUDGET } from '../../core/workflow/runner.js';
+import {
+  buildRerunRequest,
+  DEFAULT_RERUN_BUDGET,
+  RERUN_TASK_GOAL_TYPE,
+} from '../../core/workflow/runner.js';
 import {
   createPowerShellHookLauncher,
   type RecordingOptions,
@@ -1126,6 +1138,16 @@ type ActiveRecording = {
   stopping: Promise<InvokeResponseOf<'lingyi:record:stop'>> | undefined;
 };
 
+/** 发布阻塞项里由验证执行器负责的 detail；其余阻塞项必须先解决。 */
+const VALIDATION_BLOCKER_DETAILS: Readonly<Record<string, true>> = {
+  validation_missing: true,
+  validation_incomplete: true,
+  validation_failed: true,
+  validation_cancelled: true,
+  validation_timeout: true,
+  validation_unverified: true,
+};
+
 export class RealGuiService implements GuiService {
   private readonly sink: EventSink;
   private readonly dataRoot: string;
@@ -1151,6 +1173,10 @@ export class RealGuiService implements GuiService {
   private pendingStarts = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly activeRuns = new Map<string, ActiveRun>();
+  /** 正在进行的候选发布验证；`candidate:validate:cancel` 按候选标识中止。 */
+  private readonly candidateValidations = new Map<string, AbortController>();
+  /** 同一候选的并发验证请求汇到同一条 Promise，不重复占用设备。 */
+  private readonly candidateValidationRuns = new Map<string, Promise<ValidationSummary>>();
   private readonly finishing = new Set<Promise<void>>();
   private readonly stopReceipts = new Map<string, StopReceipt>();
   private configPromise: Promise<GuiRuntimeConfig> | undefined;
@@ -2307,7 +2333,7 @@ export class RealGuiService implements GuiService {
   async publishCandidate(
     payload: InvokeRequestOf<'lingyi:candidate:publish'>,
   ): Promise<InvokeResponseOf<'lingyi:candidate:publish'>> {
-    const record = await this.candidateRecordOrNull(payload.candidateId);
+    let record = await this.candidateRecordOrNull(payload.candidateId);
     if (record !== null) {
       if (record.status !== 'ready_for_review') {
         throw new LingyiError(ERROR.CANDIDATE_INVALID, `候选状态为 ${record.status}，不能发布`);
@@ -2323,6 +2349,19 @@ export class RealGuiService implements GuiService {
           ERROR.CANDIDATE_INVALID,
           `发布确认缺少徽标：${missingBadges.join(', ')}`,
         );
+      }
+      // 与验证无关的阻塞项先拒绝：缺断言或危险步骤未确认时没有复跑的意义。
+      const otherBlocker = record.publishBlockers.find(
+        (blocker) => VALIDATION_BLOCKER_DETAILS[blocker.detail ?? ''] !== true,
+      );
+      if (otherBlocker !== undefined) {
+        throw new LingyiError(ERROR.CANDIDATE_INVALID, otherBlocker.message, {
+          ...(otherBlocker.detail === undefined ? {} : { detail: otherBlocker.detail }),
+        });
+      }
+      // 发布前自动验证：已有一条完整的执行器通过记录就复用，否则当场跑 ≥3 次复跑。
+      if (!validationIsMachinePassing(record.validation)) {
+        record = await this.ensureCandidateValidation(record);
       }
       const blocker = record.publishBlockers[0];
       if (blocker !== undefined) {
@@ -2388,6 +2427,133 @@ export class RealGuiService implements GuiService {
       publishedAt: published.publishedAt,
       ...(published.contentHash === undefined ? {} : { contentHash: published.contentHash }),
     };
+  }
+
+  /**
+   * 显式触发候选验证（IPC）。与发布路径共用同一条执行器；并发请求汇合，
+   * 不重复占用设备，也不允许和用户运行同时进行。
+   */
+  async validateCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:validate'>,
+  ): Promise<InvokeResponseOf<'lingyi:candidate:validate'>> {
+    const record = await this.candidateRecordOrNull(payload.candidateId);
+    if (record === null) {
+      throw new LingyiError(
+        ERROR.CANDIDATE_INVALID,
+        `候选 ${payload.candidateId} 没有可复跑的 Workflow 记录`,
+        { detail: 'validation_no_workflow' },
+      );
+    }
+    return this.beginCandidateValidation(record);
+  }
+
+  /** 取消正在进行的候选验证；没有进行中的验证时是幂等空操作。 */
+  cancelCandidateValidation(
+    payload: InvokeRequestOf<'lingyi:candidate:validate:cancel'>,
+  ): InvokeResponseOf<'lingyi:candidate:validate:cancel'> {
+    this.candidateValidations.get(payload.candidateId)?.abort('cancelled');
+    return null;
+  }
+
+  /** 发布门：执行器验证未通过时当场跑；通过则返回写入验证后的记录。 */
+  private async ensureCandidateValidation(record: CandidateRecord): Promise<CandidateRecord> {
+    const latest = await this.candidateStore.get(record.candidateId);
+    if (validationIsMachinePassing(latest.validation)) return latest;
+    await this.beginCandidateValidation(latest);
+    const updated = await this.candidateStore.get(record.candidateId);
+    if (validationIsMachinePassing(updated.validation)) return updated;
+    const blocker = updated.publishBlockers.find(
+      (entry) => VALIDATION_BLOCKER_DETAILS[entry.detail ?? ''] === true,
+    );
+    throw new LingyiError(
+      ERROR.CANDIDATE_INVALID,
+      blocker?.message ??
+        `候选验证未通过：${updated.validation?.runs ?? 0} 次复跑，passRate=${updated.validation?.passRate ?? 0}`,
+      { detail: blocker?.detail ?? 'validation_failed' },
+    );
+  }
+
+  private beginCandidateValidation(record: CandidateRecord): Promise<ValidationSummary> {
+    const existing = this.candidateValidationRuns.get(record.candidateId);
+    if (existing !== undefined) return existing;
+    const promise = this.startReserved(() => this.runCandidateValidation(record)).finally(() => {
+      if (this.candidateValidationRuns.get(record.candidateId) === promise) {
+        this.candidateValidationRuns.delete(record.candidateId);
+      }
+    });
+    this.candidateValidationRuns.set(record.candidateId, promise);
+    return promise;
+  }
+
+  /**
+   * 跑 ≥3 次复跑去验证一个候选：与 CLI/手动复跑共用组合根，`mode=rerun`，
+   * 执行体由 `runWorkflowReplay` 保证 `modelCalls=0`。验证记录写入审查库，
+   * 不覆盖候选内容，也不写已发布资产。
+   */
+  private async runCandidateValidation(record: CandidateRecord): Promise<ValidationSummary> {
+    const config = await this.configOrThrow();
+    const acknowledged = new Set(record.review?.acknowledgedDangerousStepIds ?? []);
+    // 只有审查时逐项确认过的危险步骤才允许在验证里执行；其余按拒绝处理。
+    const authorization = new PolicyAuthorizationGate({
+      confirm: async (request) => acknowledged.has(request.stepId),
+    });
+    const controller = new AbortController();
+    this.candidateValidations.set(record.candidateId, controller);
+    try {
+      const report = await executeCandidateValidation(record.candidateId, {
+        candidates: this.candidateStore,
+        clock: this.clock,
+        signal: controller.signal,
+        runAttempt: async (input) => {
+          const outcome = await this.executor({
+            runId: input.runId,
+            sessionId: `validation-${input.candidate.candidateId}`,
+            mode: 'rerun',
+            goalText: input.workflow.name,
+            taskGoalType: RERUN_TASK_GOAL_TYPE,
+            goalAssertions: input.workflow.goalAssertions,
+            budget: DEFAULT_RERUN_BUDGET,
+            config,
+            events: { emit: () => undefined },
+            authorization,
+            clock: this.clock,
+            signal: input.signal,
+            control: new LoopControl(),
+            onStop: () => undefined,
+            rerun: { workflow: input.workflow, workflowRef: input.workflowRef },
+          });
+          return {
+            terminal: outcome.result.terminal,
+            modelCalls: outcome.result.modelCalls,
+            steps: outcome.result.steps,
+            tracePath: outcome.tracePath,
+            ...(outcome.result.errorCode === undefined
+              ? {}
+              : { errorCode: outcome.result.errorCode }),
+            ...(outcome.result.reason === undefined ? {} : { reason: outcome.result.reason }),
+          };
+        },
+      });
+      if (report.runs === 0) {
+        const detail = report.status === 'timeout' ? 'validation_timeout' : 'validation_cancelled';
+        throw new LingyiError(
+          ERROR.CANDIDATE_INVALID,
+          report.status === 'timeout' ? '验证在首次复跑前超时' : '验证在首次复跑前被取消',
+          { detail },
+        );
+      }
+      return {
+        runs: report.runs,
+        passRate: report.passRate,
+        performedAt: report.performedAt,
+        status: report.status,
+        attempts: [...report.attempts],
+      };
+    } finally {
+      if (this.candidateValidations.get(record.candidateId) === controller) {
+        this.candidateValidations.delete(record.candidateId);
+      }
+    }
   }
 
   /** 审查内编辑：只改白名单路径，生成新候选并保留父链；父记录与审计不变。 */
@@ -3588,6 +3754,9 @@ export class RealGuiService implements GuiService {
     for (const active of this.activeRuns.values()) {
       active.gate.denyAll();
       active.controller.cancel();
+    }
+    for (const controller of this.candidateValidations.values()) {
+      controller.abort('cancelled');
     }
     this.activeRuns.clear();
     this.broker.dispose();

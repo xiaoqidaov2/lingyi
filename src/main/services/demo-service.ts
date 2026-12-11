@@ -238,6 +238,28 @@ export class DemoGuiService implements GuiService {
     };
   }
 
+  validateCandidate(
+    payload: InvokeRequestOf<'lingyi:candidate:validate'>,
+  ): InvokeResponseOf<'lingyi:candidate:validate'> {
+    if (this.candidate.candidate.candidateId !== payload.candidateId) {
+      throw new LingyiError(ERROR.STORE_VERSION_NOT_FOUND, '候选记录不存在');
+    }
+    const source = this.candidate.candidate;
+    if (source.candidateType !== 'workflow' || source.validation === undefined) {
+      throw new LingyiError(ERROR.CANDIDATE_INVALID, '演示候选没有可复跑的验证记录', {
+        detail: 'validation_no_workflow',
+      });
+    }
+    return source.validation;
+  }
+
+  cancelCandidateValidation(
+    _payload: InvokeRequestOf<'lingyi:candidate:validate:cancel'>,
+  ): InvokeResponseOf<'lingyi:candidate:validate:cancel'> {
+    // 演示服务没有真实复跑，取消是幂等空操作。
+    return null;
+  }
+
   rejectCandidate(_payload: InvokeRequestOf<'lingyi:candidate:reject'>): null {
     const source = this.candidate.candidate;
     if (source.candidateType === 'workflow') {

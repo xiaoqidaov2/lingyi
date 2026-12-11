@@ -140,7 +140,8 @@ Tasker/Resource 在运行结束（含失败）时随端口 `close()` 释放。
 （`record:start/stop/status`）、运行事件（seq 合批 + 重放）、停止、运行中纠正 / 暂停 /
 恢复 / 立即中断、运行中快照（`run:snapshot`）、授权卡（危险动作逐项确认）、窗口能力/列表/
 绑定/重探测、预算、今日活动、调度列表/创建/取消、运行配置读取与原子保存、候选审查
-（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、资产查询与设置
+（`candidate:get/edit/reject/publish`，记录来自 `<dataRoot>/candidates/`）、发布前验证
+（`candidate:validate` / `candidate:validate:cancel`）、资产查询与设置
 读写（`asset:list/get/versions`、`settings:get/set`，界面入口见下）、真实识别引擎
 （`recognizer` 缺省 `maa`，与 CLI 同一条 `createCliPorts` 装配）。窗口绑定后的输入
 探测也用同一条真实装配：识别运行时 → 断言求值器 → `StateChangeVerifier`；没有
@@ -167,7 +168,11 @@ Workflow，哈希或版本不符在受理前拒绝；执行走 `runWorkflowRepla
 - `candidate:edit` 走白名单路径校验（参数默认值、阈值、超时、重试、窗口与进展字段），
   生成新候选并保留父链；父记录只追加一条 `edited` 审计。
 - `candidate:reject` 写拒绝理由与审计；`candidate:publish` 在 `ready_for_review`、徽标
-  全部确认、无阻塞项且资产版本内容哈希一致时发布，发布审计由资产库写入。
+  全部确认、无其他阻塞项后，先由验证执行器按候选 Workflow 连续复跑 3 次（`mode=rerun`，
+  `modelCalls=0`），把逐次结果、Trace 与时间写进候选 `validation`，全部通过才发布；
+  任一失败、取消或超时的 `passRate<1` 或不完整，发布被拒并保留候选。
+- `candidate:validate` 显式触发同一条验证执行器（并发请求汇合，不重复占用设备）；
+  `candidate:validate:cancel` 按候选标识中止正在进行的验证，返回后候选内容不变。
 - 会话重开（`session:open`）返回审查库里的全部候选；运行中还会带上 `activeRun` 快照。
 
 `goal:submit` 的 `record` 返回明确错误（`detail: "unwired"`），录制改走 `record:start`；

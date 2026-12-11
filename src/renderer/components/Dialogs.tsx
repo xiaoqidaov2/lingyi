@@ -24,6 +24,10 @@ export type PublishDialogProps = {
   dangerSteps: number;
   uncertainty: number;
   blockers: readonly string[];
+  /** 只有验证类阻塞项时仍可确认：确认后先自动复跑验证。 */
+  validationRequired: boolean;
+  confirmDisabled: boolean;
+  busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 };
@@ -76,16 +80,23 @@ export function PublishDialog(props: PublishDialogProps): ReactNode {
             {props.blockers.join('；')}
           </div>
         )}
+        {props.validationRequired ? <p>{T.dialogs.publishValidationRequired}</p> : null}
         <p>{T.dialogs.publishAudit}</p>
         <div className="button-row" style={{ justifyContent: 'flex-end' }}>
-          <Button onClick={props.onCancel}>{T.dialogs.cancel}</Button>
+          <Button onClick={props.onCancel}>
+            {props.busy ? T.dialogs.cancelValidation : T.dialogs.cancel}
+          </Button>
           <Button
             id="publish-confirm"
             variant="primary"
             onClick={props.onConfirm}
-            disabled={props.blockers.length > 0}
+            disabled={props.confirmDisabled || props.busy}
           >
-            {T.dialogs.confirmPublish}
+            {props.busy
+              ? T.dialogs.publishValidating
+              : props.validationRequired
+                ? T.candidateCard.validateAndPublish
+                : T.dialogs.confirmPublish}
           </Button>
         </div>
       </DialogContent>

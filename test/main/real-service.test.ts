@@ -10,6 +10,7 @@ import type {
   CreatedRecognizer,
   RecognitionSummary,
 } from '../../src/cli/composition.js';
+import { candidateRecordSchema } from '../../src/contracts/candidate-record.js';
 import type {
   DeviceCapabilities,
   ProbeVerifier,
@@ -2080,6 +2081,262 @@ test('录制：goal:submit mode=record 不再报未接线，返回受理、无 r
     assert.equal(active.active, true);
     assert.ok(active.recordingId);
     await service.stopRecording({ recordingId: active.recordingId });
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+/** 发布前验证（Issue #107）：候选记录 + 已保存资产版本，状态 ready_for_review。 */
+async function readyCandidate(
+  dataRoot: string,
+  clockMs = 1_700_000_000_000,
+): Promise<{ store: AssetStore; candidateId: string; badges: readonly string[] }> {
+  const store = new AssetStore(dataRoot, { clock: { now: () => clockMs } });
+  const candidate = demoCandidateView.candidate;
+  assert.equal(candidate.candidateType, 'workflow');
+  if (candidate.candidateType !== 'workflow') throw new Error('unreachable');
+  await store.saveCandidate(candidate);
+  // 演示候选含一个危险步骤：先走审查逐项确认，发布门才允许继续。
+  await store.candidates.approve(candidate.candidateId, {
+    actor: 'test:reviewer',
+    at: new Date(clockMs).toISOString(),
+    acknowledgedDangerousStepIds: candidate.proposed.steps
+      .filter((step) => step.sideEffect === 'dangerous')
+      .map((step) => step.stepId),
+  });
+  return { store, candidateId: candidate.candidateId, badges: candidate.badges };
+}
+
+function doneRun(args: GuiRunExecutorArgs): GuiRunExecutorResult {
+  return {
+    result: {
+      runId: args.runId,
+      terminal: 'Done',
+      modelCalls: 0,
+      steps: 2,
+      budget: { stepsUsed: 2, durationMs: 10, tokensUsed: 0, costUsed: null },
+      ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+      pendingSideEffects: [],
+    },
+    tracePath: `traces/${args.runId}/trace.jsonl`,
+  };
+}
+
+test('发布前自动验证：GUI 发布跑 3 次 rerun，逐次证据落盘后才发布', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const { store, candidateId, badges } = await readyCandidate(dataRoot);
+    const calls: GuiRunExecutorArgs[] = [];
+    const executor: GuiRunExecutor = async (args) => {
+      calls.push(args);
+      return doneRun(args);
+    };
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    const published = await service.publishCandidate({
+      candidateId,
+      acknowledgedBadges: [...badges],
+    });
+    assert.equal(calls.length, 3, '发布前必须跑满 3 次复跑');
+    assert.ok(
+      calls.every((args) => args.mode === 'rerun' && args.rerun?.workflowRef.id === 'wf-daily'),
+      '每次都是 Workflow replay，不是探索',
+    );
+    assert.equal(published.version, '1.5.0');
+
+    const record = await store.candidates.get(candidateId);
+    assert.equal(record.status, 'published');
+    assert.equal(record.validation?.status, 'passed');
+    assert.equal(record.validation?.runs, 3);
+    assert.equal(record.validation?.passRate, 1);
+    assert.equal(record.validation?.attempts?.length, 3);
+    assert.ok(
+      record.validation?.attempts?.every(
+        (attempt) => attempt.outcome === 'passed' && attempt.modelCalls === 0,
+      ),
+    );
+    assert.deepEqual(
+      (await store.candidates.audit(candidateId)).map((entry) => entry.action),
+      ['created', 'approved', 'validated', 'published'],
+    );
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('发布前验证任一次失败：发布被拒，候选保持 ready_for_review', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const { store, candidateId, badges } = await readyCandidate(dataRoot);
+    let index = 0;
+    const executor: GuiRunExecutor = async (args) => {
+      index += 1;
+      if (index === 2) {
+        return {
+          result: {
+            runId: args.runId,
+            terminal: 'Failed',
+            reason: 'postcondition failed',
+            modelCalls: 0,
+            steps: 1,
+            budget: { stepsUsed: 1, durationMs: 10, tokensUsed: 0, costUsed: null },
+            ledger: { schemaVersion: 1, entries: {}, pendingSideEffects: [] },
+            pendingSideEffects: [],
+          },
+          tracePath: `traces/${args.runId}/trace.jsonl`,
+        };
+      }
+      return doneRun(args);
+    };
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    await assert.rejects(
+      service.publishCandidate({ candidateId, acknowledgedBadges: [...badges] }),
+      (error) =>
+        error instanceof LingyiError &&
+        error.code === ERROR.CANDIDATE_INVALID &&
+        error.detail === 'validation_failed',
+    );
+    const record = await store.candidates.get(candidateId);
+    assert.equal(record.status, 'ready_for_review');
+    assert.equal(record.validation?.status, 'failed');
+    assert.equal(record.validation?.passRate, 2 / 3);
+    assert.equal((await store.readPointer('wf-daily'))?.currentVersion === '1.5.0', false);
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('候选验证可取消：candidate:validate 返回 cancelled 状态并停止复跑', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const { store, candidateId } = await readyCandidate(dataRoot);
+    const started = Promise.withResolvers<void>();
+    const executor: GuiRunExecutor = async (args) => {
+      started.resolve();
+      return await new Promise<GuiRunExecutorResult>((_resolve, reject) => {
+        args.signal.addEventListener('abort', () => reject(new Error('cancelled')), {
+          once: true,
+        });
+      });
+    };
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    const pending = service.validateCandidate({ candidateId });
+    await started.promise;
+    assert.equal(service.cancelCandidateValidation({ candidateId }), null);
+    const summary = await pending;
+    assert.equal(summary.status, 'cancelled');
+    assert.equal(summary.runs, 1);
+    assert.equal((await store.candidates.get(candidateId)).validation?.status, 'cancelled');
+    await service.dispose();
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('发布前自动验证走真实组合根：3 条 rerun Trace、modelCalls=0 后才发布', async () => {
+  const dataRoot = await tempDataRoot();
+  try {
+    const config = await loadedConfig(dataRoot);
+    const clock = { now: () => 1_700_000_000_000 };
+    const fingerprint = await envFingerprint();
+    const workflow = makeWorkflow({
+      steps: [clickStep('open-panel'), clickStep('press-start')],
+      goalAssertions: [labelAssertion('goal')],
+    });
+    const store = new AssetStore(dataRoot, { clock });
+    await store.saveCandidate(
+      candidateRecordSchema.parse({
+        schemaVersion: 1,
+        candidateType: 'workflow',
+        candidateId: 'cand-validation-e2e',
+        origin: 'compile',
+        proposed: workflow,
+        diff: [],
+        evidence: [],
+        uncertainty: [],
+        badges: [],
+        status: 'ready_for_review',
+        createdAt: '2026-12-11T07:00:00.000Z',
+        publishBlockers: [],
+      }),
+    );
+    const executor = createGuiRunExecutor({
+      // 每次尝试用新设备：goal 断言按本次点击次数放行，三条 Trace 都跑满两步。
+      createPorts: async (options) => {
+        const mock = new MockDevice({ clock: options.clock.now, acceptedModes: ['post_message'] });
+        return rerunCliPorts({ clock: options.clock, events: options.events, mock, fingerprint });
+      },
+    });
+    const service = new RealGuiService({
+      sink: sinkOf({ batches: [], capability: [] }),
+      dataRoot,
+      runtimeConfig: config,
+      executor,
+      clock,
+    });
+
+    const published = await service.publishCandidate({
+      candidateId: 'cand-validation-e2e',
+      acknowledgedBadges: [],
+    });
+    assert.equal(published.version, '1.0.0');
+
+    const record = await store.candidates.get('cand-validation-e2e');
+    const attempts = record.validation?.attempts ?? [];
+    assert.equal(record.validation?.status, 'passed');
+    assert.equal(attempts.length, 3);
+    assert.ok(attempts.every((attempt) => attempt.modelCalls === 0));
+    const traces = await Promise.all(
+      attempts.map(async (attempt) => {
+        assert.ok(attempt.tracePath !== undefined);
+        return (await readFile(attempt.tracePath, 'utf8'))
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as { type: string });
+      }),
+    );
+    assert.equal(traces.length, 3);
+    assert.ok(
+      traces.every((lines) => lines.filter((line) => line.type === 'step').length === 2),
+      `每次复跑都写出 2 个步骤: ${JSON.stringify(
+        traces.map((lines) =>
+          lines.reduce<Record<string, number>>((counts, line) => {
+            counts[line.type] = (counts[line.type] ?? 0) + 1;
+            return counts;
+          }, {}),
+        ),
+      )}`,
+    );
+    assert.ok(
+      traces.every((lines) => lines.filter((line) => line.type === 'modelCall').length === 0),
+      '复跑 Trace 里没有模型调用',
+    );
     await service.dispose();
   } finally {
     await rm(dataRoot, { recursive: true, force: true });
