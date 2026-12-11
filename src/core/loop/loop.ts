@@ -443,6 +443,27 @@ const HOST_ALWAYS_AUTHORIZE: Record<string, true> = {
   osKey: true,
 };
 
+/**
+ * Same-action authorization refusals allowed before the run stops asking
+ * (Issue #88). A refusal is a decision, not a transient failure: re-proposing
+ * the exact same action must not turn the safety gate into an endless
+ * confirmation loop, and the user must never be asked a third time.
+ */
+export const AUTHORIZATION_DENIAL_LIMIT = 2;
+
+/**
+ * Model-facing reason for a refused dangerous action. It rides on the step's
+ * ToolResult (and therefore the Trace), so the next decision sees both why the
+ * step failed and that the same action must not be retried.
+ */
+function denialNoticeOf(action: AgentAction, digest: string, retryLimit: boolean): string {
+  const ref = `digest ${digest.slice(0, 12)}`;
+  if (retryLimit) {
+    return `authorization refused again (AUTHORIZATION_REQUIRED) for the same ${action.kind} action (${ref}); the run stops instead of asking a third time.`;
+  }
+  return `authorization refused (AUTHORIZATION_REQUIRED) for this ${action.kind} action (${ref}); the user did not approve it. Do not retry the same action; choose a different approach.`;
+}
+
 function defaultSideEffect(action: AgentAction): SideEffectLevel {
   if (EXPLORATORY_TOOLS.has(action.kind)) return 'readOnly';
   // A tap or key always changes game state, so `readOnly` is never truthful.
@@ -1041,6 +1062,16 @@ export async function runLoop(
   let lastHostExitCode: number | undefined;
   /** Authorization that let the current step run, for the Trace audit record. */
   let authorizationRef: string | undefined;
+  /**
+   * Refusals per exact action digest (Issue #88). The map is run-scoped: a
+   * different digest never consumes another action's budget, and an approval
+   * clears its own entry.
+   */
+  const authorizationDenials = new Map<string, number>();
+  /** Model-facing refusal text of the current round; also written to the Trace. */
+  let denialSummary: string | undefined;
+  /** The current refusal reached the limit: commit the step, then stop the run. */
+  let denialEscalated = false;
   const readCache = new Map<string, { result: FileReadResult; tool: ToolResult }>();
 
   type HostOutcome = {
@@ -1772,6 +1803,8 @@ export async function runLoop(
     appliedCorrection = undefined;
     lastHostExitCode = undefined;
     authorizationRef = undefined;
+    denialSummary = undefined;
+    denialEscalated = false;
     const roundStartedAt = timestamp();
     const roundStartMs = clock.now();
 
@@ -2086,59 +2119,89 @@ export async function runLoop(
     } else if (guardOutcome.kind === 'authorize') {
       const actionDigest = sha256(stableStringify(action));
       move('authorization_required');
-      let granted = false;
-      let authId = `auth-${stepId}`;
-      try {
-        const decision = await raceAbort(
-          ports.authorization.request({
-            runId,
-            stepId,
-            actionDigest,
-            sideEffect: guardOutcome.effectiveSideEffect,
-          }),
-          signal,
-        );
-        authId = decision.authId;
-        granted = decision.granted;
-      } catch (error) {
-        if (isAbort(error, signal)) return abortNow();
-        fatalError ??= {
-          code: codeOf(error) ?? ERROR.AUTHORIZATION_REQUIRED,
-          message: messageOf(error),
-        };
-      }
-      emit({
-        ...base(),
-        type: 'authorization.required',
-        authId,
-        actionDigest,
-        sideEffect: guardOutcome.effectiveSideEffect,
-        ...(request.workflowRef === undefined
-          ? {}
-          : { workflowVersion: request.workflowRef.version }),
-      });
-      if (granted) {
-        authorizationRef = authId;
-        move('authorization_granted');
-        // The window can change while the card is open; re-check before input.
-        // Host actions do not target the bound window, so nothing to re-check.
-        if (HOST_ACTION_FLOOR[action.kind] === undefined) {
-          const window = await raceAbort(device.queryWindowState(), signal);
-          if (!window.windowExists || window.minimized) {
-            move('dispatch_failed', undefined, 'window lost after authorization');
-            return finish('Failed', 'window lost after authorization', ERROR.DEVICE_WINDOW_LOST);
-          }
-        }
-      } else {
+      const priorDenials = authorizationDenials.get(actionDigest) ?? 0;
+      if (priorDenials >= AUTHORIZATION_DENIAL_LIMIT) {
+        // Hard invariant at the gate (Issue #88): an action the user already
+        // refused twice is never put in front of them again, even if a future
+        // change lets a round continue past the escalation below.
+        denialEscalated = true;
         rejectedByGuard = true;
+        denialSummary = denialNoticeOf(action, actionDigest, true);
         emit({
           ...base(),
           type: 'guard.rejected',
           check: 'dangerous_authorization',
           code: ERROR.AUTHORIZATION_REQUIRED,
-          detail: 'dangerous_step_unconfirmed',
+          detail: 'denial_retry_limit',
         });
         move('authorization_refused');
+      } else {
+        let granted = false;
+        let decided = false;
+        let authId = `auth-${stepId}`;
+        try {
+          const decision = await raceAbort(
+            ports.authorization.request({
+              runId,
+              stepId,
+              actionDigest,
+              sideEffect: guardOutcome.effectiveSideEffect,
+            }),
+            signal,
+          );
+          authId = decision.authId;
+          granted = decision.granted;
+          decided = true;
+        } catch (error) {
+          if (isAbort(error, signal)) return abortNow();
+          fatalError ??= {
+            code: codeOf(error) ?? ERROR.AUTHORIZATION_REQUIRED,
+            message: messageOf(error),
+          };
+        }
+        emit({
+          ...base(),
+          type: 'authorization.required',
+          authId,
+          actionDigest,
+          sideEffect: guardOutcome.effectiveSideEffect,
+          ...(request.workflowRef === undefined
+            ? {}
+            : { workflowVersion: request.workflowRef.version }),
+        });
+        if (granted) {
+          authorizationDenials.delete(actionDigest);
+          authorizationRef = authId;
+          move('authorization_granted');
+          // The window can change while the card is open; re-check before input.
+          // Host actions do not target the bound window, so nothing to re-check.
+          if (HOST_ACTION_FLOOR[action.kind] === undefined) {
+            const window = await raceAbort(device.queryWindowState(), signal);
+            if (!window.windowExists || window.minimized) {
+              move('dispatch_failed', undefined, 'window lost after authorization');
+              return finish('Failed', 'window lost after authorization', ERROR.DEVICE_WINDOW_LOST);
+            }
+          }
+        } else {
+          rejectedByGuard = true;
+          // A gate error is a fail-closed refusal too, but it must not count as
+          // the user's decision; the run ends on `fatalError` anyway.
+          if (decided) {
+            const denials = priorDenials + 1;
+            authorizationDenials.set(actionDigest, denials);
+            const retryLimit = denials >= AUTHORIZATION_DENIAL_LIMIT;
+            denialSummary = denialNoticeOf(action, actionDigest, retryLimit);
+            denialEscalated = retryLimit;
+          }
+          emit({
+            ...base(),
+            type: 'guard.rejected',
+            check: 'dangerous_authorization',
+            code: ERROR.AUTHORIZATION_REQUIRED,
+            detail: denialEscalated === true ? 'denial_retry_limit' : 'dangerous_step_unconfirmed',
+          });
+          move('authorization_refused');
+        }
       }
     } else {
       // 护栏通过后、进入 Acting 前是取消的安全点：取消请求在这里直接提交为
@@ -2245,6 +2308,19 @@ export async function runLoop(
       lastToolResult = undefined;
       // 被护栏拒绝的一轮没有输入；顺手清掉排队中的取消请求，避免落到下一轮。
       control?.takeCancelStep();
+      if (denialSummary !== undefined) {
+        // A refused authorization is this step's result, not a vanished round:
+        // the Trace keeps it and the next decision sees why not to retry.
+        lastToolResult = {
+          stepId,
+          actionKind: action.kind,
+          ok: false,
+          summary: denialSummary,
+          truncated: false,
+          errorCode: ERROR.AUTHORIZATION_REQUIRED,
+        };
+        lastHostSummary = briefOf(denialSummary);
+      }
     }
 
     // 5. Verifying
@@ -2463,6 +2539,17 @@ export async function runLoop(
     if (fatalError !== undefined) {
       move('unrecoverable', undefined, fatalError.message);
       return finish('Failed', fatalError.message, fatalError.code);
+    }
+
+    if (denialEscalated) {
+      // The user refused this exact action twice: the refusal is committed above
+      // (Trace + ToolResult), and the run stops without a third authorization.
+      move('unrecoverable', undefined, 'authorization refused repeatedly');
+      return finish(
+        'Failed',
+        'authorization was refused twice for the same action; the run stopped instead of asking again',
+        ERROR.AUTHORIZATION_REQUIRED,
+      );
     }
 
     if (pendingInterrupt !== undefined) {
