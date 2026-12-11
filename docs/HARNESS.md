@@ -142,14 +142,14 @@
 3. 组合根：一个能真正跑起来的入口（模型 + 设备 + 循环 + 授权）。**已完成**：`src/app/bootstrap.ts`、`src/cli/composition.ts` 与 `test/app/bootstrap.test.ts`、`test/cli/composition.test.ts`。
 4. 系统级输入：`osClick` / `osKey`。**执行器已实现**（前台授权回调）；组合根在 `foreground=true` 时向 `WindowsHost` 注入 `foregroundConsent`，缺省/false 仍拒绝前台输入。
 5. 让结果对模型可用：**已完成** `readFile` 行范围、工具结果尾部保留 + artifact、`applyPatch`/删除/移动/`mkdir`、`searchFiles`（#46）。
-6. checkpoint 生产恢复（#40，CLI explore 已完成）与 Skill 运行时注入（#41，已完成）；GUI 重建入口 #62，摘要压缩 #47。
-7. work 模式已接 CLI（#44）：无窗口状态机、历史层、文件/命令工具；GUI 工作入口待渲染层补；electron-vite #56；之后再评估子任务、长期记忆、MCP（#48）。
+6. checkpoint 生产恢复（#40，CLI explore 已完成）与 Skill 运行时注入（#41，已完成）；GUI 重建入口（#62/#67）与摘要压缩（#47/#71）已完成。
+7. work 模式已接 CLI 与 GUI（#44/#64/#72）：无窗口状态机、历史层、文件/命令工具；electron-vite 已迁移（#56/#68）；之后再评估子任务、长期记忆、MCP（#48）。
 
 ## 6. 2026-12-11 复核记录
 
 - 旧版把“执行器有测试”写成“有”，已按“生产调用链可达且结果对模型可用”重判；`writeFile`、checkpoint/恢复、上下文压缩、Skill、模型调用记录、工具白名单六行改动。
 - 外部审计早期的两条判断已过时：`osClick`/`osKey` 的前台授权已在组合根按 `foreground=true` 注入；工具白名单已覆盖全部 21 个动作，不是“只覆盖游戏动作”。
-- **Phase A/B 收口后重判（#40/#41/#43/#44/#46 已合并）**：文件编辑/搜索、工具结果尾部+artifact、Skill 运行时、CLI explore checkpoint、Radix/zustand、work 模式与历史已从“缺/部分”改为“有”；仍余 GUI checkpoint 重建（#62）、摘要压缩（#47）、electron-vite（#56）、子任务/长期记忆/MCP（#48）。
-- #44（work 模式）：`RunMode=work`、无窗口观察、`workspace.ready`、历史层进 `DecisionPackage`/messages、`TraceStep.hostAction/toolResult`、`lingyi work` CLI；三轮同会话集成测试在 `test/integration/work-session.test.ts`。GUI 工作入口仍未接。
+- **Phase A/B 收口后重判（#40/#41/#43/#44/#46 已合并）**：文件编辑/搜索、工具结果尾部+artifact、Skill 运行时、CLI explore checkpoint、Radix/zustand、work 模式与历史已从“缺/部分”改为“有”；#47 摘要压缩、#56 electron-vite、#67 GUI checkpoint 重建入口、#72 GUI 工作入口随后已并入 main；仍余子任务/长期记忆/MCP（#48）。
+- #44（work 模式）：`RunMode=work`、无窗口观察、`workspace.ready`、历史层进 `DecisionPackage`/messages、`TraceStep.hostAction/toolResult`、`lingyi work` CLI；三轮同会话集成测试在 `test/integration/work-session.test.ts`。GUI 工作入口已接（#72）。
 - 已知边界：模型拿到的 artifact 只有相对 `dataRoot` 的 `relPath`，`readFile` 按进程 cwd 解析，回读完整结果不可靠（审计 #58）；在修复前不要把 artifact 当模型可读路径。
 - 历史章节的 PRD §x 引用保留；Phase A 前的“无 searchFiles/applyPatch/checkpoint 只写不读”等描述已由上文替换。
