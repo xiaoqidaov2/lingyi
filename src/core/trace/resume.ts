@@ -1,10 +1,15 @@
 import type { RunMode } from '../../contracts/common.js';
 import type { Frame } from '../../contracts/device.js';
 import { ERROR, LingyiError } from '../../contracts/errors.js';
-import type { BudgetSnapshot, PendingSideEffect, RunCheckpoint } from '../../contracts/run.js';
+import type {
+  BudgetSnapshot,
+  PendingSideEffect,
+  RunCheckpoint,
+  WorkspaceContext,
+} from '../../contracts/run.js';
 import type { Assertion, AssertionResult, WorkflowRef } from '../../contracts/workflow.js';
-import { ledgerDigest } from '../loop/integrity.js';
-import type { AssertionEvaluator, Clock } from '../loop/ports.js';
+import { ledgerDigest, sha256, stableStringify } from '../loop/integrity.js';
+import type { AssertionEvaluator, Clock, WorkspaceProbe } from '../loop/ports.js';
 
 /**
  * Run recovery gate (TRD §4.6, §9.3). Recovery is not "continue from the next
@@ -165,6 +170,62 @@ export async function resumeRun(args: ResumeArgs): Promise<ResumedRun> {
       counters: { ...checkpoint.workflowState.counters },
     },
     nextStepOrdinal: checkpoint.budget.stepsUsed + 1,
+    observedAt,
+  };
+}
+
+/**
+ * Recovery gate for `work` runs (Issue #65, TRD §3.9A rule 6). There is no
+ * frame and no entry assertion: re-observing means re-running the filesystem
+ * workspace precheck, then comparing the workspace digest recorded in the
+ * checkpoint. A mismatch rejects recovery instead of re-probing.
+ */
+export type WorkResumeArgs = {
+  checkpoint: RunCheckpoint;
+  /** Workspace this process resolves from its own allowed roots. */
+  workspace: WorkspaceContext;
+  clock: Clock;
+  /** The same filesystem precheck the `Probing` phase runs. */
+  probe: WorkspaceProbe;
+  signal: AbortSignal;
+  /** Last committed Trace seq; the file must stop exactly there. */
+  traceSeq?: number;
+  expectation?: CheckpointExpectation;
+};
+
+export type WorkResumedRun = {
+  checkpoint: RunCheckpoint;
+  /** Pass as the meter's `startedAt` so duration continues, not restarts. */
+  budgetStartedAt: number;
+  /** Trace seq the new segment resumes from. */
+  resumedFrom: number;
+  observedAt: number;
+};
+
+export async function resumeWorkRun(args: WorkResumeArgs): Promise<WorkResumedRun> {
+  const { checkpoint, workspace } = args;
+  assertCheckpointResumable(checkpoint, {
+    ...(args.expectation ?? {}),
+    mode: 'work',
+    ...(args.traceSeq === undefined ? {} : { traceSeq: args.traceSeq }),
+  });
+
+  // TRD §3.9A rule 2: work's re-observation is the workspace precheck.
+  await args.probe.run({ workspace, signal: args.signal });
+  const digest = sha256(stableStringify(workspace));
+  if (checkpoint.envFingerprint !== digest) {
+    throw new LingyiError(
+      ERROR.WORKFLOW_CHECKPOINT_MISMATCH,
+      `checkpoint ${checkpoint.runId}@${checkpoint.seq} was recorded for workspace ${checkpoint.envFingerprint}, ` +
+        `but this run resolves to ${digest}`,
+    );
+  }
+
+  const observedAt = args.clock.now();
+  return {
+    checkpoint,
+    budgetStartedAt: observedAt - checkpoint.budget.durationMs,
+    resumedFrom: checkpoint.traceSeq,
     observedAt,
   };
 }

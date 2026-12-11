@@ -49,7 +49,7 @@
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | Trace 落盘 | 有 | JSONL 追加 + 内容寻址帧；v2 写入，v1 只读 |
-| checkpoint / 恢复 | 部分 | CLI explore `--resume` 已接生产链；work checkpoint 的指纹是 workspace 摘要，恢复入口未接；GUI 重启重建入口已并入 #62 |
+| checkpoint / 恢复 | 有 | CLI explore 与 work 的 `--resume` 均已接生产链（work 校验 workspace 摘要）；GUI 重启重建入口已并入 #62 |
 | 多轮会话历史 | 有 | work 同一 session 的历史层（最近 3 轮 + 早期摘要）进 `DecisionPackage.history` 与模型 messages；窗口模式传空层 |
 | 上下文压缩 | 有 | 七层份额 + 确定性裁剪；轨迹超窗先由模型压成阶段小结（最多 2 份，失败/空摘要回退确定性裁剪）；历史层超预算先摘要后裁剪（Issue #47） |
 | Skill 注册表 / 版本 | 有 | 资产、相关性选择、Canary、进化、运行时注入（published 版本 + 审计） |

@@ -30,6 +30,10 @@
 node dist/src/cli/index.js work --workspace ./my-project --goal "读 package.json 并修好失败的测试" \
   --base-url http://127.0.0.1:8080/v1 --model auto --allow-dangerous
 
+# work 运行被杀后，从最新 checkpoint 续跑（同一 workspace/data-root/session/目标）
+node dist/src/cli/index.js work --workspace ./my-project --goal "读 package.json 并修好失败的测试" \
+  --base-url http://127.0.0.1:8080/v1 --model auto --allow-dangerous --resume <runId>
+
 npm ci
 npm run lint
 npm run typecheck

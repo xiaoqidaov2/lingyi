@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
+import { ERROR, LingyiError } from '../contracts/errors.js';
 import type { Clock } from '../core/loop/ports.js';
 import { deriveHistoryLayer, modelTurnSummarizer } from '../core/session/history.js';
 import type { WorkSession } from '../core/session/work-session.js';
@@ -28,6 +29,7 @@ type WorkOptions = {
   dataRoot: string;
   sessionId: string;
   goal: string;
+  resumeRunId?: string;
   allowRoots: string[];
   allowExecutables: string[];
   modelId: string;
@@ -52,6 +54,10 @@ required
 session
   --session <id>            continue this work session (default: work-<workspace-hash>)
   --data-root <dir>         frames, traces and checkpoints (default: <workspace>/.lingyi)
+
+resume
+  --resume <runId>          rebuild that work run from its newest checkpoint
+                            (same --workspace/--data-root/--session and goal as the original)
 
 tooling
   --allow-root <dir>        additional allowed root (repeatable; workspace is always one)
@@ -145,12 +151,17 @@ function parseArgs(argv: readonly string[]): WorkOptions {
   const baseUrl = optionalFlag(flags, 'base-url');
   const apiKeyFile = optionalFlag(flags, 'api-key-file');
   const endpointId = optionalFlag(flags, 'endpoint-id');
+  const resumeRaw = flags.get('resume');
+  if (resumeRaw !== undefined && (resumeRaw === 'true' || resumeRaw.length === 0)) {
+    throw new UsageError('--resume needs a value');
+  }
 
   return {
     workspace,
     dataRoot,
     sessionId,
     goal,
+    ...(resumeRaw === undefined ? {} : { resumeRunId: resumeRaw }),
     allowRoots,
     allowExecutables,
     modelId: optionalFlag(flags, 'model') ?? 'auto',
@@ -179,6 +190,21 @@ function newSession(sessionId: string, goal: string, at: string): WorkSession {
   };
 }
 
+type OpenGoalItem = Extract<WorkSession['items'][number], { kind: 'user_goal' }>;
+
+/**
+ * The trailing `user_goal` with no conclusion yet: the round a crashed process
+ * left open. Mirrors how `deriveHistoryTurns` pairs goals and conclusions.
+ */
+function openGoalOf(session: WorkSession): OpenGoalItem | undefined {
+  let open: OpenGoalItem | undefined;
+  for (const item of session.items) {
+    if (item.kind === 'user_goal') open = item;
+    else if (item.kind === 'agent_conclusion') open = undefined;
+  }
+  return open;
+}
+
 export async function commandWork(args: WorkCommandArgs): Promise<number> {
   let options: WorkOptions;
   try {
@@ -198,17 +224,33 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
 
   const clock: Clock = { now: () => Date.now() };
   const store = new WorkSessionStore(options.dataRoot);
+  const existing = await store.load(options.sessionId);
   const session =
-    (await store.load(options.sessionId)) ??
-    newSession(options.sessionId, options.goal, new Date(clock.now()).toISOString());
+    existing ?? newSession(options.sessionId, options.goal, new Date(clock.now()).toISOString());
   const startedAt = new Date(clock.now()).toISOString();
-  const messageId = `work-msg-${clock.now().toString(36)}-${session.items.length + 1}`;
-  const withGoal = beginWorkRound(session, {
-    goal: options.goal,
-    itemId: messageId,
-    at: startedAt,
-  });
-  await store.save(withGoal);
+  const openGoal = existing === undefined ? undefined : openGoalOf(existing);
+  let withGoal: WorkSession;
+  let messageId: string;
+  if (options.resumeRunId !== undefined && openGoal !== undefined) {
+    // Resume continues the interrupted round: no duplicate user item, and the
+    // conclusion pairs with the goal the crashed process left open.
+    if (openGoal.text !== options.goal) {
+      throw new LingyiError(
+        ERROR.CONTRACT_PARAM_INVALID,
+        `--goal ${JSON.stringify(options.goal)} does not match the interrupted round ${JSON.stringify(openGoal.text)}`,
+      );
+    }
+    messageId = openGoal.itemId;
+    withGoal = session;
+  } else {
+    messageId = `work-msg-${clock.now().toString(36)}-${session.items.length + 1}`;
+    withGoal = beginWorkRound(session, {
+      goal: options.goal,
+      itemId: messageId,
+      at: startedAt,
+    });
+    await store.save(withGoal);
+  }
 
   try {
     const printer = eventPrinter();
@@ -248,6 +290,7 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
         allowedRoots: options.allowRoots,
         goal: options.goal,
         sessionId: options.sessionId,
+        ...(options.resumeRunId === undefined ? {} : { runId: options.resumeRunId, resume: true }),
         budget: {
           maxSteps: options.maxSteps,
           maxDurationMs: options.maxDurationMs,
@@ -288,10 +331,14 @@ export async function commandWork(args: WorkCommandArgs): Promise<number> {
     console.log(`  ${'trace'.padEnd(16)} ${outcome.tracePath}`);
     console.log(`  ${'checkpoints'.padEnd(16)} ${outcome.checkpointRoot}`);
     console.log(`  ${'session'.padEnd(16)} ${options.sessionId}`);
+    console.log(`  ${'resumedFrom'.padEnd(16)} ${outcome.result.resumedFrom ?? '(not a resume)'}`);
     console.log(`  ${'events'.padEnd(16)} ${printer.count}`);
 
     return outcome.result.terminal === 'Done' ? 0 : 1;
   } catch (error) {
+    // A rejected resume never reached the loop: keep the interrupted round
+    // open so the user can fix the checkpoint/workspace and retry.
+    if (options.resumeRunId !== undefined) throw error;
     // A round that never produced a conclusion would mis-pair with the next
     // round's conclusion in history; close it explicitly as Failed.
     const endedAt = new Date(clock.now()).toISOString();

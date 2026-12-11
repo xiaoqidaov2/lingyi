@@ -612,7 +612,7 @@ type WorkspaceContext = {
 3. **观察**：`ObservationLayer.frame` 已是 `FrameRef | null`；work 下为 `null`，`anchors`、`ocr`、`assertions` 为空数组，`observe.completed.frameRef` 缺省。观察不做截图、不加锁、不写帧。
 4. **工具白名单**：work 可用动作 = §5.13 的十四个通用执行动作 + `done`；`tap`/`key`/`wait`/`queryState`/`screenshot`/`fetchEvidence` 在 work 下按未登记动作拒绝 `MODEL_TOOL_NOT_ALLOWED`/`unknown_tool`（`wait` 的定时语义由 `timeoutMs` 预算承担，不开放游戏等待）。
 5. **护栏**：§4.4 第 4 项（坐标边界）与第 7 项（窗口状态）在 work 下跳过；第 1、2、3、5、6 项顺序与语义不变。`osClick`/`osKey` 仍按“作用于前台窗口”的通用动作处理，需要逐次授权。
-6. **环境身份**：work 没有窗口环境指纹。`RunCheckpoint.envFingerprint` 仍是摘要字符串，work 取 `sha256(stableStringify(workspace))`；恢复时比较同一摘要，不一致即拒绝恢复（`WORKFLOW_CHECKPOINT_MISMATCH`），不做重探。
+6. **环境身份**：work 没有窗口环境指纹。`RunCheckpoint.envFingerprint` 仍是摘要字符串，work 取 `sha256(stableStringify(workspace))`；恢复时比较同一摘要，不一致即拒绝恢复（`WORKFLOW_CHECKPOINT_MISMATCH`），不做重探。`lingyi work --resume <runId>` 用同一条恢复门：先跑工作区预检（即 work 的“重新观察”），再校验摘要、版本、模式、账本与 Trace 连续性；恢复成功的第一条 Trace 步骤与 `run.started` 带 `resumedFrom`。
 7. **终点**：work 无 `goalAssertions`，`done` 只结束运行并交回结论，不声称验证过画面（§4.5 的 work 例外）。成功判据由用户或上层会话判断，运行侧只保证 `RunReport` 与 Trace 完整。无进展检测在 work 下关闭（没有游戏账本可比较），由步数、时长与 token 预算兜底。
 8. **Trace 与编译**：`Trace` 与 `TraceStep` 的字段修改登记在 §3.6 与 §5.5（`schemaVersion=2`；work 缺省 `gameProfileRef`/`env`/`beforeFrame`，改带 `workspace`，`goal.goalAssertions=[]`；`TraceStep` 增加 `hostAction`/`toolResult`）。work Trace 的 `source` 仍为 `exploration`；它不进编译器：没有帧与终点断言，编译返回 `TRACE_INSUFFICIENT`（detail `incomplete`），不生成 Candidate。
 9. **会话**：同一 `sessionId` 的多轮由 `StoredSession.items` 的轮次边界与该轮 Trace 派生历史，见 §4.9；work 与窗口模式共用会话存储，切模式不清空（PRD §11.1）。
