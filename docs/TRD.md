@@ -3625,6 +3625,7 @@ type PilotReport = {
 #### G5：`npm test` 的 work 三轮用例（不新增独立脚本）
 
 - **前置**：G1 全绿；work 契约（§3.9A、§4.9）已实现，FakeModel/MockDevice 可注入；测试不启动真实游戏、不访问网络、不需要模型 Key。
+- **状态**：`test/integration/work-session.test.ts` 尚未创建；随 #44 落地后本用例才可执行（当前 main 只有 `checkpoint-resume.test.ts`）。
 - **步骤**：在 `test/integration/work-session.test.ts` 用同一 `sessionId` 连跑三轮：① `readFile package.json`；② 由第 1 轮内容决定 `applyPatch` 改 test 脚本；③ `shell npm test` 失败后按尾部断言修一次。
 - **通过判据**：全程不调用 `DevicePort`、不绑定窗口也能启动；第 2 轮的 `messages` 含第 1 轮的读取摘要（`HistoryTurn.evidence`，例如第 1 轮读到的 `scripts.test` 值）；历史超预算时 `HistoryLayer.compressed=true` 且 `droppedTurns` 递增；补丁只改目标行（500 行文件改 3 行）；失败尾部出现在 `ToolResult.summary`；`npm run verify` exit 0；CI Windows 与 Ubuntu 双平台绿。
 - **证据**：测试报告、`git diff --stat`（只含被测工作区文件）与 verify 输出，附到 PR 与 issue。
@@ -3790,7 +3791,7 @@ NFR-08 与 PRD §14 要求“依赖版本锁定；发布前生成许可证、第
 | LY-21 Agent Loop 状态机 | `RunEvent` 迁移序列、`RunCheckpoint`、`CancelStepResult` | `npm test`：F-19–F-21、F-26、F-29；三边界、整 Loop 取消、checkpoint 恢复、`interrupted` 诊断（G1） |
 | LY-22 无进展与死循环检测 | `progressFields`、`noProgressWindowSteps`、`no_progress.detected` | `npm test`：F-28/F-29；单字段与多字段场景按阈值停止；非进度字段变化不重置；`accept:compile` 覆盖迁移不合格（G1/G2） |
 | LY-23 通用执行层 | `HostPort`、`HostPolicy`、`HostAction`、`DESTRUCTIVE_PATTERNS`、`guard.rejected` 的 `path_fence`/`command_policy` | `npm test`：`test/device/host-actions.test.ts` 四类围栏越界、超时、截断、三例拒绝模式、启动允许列表；`test/loop/host-guard.test.ts` 无窗口 `launchApp`、围栏/命令拒绝与 host 派发 |
-| LY-24 通用 Work 模式 | `RunMode='work'`、`RunRequest` 条件字段、`DecisionInput.mode`、`DecisionPackage.history`、`LoopRunOptions.history`、`workspace.ready` | `npm test`：`test/integration/work-session.test.ts` 同一 session 三轮（读 `package.json` → 改 test 脚本 → `npm test` 失败后修）；不绑定窗口、不截图即可启动；第 2 轮引用第 1 轮内容；历史超预算先摘要后裁剪（`compressed`、`droppedTurns`）；`npm run verify` + CI 双平台（G5） |
+| LY-24 通用 Work 模式 | `RunMode='work'`、`RunRequest` 条件字段、`DecisionInput.mode`、`DecisionPackage.history`、`LoopRunOptions.history`、`workspace.ready` | `npm test`（待 #44 创建 `test/integration/work-session.test.ts`）：同一 session 三轮（读 `package.json` → 改 test 脚本 → `npm test` 失败后修）；不绑定窗口、不截图即可启动；第 2 轮引用第 1 轮内容；历史超预算先摘要后裁剪（`compressed`、`droppedTurns`）；`npm run verify` + CI 双平台（G5） |
 | LY-25 文件编辑原语与内容搜索 | `applyPatch`、`searchFiles`、`readFile.offset/limit`、`DEVICE_PATCH_FAILED`（detail `patch_not_found`/`patch_ambiguous`） | `npm test`：`test/device/host-actions.test.ts` 500 行文件改 3 行只发补丁、符号可定位、行范围读取、四类越界全部拒绝；§5.13（G5） |
 | LY-26 工具结果通道 | `ToolResult`、`ToolArtifactRef`、`TrajectoryLayer.toolResult`、读取缓存（`path+offset+limit+maxBytes`） | `npm test`：`test/loop/host-guard.test.ts` 失败尾部（最后断言/堆栈）可见、完整结果落 artifact、重复读取命中 `cache hit`、危险动作逐次授权；§5.13（G5） |
 
@@ -4123,7 +4124,7 @@ TRD 冻结 §2–§3
 | D10 | Skill 正文上限与 `taskGoalType` 枚举 | G3 相关性 | 16 KB；枚举 G0 后定 | 产品 + MausBot |
 | D11 | GUI E2E 框架 | G4 测试 | 首版不引入；新依赖须先修订 PRD | UI设计师 + 测试发布 |
 | D12 | 安装包签名与最终许可证 | G4 发布 | 首版不签名；Apache-2.0 待法务确认 | 产品 + 法务 |
-| D13 | 会话历史层的预算与摘要触发（PRD §9.5 只登记六层） | G5 契约、LY-24 验收 | 历史 10%、轨迹 10%（合计仍为原 20%）；超 3 轮先摘要；70% 预压缩、85% 强制；需在下一次 PRD 修订把第七层写进 §9.5 | 产品（MausBot） |
+| D13 | 会话历史层的预算与摘要触发 | G5 契约、LY-24 验收 | 历史 10%、轨迹 10%（合计仍为原 20%）；超 3 轮先摘要；70% 预压缩、85% 强制。PRD v3.0 §9.5 已登记第七层，本条关闭 | 产品（MausBot） |
 
 ### 10.6A v1.1 唯一门禁与决策登记
 
