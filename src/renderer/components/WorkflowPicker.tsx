@@ -11,6 +11,8 @@ import { Badge } from './ui.js';
 export type WorkflowPickerProps = {
   status: 'loading' | 'ready' | 'error';
   choices: readonly WorkflowChoice[];
+  /** 状态未验证的条目数；只提示去左栏重试，不把它们当成已发布候选。 */
+  unknownCount: number;
   selected: WorkflowChoice | undefined;
   error: { readonly code: string; readonly message: string } | undefined;
   onSelect: (choice: WorkflowChoice) => void;
@@ -51,7 +53,13 @@ export function WorkflowPicker(props: WorkflowPickerProps): ReactNode {
         </div>
       ) : null}
 
-      {props.status === 'ready' && props.choices.length === 0 ? (
+      {props.status === 'ready' && props.unknownCount > 0 ? (
+        <div className="banner" data-severity="warning" role="status">
+          {fill(T.workflowPicker.unknown, { n: props.unknownCount })}
+        </div>
+      ) : null}
+
+      {props.status === 'ready' && props.choices.length === 0 && props.unknownCount === 0 ? (
         <div className="banner" data-severity="warning" role="status">
           {T.workflowPicker.empty}
         </div>

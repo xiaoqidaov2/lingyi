@@ -3,6 +3,7 @@ import type { SessionSummary } from '../../contracts/ipc.js';
 import { formatClock } from '../format.js';
 import { fill, T } from '../i18n/zh-CN.js';
 import type { WorkflowChoice } from '../state/rerun-workflows.js';
+import type { UnknownWorkflow } from '../state/workflow-list.js';
 import { filterSessions, filterWorkflows } from '../state/rail-filter.js';
 import { Badge, StatusDot } from './ui.js';
 
@@ -19,6 +20,8 @@ export type RailEntry = 'assets' | 'versions' | 'logs' | 'settings';
 export type RailWorkflowState = {
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
   readonly choices: readonly WorkflowChoice[];
+  /** `asset:versions` 失败、状态未验证的条目；只显示未知与重试，绝不显示旧 published。 */
+  readonly unknown: readonly UnknownWorkflow[];
   readonly error: { readonly code: string; readonly message: string } | undefined;
 };
 
@@ -27,11 +30,13 @@ export type LeftRailProps = {
   readonly currentSessionId: string | undefined;
   readonly workflows: RailWorkflowState;
   readonly selectedWorkflow: WorkflowChoice | undefined;
+  readonly retryingWorkflows: readonly string[];
   readonly query: string;
   readonly onQuery: (query: string) => void;
   readonly onSelectSession: (sessionId: string) => void;
   readonly onSelectWorkflow: (choice: WorkflowChoice) => void;
   readonly onRefreshWorkflows: () => void;
+  readonly onRetryWorkflow: (assetId: string) => void;
   readonly onOpenEntry: (entry: RailEntry) => void;
 };
 
@@ -54,6 +59,7 @@ const ENTRIES: ReadonlyArray<{ id: RailEntry; label: () => string }> = [
 export function LeftRail(props: LeftRailProps): ReactNode {
   const sessions = filterSessions(props.sessions, props.query);
   const workflows = filterWorkflows(props.workflows.choices, props.query);
+  const unknown = filterWorkflows(props.workflows.unknown, props.query);
   const query = props.query.trim();
 
   return (
@@ -136,18 +142,47 @@ export function LeftRail(props: LeftRailProps): ReactNode {
             </button>
           </div>
         ) : null}
-        {props.workflows.status === 'ready' && props.workflows.choices.length === 0 ? (
+        {props.workflows.status === 'ready' &&
+        props.workflows.choices.length === 0 &&
+        props.workflows.unknown.length === 0 ? (
           <div className="rail-note" role="status">
             {T.rail.workflowEmpty}
           </div>
         ) : null}
         {props.workflows.status === 'ready' &&
-        props.workflows.choices.length > 0 &&
-        workflows.length === 0 ? (
+        (props.workflows.choices.length > 0 || props.workflows.unknown.length > 0) &&
+        workflows.length === 0 &&
+        unknown.length === 0 ? (
           <div className="rail-note" role="status">
             {T.rail.workflowFilteredEmpty}
           </div>
         ) : null}
+        {unknown.map((entry) => {
+          const retrying = props.retryingWorkflows.includes(entry.assetId);
+          return (
+            <div
+              key={`${entry.assetId}@unknown`}
+              className="workflow-item workflow-item-unknown"
+              data-state="unknown"
+              role="group"
+              aria-label={fill(T.rail.workflowUnknownLabel, { id: entry.assetId })}
+            >
+              <span className="workflow-item-id">{entry.assetId}</span>
+              <Badge tone="warning" title={entry.error.message}>
+                {T.rail.workflowUnknown}
+              </Badge>
+              <button
+                type="button"
+                className="ghost-button"
+                aria-label={fill(T.rail.retryWorkflow, { id: entry.assetId })}
+                disabled={retrying}
+                onClick={() => props.onRetryWorkflow(entry.assetId)}
+              >
+                {retrying ? T.rail.retrying : T.rail.retry}
+              </button>
+            </div>
+          );
+        })}
         {workflows.map((choice) => {
           const selected = isSelected(props.selectedWorkflow, choice);
           const label = fill(T.rail.selectWorkflow, {
@@ -174,7 +209,7 @@ export function LeftRail(props: LeftRailProps): ReactNode {
         })}
       </div>
 
-      {query.length > 0 && sessions.length === 0 && workflows.length === 0 ? (
+      {query.length > 0 && sessions.length === 0 && workflows.length === 0 && unknown.length === 0 ? (
         <div className="rail-note" role="status">
           {T.rail.searchEmptyAll}
         </div>

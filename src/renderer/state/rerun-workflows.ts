@@ -5,8 +5,9 @@ import type { BudgetPolicy } from '../../contracts/run.js';
 /**
  * 复跑候选（设计规范 §6.3）：只接受「当前指针版本且该版本已发布」的 Workflow。
  *
- * `asset:list` 的摘要可能落后于 `asset:versions`，所以哈希与状态以版本行为准；
- * 摘要只用来拿 `updatedAt` 与当前指针。
+ * `asset:list` 的摘要可能落后于 `asset:versions`，所以哈希与状态只认版本行；
+ * 摘要只用来拿 `updatedAt` 与当前指针。没有版本行就是「未验证」，
+ * 绝不回退到摘要里的旧 published 状态（Issue #66）。
  */
 export type WorkflowChoice = {
   readonly assetId: string;
@@ -15,11 +16,6 @@ export type WorkflowChoice = {
   readonly updatedAt: string;
 };
 
-/** 从列表摘要直接生成候选；有 `asset:versions` 时用 `selectPublishedWorkflows`。 */
-export function workflowChoices(assets: readonly AssetSummary[]): readonly WorkflowChoice[] {
-  return selectPublishedWorkflows(assets, {});
-}
-
 export function selectPublishedWorkflows(
   assets: readonly AssetSummary[],
   versions: Readonly<Record<string, readonly AssetVersionSummary[]>>,
@@ -27,9 +23,10 @@ export function selectPublishedWorkflows(
   const choices: WorkflowChoice[] = [];
   for (const asset of assets) {
     if (asset.kind !== 'workflow') continue;
-    if (asset.currentVersion === undefined || asset.currentStatus !== 'published') continue;
+    if (asset.currentVersion === undefined) continue;
 
-    const rows = versions[asset.assetId] ?? asset.versions;
+    const rows = versions[asset.assetId];
+    if (rows === undefined) continue;
     const row = rows.find((entry) => entry.version === asset.currentVersion);
     if (row === undefined || row.status !== 'published') continue;
 

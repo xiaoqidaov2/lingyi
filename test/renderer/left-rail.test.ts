@@ -58,13 +58,15 @@ function props(overrides: Partial<LeftRailProps> = {}): LeftRailProps {
   return {
     sessions: SESSIONS,
     currentSessionId: 'ses-1',
-    workflows: { status: 'ready', choices: WORKFLOWS, error: undefined },
+    workflows: { status: 'ready', choices: WORKFLOWS, unknown: [], error: undefined },
     selectedWorkflow: WORKFLOWS[0],
+    retryingWorkflows: [],
     query: '',
     onQuery: () => undefined,
     onSelectSession: () => undefined,
     onSelectWorkflow: () => undefined,
     onRefreshWorkflows: () => undefined,
+    onRetryWorkflow: () => undefined,
     onOpenEntry: () => undefined,
     ...overrides,
   };
@@ -107,6 +109,7 @@ test('Workflow 读取失败显示错误与重试，不显示空列表文案', ()
       workflows: {
         status: 'error',
         choices: [],
+        unknown: [],
         error: { code: 'IPC_INTERNAL_ERROR', message: 'boom' },
       },
       selectedWorkflow: undefined,
@@ -121,7 +124,7 @@ test('Workflow 列表加载中与真实空列表状态可区分', () => {
   const loading = render(
     LeftRail,
     props({
-      workflows: { status: 'loading', choices: [], error: undefined },
+      workflows: { status: 'loading', choices: [], unknown: [], error: undefined },
       selectedWorkflow: undefined,
     }),
   );
@@ -131,11 +134,63 @@ test('Workflow 列表加载中与真实空列表状态可区分', () => {
   const empty = render(
     LeftRail,
     props({
-      workflows: { status: 'ready', choices: [], error: undefined },
+      workflows: { status: 'ready', choices: [], unknown: [], error: undefined },
       selectedWorkflow: undefined,
     }),
   );
   assert.match(empty, /还没有已发布的 Workflow/);
+});
+
+test('单条版本状态未知：保留条目与重试，不显示旧版本或发布徽标', () => {
+  const html = render(
+    LeftRail,
+    props({
+      workflows: {
+        status: 'ready',
+        choices: WORKFLOWS,
+        unknown: [
+          {
+            assetId: 'workflow.stale',
+            version: '9.9.9',
+            updatedAt: '2026-12-08T10:00:00.000Z',
+            error: { code: 'IPC_INTERNAL_ERROR', message: 'boom' },
+          },
+        ],
+        error: undefined,
+      },
+      retryingWorkflows: [],
+    }),
+  );
+  assert.match(html, /workflow\.stale/);
+  assert.match(html, /版本状态未知/);
+  assert.match(html, /重试 workflow\.stale 的版本状态/);
+  assert.doesNotMatch(html, /v9\.9\.9/);
+  assert.doesNotMatch(html, /还没有已发布的 Workflow/);
+});
+
+test('重试中的未知条目禁用按钮并显示进行中文案', () => {
+  const html = render(
+    LeftRail,
+    props({
+      workflows: {
+        status: 'ready',
+        choices: [],
+        unknown: [
+          {
+            assetId: 'workflow.stale',
+            version: '9.9.9',
+            updatedAt: '2026-12-08T10:00:00.000Z',
+            error: { code: 'IPC_INTERNAL_ERROR', message: 'boom' },
+          },
+        ],
+        error: undefined,
+      },
+      retryingWorkflows: ['workflow.stale'],
+    }),
+  );
+  assert.match(html, /重试中…/);
+  assert.match(html, /disabled=""/);
+  assert.doesNotMatch(html, /还没有已发布的 Workflow/);
 });
 
 test('联合搜索纯函数返回原数组顺序与子集', () => {
