@@ -23,6 +23,12 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  assertBundleMatchesManifest,
+  RENDERER_BUNDLE_PATH,
+  RENDERER_MANIFEST_PATH,
+  readRendererManifest,
+} from './renderer-manifest.mjs';
 import { RUNTIME_PACKAGES } from './runtime-packages.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -142,42 +148,86 @@ for (const name of RUNTIME_PACKAGES) {
   });
 }
 
-/* ------------------------------------------------------------ native binaries */
+/* ------------------------------------------------- renderer-inlined packages */
 
 /**
- * 渲染进程依赖被 TypeScript/esbuild 打进 `dist/renderer/app.js`，不在
+ * 渲染进程依赖被 Rollup 打进 `dist/renderer/app.js`，不在
  * dist-pack/dist/node_modules 里；但它们是分发代码，必须进 SBOM 与声明。
+ *
+ * 唯一来源是 electron-vite 构建期写出的模块图清单
+ * （dist/renderer/renderer-bundled-packages.json）；再用 bundle sha256 核对
+ * 暂存产物，避免用上一次构建的清单为新的 app.js 背书。
  */
-const BUNDLED_PACKAGES = ['react', 'react-dom'];
-for (const name of BUNDLED_PACKAGES) {
-  const meta = readJson(
-    path.join(ROOT, 'node_modules', ...name.split('/'), 'package.json'),
-    `${name}/package.json`,
+let rendererManifest;
+try {
+  rendererManifest = readRendererManifest(STAGE);
+  assertBundleMatchesManifest(
+    rendererManifest,
+    readFileSync(path.join(STAGE, ...rendererManifest.bundle.path.split('/'))),
+    `staged ${rendererManifest.bundle.path}`,
   );
-  const lockEntry = lock.packages?.[`node_modules/${name}`];
-  if (lockEntry === undefined) fail(`${name} is not in package-lock.json`);
-  if (lockEntry.version !== meta.version) {
-    fail(`${name}: installed ${meta.version} != lock ${lockEntry.version}`);
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
+
+const bundledComponents = [];
+const bundledKeys = new Set();
+for (const entry of rendererManifest.packages) {
+  const meta = readJson(
+    path.join(ROOT, ...entry.path.split('/'), 'package.json'),
+    `${entry.name}/package.json`,
+  );
+  if (meta.name !== entry.name || meta.version !== entry.version) {
+    fail(
+      `${entry.path}: installed ${meta.name}@${meta.version} != manifest ${entry.name}@${entry.version}`,
+    );
   }
-  if (typeof meta.license !== 'string' || meta.license.length === 0) {
-    fail(`${name}@${meta.version} has no license`);
+  const lockEntry = lock.packages?.[entry.path];
+  if (lockEntry === undefined) fail(`${entry.name} is not in package-lock.json at ${entry.path}`);
+  if (lockEntry.version !== meta.version) {
+    fail(`${entry.name}: installed ${meta.version} != lock ${lockEntry.version}`);
+  }
+  if (typeof lockEntry.integrity !== 'string' || !lockEntry.integrity.startsWith('sha512-')) {
+    fail(`${entry.name}@${meta.version} has no sha512 integrity in package-lock.json`);
+  }
+  const key = `${meta.name}@${meta.version}`;
+  if (bundledKeys.has(key)) continue;
+  bundledKeys.add(key);
+  const override = overrideByKey.get(key);
+  const license = meta.license ?? override?.verifiedLicense;
+  if (typeof license !== 'string' || license.length === 0) {
+    fail(
+      `${meta.name}@${meta.version} is inlined into ${RENDERER_BUNDLE_PATH} but has no license and no compliance/overrides.json entry`,
+    );
   }
   const hashHex = Buffer.from(lockEntry.integrity.slice('sha512-'.length), 'base64').toString(
     'hex',
   );
-  npmComponents.push({
+  const repository = typeof meta.repository === 'string' ? meta.repository : meta.repository?.url;
+  bundledComponents.push({
     type: 'library',
-    'bom-ref': `pkg:npm/${name}@${meta.version}`,
-    name,
+    'bom-ref': `pkg:npm/${meta.name.replace('@', '%40')}@${meta.version}`,
+    name: meta.name,
     version: meta.version,
-    purl: `pkg:npm/${name}@${meta.version}`,
-    licenses: [{ license: { id: meta.license } }],
+    purl: `pkg:npm/${meta.name.replace('@', '%40')}@${meta.version}`,
+    licenses: [{ license: { id: license } }],
     hashes: [{ alg: 'SHA-512', content: hashHex }],
     properties: [
-      { name: 'lingyi:licenseSource', value: 'package.json' },
-      { name: 'lingyi:bundledInto', value: 'dist/renderer/app.js' },
+      {
+        name: 'lingyi:licenseSource',
+        value: override === undefined ? 'package.json' : 'compliance/overrides.json',
+      },
+      { name: 'lingyi:bundledInto', value: RENDERER_BUNDLE_PATH },
+      { name: 'lingyi:bundleSha256', value: rendererManifest.bundle.sha256 },
+      { name: 'lingyi:packagePath', value: entry.path },
+      ...(typeof repository === 'string' && repository.length > 0
+        ? [{ name: 'lingyi:repository', value: repository }]
+        : []),
     ],
   });
+}
+if (bundledComponents.length === 0) {
+  fail(`${RENDERER_MANIFEST_PATH} lists no inlined renderer packages`);
 }
 
 // electron-builder 会重写 unpacked 包的 package.json（去 scripts、改缩进），
@@ -319,6 +369,7 @@ const sbom = {
       purl: `pkg:npm/electron@${electronVersion}`,
     },
     ...npmComponents,
+    ...bundledComponents,
     ...nativeComponents,
     ...ocrComponents,
   ],
@@ -349,6 +400,17 @@ const buildInfo = {
     const entry = npmComponents.find((component) => component.name === name);
     return { name, version: entry.version, license: entry.licenses[0].license.id };
   }),
+  rendererBundle: {
+    path: rendererManifest.bundle.path,
+    sha256: rendererManifest.bundle.sha256,
+    bytes: rendererManifest.bundle.bytes,
+    generatedAt: rendererManifest.generatedAt,
+  },
+  bundledPackages: bundledComponents.map((component) => ({
+    name: component.name,
+    version: component.version,
+    license: component.licenses[0].license.id,
+  })),
   nativeFiles,
   nativeTotalBytes,
   runtimeAssets,
@@ -373,6 +435,12 @@ writeFileSync(
 /* --------------------------------------------------------- third-party notices */
 
 const noticeRows = npmComponents
+  .map(
+    (component) =>
+      `| \`${component.name}\` | ${component.version} | ${component.licenses[0].license.id} | ${component.purl} |`,
+  )
+  .join('\n');
+const bundledRows = bundledComponents
   .map(
     (component) =>
       `| \`${component.name}\` | ${component.version} | ${component.licenses[0].license.id} | ${component.purl} |`,
@@ -431,6 +499,17 @@ ${noticeRows}
 
 Electron ${electronVersion}（MIT）随包分发；其 Chromium/Node 第三方许可证见安装目录
 \`LICENSES.chromium.html\` 与 \`LICENSE.electron.txt\`。
+
+## 渲染进程内联依赖
+
+以下 npm 包由 Rollup 编译进 \`dist/renderer/app.js\`（单文件，安装包内不保留独立
+包目录）。清单来自构建期模块图，bundle sha256 为
+\`${rendererManifest.bundle.sha256}\`；逐项版本、许可证与哈希见 \`SBOM.json\`
+中带 \`lingyi:bundledInto\` 属性的组件。
+
+| 包 | 版本 | 许可证 | purl |
+|---|---|---|---|
+${bundledRows}
 
 ## 原生组件
 
@@ -668,5 +747,5 @@ writeFileSync(
 );
 
 console.log(
-  `[compliance] SBOM ${sbom.components.length} components · native ${nativeFiles.length} files (${nativeTotalBytes} bytes) · Maa ${maaVersion} · replacement ${lgplRecord.replacementVerification.status}`,
+  `[compliance] SBOM ${sbom.components.length} components · renderer ${bundledComponents.length} inlined · native ${nativeFiles.length} files (${nativeTotalBytes} bytes) · Maa ${maaVersion} · replacement ${lgplRecord.replacementVerification.status}`,
 );

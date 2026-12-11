@@ -31,8 +31,12 @@
 | `@maaxyz/maa-node` | 5.14.2 | LGPL-3.0（人工核实） | <https://github.com/MaaXYZ/MaaFramework> |
 | `@maaxyz/maa-node-win32-x64` | 5.14.2 | LGPL-3.0（人工核实） | 同上 |
 
-渲染进程依赖 `react` 19.3.1 与 `react-dom` 19.3.1（均为 MIT）被编译进
-`dist/renderer/app.js`，同样计入 SBOM。
+渲染进程依赖（`react` 19.3.1、`react-dom` 19.3.1、Dialog/DropdownMenu/Tooltip 等
+Radix 包、`zustand`、`class-variance-authority`、`clsx`、`tailwind-merge` 及其
+内部依赖）被 Rollup 编译进 `dist/renderer/app.js`，同样计入 SBOM。完整清单以
+`SBOM.json` 中带 `lingyi:bundledInto` 属性的组件为准（由构建期模块图生成，不手工
+维护）；React/Radix/zustand 等为 MIT，`class-variance-authority` 为 Apache-2.0，
+`tslib` 为 0BSD。
 
 `@maaxyz/maa-node` 及平台包在 npm 上**没有** `license` 字段，也没有随包 LICENSE
 文件；核实记录与证据在 `compliance/overrides.json`。没有该记录的缺许可证包会使
