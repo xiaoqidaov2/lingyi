@@ -116,12 +116,13 @@ function applyOne(state: RunViewState, seq: number, event: RunEvent): RunViewSta
       break;
 
     case 'run.state':
+    case 'workspace.ready':
     case 'probe.completed':
     case 'context.assembled':
       break;
 
     case 'observe.completed':
-      next.lastFrameSha256 = event.frameRef.sha256;
+      next.lastFrameSha256 = event.frameRef?.sha256;
       break;
 
     case 'decision.ready':

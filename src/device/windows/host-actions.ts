@@ -435,6 +435,11 @@ export class WindowsHost implements HostPort {
     this.powerShellRunner = options.runPowerShell;
   }
 
+  /** Relative file actions start at the run's cwd, not blindly at process.cwd(). */
+  private resolveInput(target: string): string {
+    return resolve(this.policy.cwd ?? process.cwd(), target);
+  }
+
   /* ------------------------------------------------------------- fence */
 
   /**
@@ -446,7 +451,7 @@ export class WindowsHost implements HostPort {
     if (DEVICE_PATH_PREFIX.test(target)) {
       throw pathEscape(target, 'device paths are not allowed');
     }
-    const absolute = resolve(target);
+    const absolute = this.resolveInput(target);
     const real = await resolveThroughExistingPrefix(absolute);
     for (const root of this.roots) {
       if (isWithinRoot(real, root)) return real;
@@ -480,7 +485,7 @@ export class WindowsHost implements HostPort {
         return foldPath(entry) === wanted;
       });
     }
-    const absolute = resolve(executable);
+    const absolute = this.resolveInput(executable);
     return allowed.some((entry) => {
       if (!entry.includes('/') && !entry.includes('\\')) return false;
       return foldPath(resolve(entry)) === foldPath(absolute);
@@ -492,19 +497,21 @@ export class WindowsHost implements HostPort {
     args?: readonly string[];
     cwd?: string;
   }): Promise<LaunchResult> {
+    const executable = this.resolveInput(args.executable);
     if (!this.executableAllowed(args.executable)) {
       throw executableRefused(args.executable);
     }
     const childArgs = args.args === undefined ? [] : [...args.args];
+    const launchCwd = args.cwd === undefined ? this.policy.cwd : this.resolveInput(args.cwd);
     const options = {
       detached: true,
       stdio: 'ignore' as const,
       windowsHide: false,
-      ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+      ...(launchCwd === undefined ? {} : { cwd: launchCwd }),
     };
     let child: ChildProcess;
     try {
-      child = spawn(args.executable, childArgs, options);
+      child = spawn(executable, childArgs, options);
     } catch (error) {
       throw inputUnavailable(`failed to launch ${args.executable}`, error);
     }
@@ -549,7 +556,8 @@ export class WindowsHost implements HostPort {
       // the inner quotes of e.g. `node -e "..."` and change the command.
       windowsVerbatimArguments: WINDOWS,
       ...(WINDOWS ? {} : { detached: true }),
-      ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+      cwd:
+        args.cwd === undefined ? (this.policy.cwd ?? process.cwd()) : this.resolveInput(args.cwd),
     };
     const command = WINDOWS
       ? {
@@ -710,7 +718,7 @@ export class WindowsHost implements HostPort {
     content: string;
     encoding?: 'utf8' | 'base64';
   }): Promise<void> {
-    const requested = resolve(args.path);
+    const requested = this.resolveInput(args.path);
     if (DEVICE_PATH_PREFIX.test(args.path)) {
       throw pathEscape(args.path, 'device paths are not allowed');
     }
@@ -729,7 +737,7 @@ export class WindowsHost implements HostPort {
     newText: string;
     replaceAll?: boolean;
   }): Promise<PatchResult> {
-    const requested = resolve(args.path);
+    const requested = this.resolveInput(args.path);
     if (DEVICE_PATH_PREFIX.test(args.path)) {
       throw pathEscape(args.path, 'device paths are not allowed');
     }
@@ -787,7 +795,7 @@ export class WindowsHost implements HostPort {
   }
 
   async deletePath(args: { path: string }): Promise<DeleteResult> {
-    const requested = resolve(args.path);
+    const requested = this.resolveInput(args.path);
     if (DEVICE_PATH_PREFIX.test(args.path)) {
       throw pathEscape(args.path, 'device paths are not allowed');
     }
@@ -831,8 +839,8 @@ export class WindowsHost implements HostPort {
     if (DEVICE_PATH_PREFIX.test(args.from) || DEVICE_PATH_PREFIX.test(args.to)) {
       throw pathEscape(args.from, 'device paths are not allowed');
     }
-    const from = resolve(args.from);
-    const to = resolve(args.to);
+    const from = this.resolveInput(args.from);
+    const to = this.resolveInput(args.to);
     if (foldPath(from) === foldPath(to)) return { from: args.from, to: args.to };
     await this.assertNotSymlink(from);
     await this.assertNotSymlink(to);
@@ -871,7 +879,7 @@ export class WindowsHost implements HostPort {
   }
 
   async makeDir(args: { path: string }): Promise<MakeDirResult> {
-    const requested = resolve(args.path);
+    const requested = this.resolveInput(args.path);
     if (DEVICE_PATH_PREFIX.test(args.path)) {
       throw pathEscape(args.path, 'device paths are not allowed');
     }

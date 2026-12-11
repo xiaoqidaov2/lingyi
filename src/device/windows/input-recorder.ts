@@ -655,7 +655,7 @@ export class WindowsInputRecorder {
 
       const lastSeq = steps[steps.length - 1]?.seq ?? 0;
       const trace: Trace = traceSchema.parse({
-        schemaVersion: 1,
+        schemaVersion: 2,
         traceId,
         source: 'recording',
         gameProfileRef: options.gameProfileRef,

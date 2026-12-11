@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { PolicyAuthorizationGate } from '../app/authorization.js';
 import {
@@ -20,25 +20,38 @@ import { StateChangeVerifier } from '../app/probe-verifier.js';
 import type { WindowReadiness } from '../app/readiness.js';
 import type { FrameRef, RunMode } from '../contracts/common.js';
 import type {
+  DeviceCapabilities,
   DevicePort,
   DisplayHandleResolution,
   ForegroundConsent,
+  Frame,
+  InputDispatchResult,
+  InputProbeResult,
   IntegrityLevel,
+  StableFrame,
   WindowBinding,
+  WindowState,
+  WindowSummary,
 } from '../contracts/device.js';
 import { ERROR, LingyiError } from '../contracts/errors.js';
 import type { GameProfileRef, ProbeTarget } from '../contracts/game.js';
 import { type GameProfile, gameProfileSchema } from '../contracts/game.js';
 import type { HostPolicy, HostPort } from '../contracts/host.js';
-import type { ModelPort, ModelProfile } from '../contracts/model.js';
+import type { HistoryLayer, ModelPort, ModelProfile } from '../contracts/model.js';
 import type {
   RecognitionImage,
   RecognitionRequest,
   RecognitionResult,
   Recognizer,
 } from '../contracts/recognition.js';
-import type { BudgetPolicy, RunCheckpoint, RunProgress, RunRequest } from '../contracts/run.js';
-import { runRequestSchema } from '../contracts/run.js';
+import type {
+  BudgetPolicy,
+  RunCheckpoint,
+  RunProgress,
+  RunRequest,
+  WorkspaceContext,
+} from '../contracts/run.js';
+import { runRequestSchema, workspaceContextSchema } from '../contracts/run.js';
 import type { Assertion, Workflow, WorkflowRef } from '../contracts/workflow.js';
 import type { LoopControlChannel } from '../core/loop/control.js';
 import type { LoopResume, LoopRunOptions } from '../core/loop/loop.js';
@@ -50,6 +63,7 @@ import type {
   Clock,
   EventSink,
   RuntimeProbe,
+  WorkspaceProbe,
 } from '../core/loop/ports.js';
 import { MemoryProbeCacheStore, type ProbeCacheStore } from '../core/probe/cache.js';
 import { type SkillRunSelection, selectSkillForRun } from '../core/skill/runtime.js';
@@ -394,6 +408,12 @@ export async function runComposition(args: {
       'a workflow rerun needs a Workflow replay source; use runWorkflowReplayComposition',
     );
   }
+  if (mode === 'work') {
+    throw new LingyiError(
+      ERROR.CONTRACT_PARAM_INVALID,
+      'a work run has no game window; use runWorkComposition',
+    );
+  }
   if (mode !== 'explore' && config.traceIn === undefined) {
     throw new LingyiError(
       ERROR.TRACE_INSUFFICIENT,
@@ -414,7 +434,7 @@ export async function runComposition(args: {
     clock: ports.clock,
     runId: runtime.runId,
     mode,
-    gameProfileRef: request.gameProfileRef,
+    gameProfileRef: config.gameProfileRef,
     goal: {
       text: request.goal.text,
       taskGoalType: request.goal.taskGoalType ?? mode,
@@ -575,6 +595,216 @@ export async function runWorkflowReplayComposition(args: {
     checkpointRoot: runtime.checkpointRoot,
     skill: skillSummaryOf(skillSelection),
     ...(runtime.resume === undefined ? {} : { resumedFrom: runtime.resume.checkpoint.traceSeq }),
+  };
+}
+
+/* ------------------------------------------------------------------ work run */
+
+/**
+ * `work` run config (TRD §3.9A): no game profile, no window, no executable.
+ * The workspace is built from the allowed roots; the first root is the workspace
+ * root and the start point for shell and relative paths.
+ */
+export type WorkRunConfig = {
+  readonly dataRoot: string;
+  readonly workspaceRoot: string;
+  readonly allowedRoots: readonly string[];
+  readonly goal: string;
+  readonly sessionId: string;
+  readonly runId?: string;
+  readonly budget: BudgetPolicy;
+  readonly modelProfileId?: string;
+  readonly systemPolicy?: string;
+  /** Earlier rounds of the same session; derived by the caller from its store. */
+  readonly history?: HistoryLayer;
+  readonly modelTimeoutMs?: number;
+  readonly assertionTimeoutMs?: number;
+  readonly trajectoryLimit?: number;
+  readonly onProgress?: (progress: RunProgress) => void;
+};
+
+export type WorkPorts = {
+  readonly host: HostPort;
+  readonly model: ModelPort;
+  readonly authorization: AuthorizationGate;
+  readonly clock: Clock;
+  readonly events: EventSink;
+};
+
+export type WorkCompositionResult = {
+  readonly result: LoopResult;
+  readonly request: RunRequest;
+  readonly workspace: WorkspaceContext;
+  readonly tracePath: string;
+  readonly checkpointRoot: string;
+};
+
+/**
+ * The filesystem half of the work precheck (TRD §3.9A rule 2). It checks every
+ * allowed root exists and is writable, and that `cwd` stays inside one of them.
+ * It never starts a process, binds a window or captures a frame.
+ */
+export class FilesystemWorkspaceProbe implements WorkspaceProbe {
+  async run(args: { workspace: WorkspaceContext; signal: AbortSignal }): Promise<void> {
+    const { workspace, signal } = args;
+    const fail = (message: string): never => {
+      throw new LingyiError(ERROR.ENVIRONMENT_UNSUPPORTED, message, {
+        detail: 'workspace_unavailable',
+      });
+    };
+    if (signal.aborted) throw signal.reason;
+    const roots: string[] = [];
+    for (const root of workspace.allowedRoots) {
+      const info = await stat(root).catch(() => undefined);
+      if (info === undefined || !info.isDirectory()) {
+        return fail(`allowed root is missing or not a directory: ${root}`);
+      }
+      const real = await realpath(root).catch(() => undefined);
+      if (real === undefined) return fail(`allowed root cannot be resolved: ${root}`);
+      roots.push(real);
+      // A temp directory proves writability and is removed immediately.
+      const probeDir = await mkdtemp(join(real, '.lingyi-probe-')).catch(() =>
+        fail(`allowed root is not writable: ${root}`),
+      );
+      await rm(probeDir, { recursive: true, force: true });
+    }
+    if (signal.aborted) throw signal.reason;
+    const realCwd = await realpath(workspace.cwd).catch(() => undefined);
+    if (realCwd === undefined)
+      return fail(`working directory cannot be resolved: ${workspace.cwd}`);
+    const inside = roots.some(
+      (root) => realCwd === root || realCwd.startsWith(root.endsWith(sep) ? root : `${root}${sep}`),
+    );
+    if (!inside) return fail(`working directory is outside every allowed root: ${workspace.cwd}`);
+  }
+}
+
+/** A device that is not there: any call is a work-mode wiring bug, not a silent no-op. */
+class NoDevicePort implements DevicePort {
+  private fail(): never {
+    throw new LingyiError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      'work runs have no device port; this call is a wiring bug',
+    );
+  }
+  capabilities(): DeviceCapabilities {
+    return this.fail();
+  }
+  listWindows(): Promise<WindowSummary[]> {
+    return this.fail();
+  }
+  bind(): Promise<WindowBinding> {
+    return this.fail();
+  }
+  screenshot(): Promise<Frame> {
+    return this.fail();
+  }
+  screenshotStable(): Promise<StableFrame> {
+    return this.fail();
+  }
+  click(): Promise<InputDispatchResult> {
+    return this.fail();
+  }
+  drag(): Promise<InputDispatchResult> {
+    return this.fail();
+  }
+  key(): Promise<InputDispatchResult> {
+    return this.fail();
+  }
+  wait(): Promise<void> {
+    return this.fail();
+  }
+  queryWindowState(): Promise<WindowState> {
+    return this.fail();
+  }
+  probeInput(): Promise<InputProbeResult> {
+    return this.fail();
+  }
+  cancel(): void {
+    this.fail();
+  }
+}
+
+/**
+ * Run one `work` round: no launch, no bind, no probe, no screenshot. The loop,
+ * state machine, guard, Trace and authorization are the same as a window run.
+ */
+export async function runWorkComposition(args: {
+  readonly config: WorkRunConfig;
+  readonly ports: WorkPorts;
+  readonly signal: AbortSignal;
+  readonly control?: LoopControlChannel;
+}): Promise<WorkCompositionResult> {
+  const { config, ports } = args;
+  const workspace = workspaceContextSchema.parse({
+    root: resolve(config.workspaceRoot),
+    cwd: resolve(config.workspaceRoot),
+    allowedRoots: config.allowedRoots.map((root) => resolve(root)),
+  });
+  const runId = config.runId ?? nextRunId(ports.clock);
+  const tracePath = join(config.dataRoot, 'traces', runId, 'trace.jsonl');
+  const trace = await FileTraceSink.open(tracePath);
+  const checkpoints = new FileCheckpointStore(config.dataRoot);
+  const request = runRequestSchema.parse({
+    schemaVersion: 1,
+    sessionId: config.sessionId,
+    mode: 'work',
+    goal: { text: config.goal, taskGoalType: 'work' },
+    params: {},
+    authorizationRefs: [],
+    budget: config.budget,
+    ...(config.modelProfileId === undefined ? {} : { modelProfileId: config.modelProfileId }),
+  });
+
+  const unavailable = (what: string) => async (): Promise<never> => {
+    throw new LingyiError(
+      ERROR.ENVIRONMENT_UNSUPPORTED,
+      `work runs have no ${what}; this call is a wiring bug`,
+    );
+  };
+
+  const dependencies: LoopDependencies = {
+    ports: {
+      clock: ports.clock,
+      events: ports.events,
+      frames: new FileFrameStore(join(config.dataRoot, 'frames')),
+      trace,
+      checkpoints,
+      assertions: { evaluate: unavailable('frame assertion evaluator') },
+      probe: { run: unavailable('device probe') },
+      authorization: ports.authorization,
+    },
+    model: ports.model,
+    device: new NoDevicePort(),
+    observer: { read: unavailable('observation port') },
+    host: ports.host,
+    artifacts: new FileArtifactStore(config.dataRoot),
+    hostPolicy: { allowedRoots: [...workspace.allowedRoots], cwd: workspace.cwd },
+    workspaceProbe: new FilesystemWorkspaceProbe(),
+  };
+
+  const options: LoopRunOptions = {
+    signal: args.signal,
+    runId,
+    workspace,
+    ...(args.control === undefined ? {} : { control: args.control }),
+    ...(config.history === undefined ? {} : { history: config.history }),
+    ...(config.systemPolicy === undefined ? {} : { systemPolicy: config.systemPolicy }),
+    ...(config.modelTimeoutMs === undefined ? {} : { modelTimeoutMs: config.modelTimeoutMs }),
+    ...(config.assertionTimeoutMs === undefined
+      ? {}
+      : { assertionTimeoutMs: config.assertionTimeoutMs }),
+    ...(config.trajectoryLimit === undefined ? {} : { trajectoryLimit: config.trajectoryLimit }),
+    ...(config.onProgress === undefined ? {} : { onProgress: config.onProgress }),
+  };
+
+  const result = await runLoop(dependencies, request, options);
+  return {
+    result,
+    request,
+    workspace,
+    tracePath: trace.filePath,
+    checkpointRoot: join(config.dataRoot, 'checkpoints', runId),
   };
 }
 
@@ -1028,6 +1258,94 @@ export async function createCliPorts(options: CliPortsOptions): Promise<CliPorts
 
 function readApiKeyFile(filePath: string): string {
   return readFileSync(filePath, 'utf8').trim();
+}
+
+/* ------------------------------------------------------------------ work ports */
+
+export type WorkPortsOptions = {
+  readonly dataRoot: string;
+  readonly allowRoots: readonly string[];
+  /** Executables `launchApp` may start; empty means it is refused. */
+  readonly allowedExecutables?: readonly string[];
+  readonly model: CliModelOptions;
+  readonly events: EventSink;
+  readonly clock: Clock;
+  readonly unattended: boolean;
+  /** 允许前台输入（`osClick` / `osKey`）；只有用户显式开启时才注入执行层授权。 */
+  readonly foreground?: boolean;
+  /** 值守时的确认回调；缺省表示没有人可问。 */
+  readonly confirm?: (request: AuthorizationRequest) => Promise<boolean>;
+};
+
+export type CreatedWorkPorts = {
+  readonly ports: WorkPorts;
+  readonly model: CliModelSummary;
+};
+
+/**
+ * 真实 work 端口：只有执行层与模型。没有设备、没有识别器——work 不看画面。
+ */
+export async function createWorkPorts(options: WorkPortsOptions): Promise<CreatedWorkPorts> {
+  const policy: HostPolicy = {
+    allowedRoots: [...options.allowRoots],
+    cwd: options.allowRoots[0] ?? options.dataRoot,
+    allowedExecutables: [...(options.allowedExecutables ?? [])],
+  };
+  const host = new WindowsHost({
+    policy,
+    ...(options.foreground === true ? { foregroundConsent: () => true } : {}),
+  });
+  const runtime = createModelRuntime({
+    ...(options.model.baseUrl === undefined ? {} : { baseUrl: options.model.baseUrl }),
+    ...(options.model.apiKey === undefined ? {} : { apiKey: options.model.apiKey }),
+    ...(options.model.apiKeyFile === undefined
+      ? {}
+      : { apiKey: readApiKeyFile(options.model.apiKeyFile) }),
+    ...(options.model.endpointId === undefined ? {} : { endpointId: options.model.endpointId }),
+    ...(options.model.credentialRef === undefined
+      ? {}
+      : { credentialRef: options.model.credentialRef }),
+  });
+  const available = await runtime.list();
+  const choice = runtime.select(options.model.modelId ?? 'auto', available);
+  let callSeq = 0;
+  const model = new PiModelPort({
+    runtime,
+    choice,
+    // work has no frames; the adapter never asks for one.
+    frameBytes: async () => undefined,
+    nextCallId: () => {
+      callSeq += 1;
+      return `work-call-${callSeq}`;
+    },
+    ...(choice.inputPerMTok === null || choice.outputPerMTok === null
+      ? {}
+      : {
+          pricing: {
+            inputPerMTok: choice.inputPerMTok,
+            outputPerMTok: choice.outputPerMTok,
+          },
+        }),
+  });
+  return {
+    ports: {
+      host,
+      model,
+      authorization: new PolicyAuthorizationGate({
+        unattended: options.unattended,
+        ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
+      }),
+      clock: options.clock,
+      events: options.events,
+    },
+    model: {
+      endpointId: runtime.config.endpointId,
+      modelId: choice.id,
+      imageInput: choice.imageInput,
+      contextWindowTokens: choice.contextWindow,
+      offered: available.map((entry) => entry.id),
+    },
+  };
 }
 
 export function preflightKeyHash(args: {

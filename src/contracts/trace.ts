@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { frameRefSchema, regionSchema, sideEffectLevelSchema } from './common.js';
 import { envFingerprintSchema } from './device.js';
 import { gameProfileRefSchema } from './game.js';
+import { hostActionKindSchema } from './host.js';
+import { toolResultSchema } from './model.js';
+import { workspaceContextSchema } from './run.js';
 import { assertionResultSchema, assertionSchema, workflowRefSchema } from './workflow.js';
 
 /**
@@ -26,7 +29,8 @@ export type TraceResult = z.infer<typeof traceResultSchema>;
 export const traceGoalSchema = z.strictObject({
   text: z.string().min(1),
   taskGoalType: z.string().min(1),
-  goalAssertions: z.array(assertionSchema).min(1),
+  /** Window runs require ≥1; `work` traces carry an empty array (TRD §3.9A). */
+  goalAssertions: z.array(assertionSchema),
 });
 export type TraceGoal = z.infer<typeof traceGoalSchema>;
 
@@ -90,6 +94,26 @@ export const recordedActionSchema = z.strictObject({
 
 export type RecordedAction = z.infer<typeof recordedActionSchema>;
 
+/**
+ * Audit fields for one host-level action (TRD §3.6, §5.13): what was run, where,
+ * its exit code, the side-effect floor and the authorization that let it run.
+ */
+export const traceHostActionSchema = z.strictObject({
+  kind: hostActionKindSchema,
+  /** Shell command text, verbatim. */
+  command: z.string().min(1).optional(),
+  /** File-action target path. */
+  path: z.string().min(1).optional(),
+  /** `movePath` destination. */
+  to: z.string().min(1).optional(),
+  /** Shell exit code; absent when the command timed out and was killed. */
+  exitCode: z.number().int().optional(),
+  sideEffect: sideEffectLevelSchema,
+  authorizationRef: z.string().min(1).optional(),
+});
+
+export type TraceHostAction = z.infer<typeof traceHostActionSchema>;
+
 export const traceStepSchema = z.strictObject({
   /** 从 1 单调递增，不允许空洞（§3.6）。 */
   seq: z.number().int().positive(),
@@ -99,7 +123,8 @@ export const traceStepSchema = z.strictObject({
   resumedFrom: z.number().int().nonnegative().optional(),
   startedAt: z.iso.datetime(),
   durationMs: z.number().int().nonnegative(),
-  beforeFrame: frameRefSchema,
+  /** 窗口模式必填；work 缺省（TRD §3.9A、§5.5）。 */
+  beforeFrame: frameRefSchema.optional(),
   afterFrame: frameRefSchema.optional(),
   action: recordedActionSchema,
   assertionResults: z.array(assertionResultSchema),
@@ -107,6 +132,10 @@ export const traceStepSchema = z.strictObject({
   ledgerDiff: z
     .record(z.string().min(1), z.strictObject({ from: z.unknown(), to: z.unknown() }))
     .optional(),
+  /** 通用执行动作的审计字段（v1.12）。 */
+  hostAction: traceHostActionSchema.optional(),
+  /** 该步工具结果（v1.12）：尾部摘要 + artifact 引用。 */
+  toolResult: toolResultSchema.optional(),
   status: z.enum(['success', 'failed', 'interrupted', 'skipped']),
   /** 模型原文引用，仅探索运行。 */
   modelTextRef: z.string().min(1).optional(),
@@ -150,16 +179,21 @@ export type TraceRetention = z.infer<typeof traceRetentionSchema>;
 
 export const traceSchema = z
   .strictObject({
-    schemaVersion: z.literal(1),
+    /** v1 is read-only; writers always emit v2 (TRD §3.15). */
+    schemaVersion: z.union([z.literal(1), z.literal(2)]),
     traceId: z.string().min(1),
     source: traceSourceSchema,
-    gameProfileRef: gameProfileRefSchema,
+    /** 窗口模式必填；work 缺省（TRD §3.9A）。 */
+    gameProfileRef: gameProfileRefSchema.optional(),
     /** 指向被复跑/被诊断的 Workflow 版本（TRD §5.10A）。 */
     workflowRef: workflowRefSchema.optional(),
     /** 录制/复跑时保存的入口断言（TRD §5.10A）。 */
     entryAssertions: z.array(assertionSchema).optional(),
     goal: traceGoalSchema.optional(),
-    env: envFingerprintSchema,
+    /** 窗口模式必填；work 缺省。 */
+    env: envFingerprintSchema.optional(),
+    /** work 必填；窗口模式缺省。 */
+    workspace: workspaceContextSchema.optional(),
     startedAt: z.iso.datetime(),
     endedAt: z.iso.datetime().optional(),
     result: traceResultSchema,
@@ -181,6 +215,42 @@ export const traceSchema = z
         });
       }
     });
+    if (trace.schemaVersion === 1) {
+      if (trace.gameProfileRef === undefined || trace.env === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a v1 trace always carries gameProfileRef and env',
+        });
+      }
+      if (trace.workspace !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a v1 trace has no workspace',
+        });
+      }
+      return;
+    }
+    if (trace.workspace !== undefined) {
+      if (trace.gameProfileRef !== undefined || trace.env !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a work trace must omit gameProfileRef and env',
+        });
+      }
+      if (trace.steps.some((step) => step.beforeFrame !== undefined)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a work trace has no beforeFrame',
+        });
+      }
+      return;
+    }
+    if (trace.gameProfileRef === undefined || trace.env === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a window trace always carries gameProfileRef and env',
+      });
+    }
   });
 
 export type Trace = z.infer<typeof traceSchema>;

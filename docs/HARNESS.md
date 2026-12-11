@@ -15,9 +15,9 @@
 | 截取目标窗口 | 有 | `screenshot`，Maa frame_pool |
 | 读窗口状态 | 有 | `queryState`、`queryWindowState` |
 | 枚举窗口 | 有 | `listWindows` |
-| **读文件** | 有 | `readFile`，允许根内、字节上限 1 MB、支持 `offset/limit` 行范围；结果走 `toolResult`，尾部保留并落 artifact |
-| **列目录** | 有 | `listDir`，允许根内、最多 1000 条；结果走 `toolResult` |
-| **搜索文件内容** | 有 | `searchFiles`：glob + 内容正则，跳过二进制/超大文件，结果条数上限；只读 |
+| **读文件** | 有 | `readFile`，允许根内、字节上限 1 MB、`offset`/`limit` 行范围；完整结果落 artifact，模型拿到头尾保留的摘要 |
+| **列目录** | 有 | `listDir`，允许根内、最多 1000 条；完整列表落 artifact |
+| **搜索文件内容** | 有 | `searchFiles`，`glob` + 逐行正则，跳过符号链接/二进制/大文件；结果落 artifact |
 | **读剪贴板** | 有 | `clipboardRead` |
 
 ### B. 执行（动手）
@@ -28,9 +28,9 @@
 | 拖拽（绑定窗口内） | 有 | `drag` |
 | **键盘（系统级，任意窗口）** | 有 | `osKey`（SendKeys，前台，逐次授权） |
 | **鼠标（系统级，屏幕绝对坐标）** | 有 | `osClick`（SendInput，前台，逐次授权） |
-| **启动程序** | 部分 | `launchApp`，允许列表 + 不经 shell 的参数数组；组合根只把配置的游戏可执行文件放进允许列表（`composition.ts:758`），不能启动编辑器/终端 |
-| **执行 shell 命令** | 有 | `shell`，超时 120s、输出各 16 KB、拒绝模式清单；结果走 `toolResult`，尾部保留并落 artifact |
-| **写文件 / 编辑文件** | 有 | `writeFile` 整文件；`applyPatch` 精确匹配 + 原子写；`deletePath`/`movePath`/`makeDir` 齐备；危险动作逐次授权 |
+| **启动程序** | 部分 | `launchApp`，允许列表 + 不经 shell 的参数数组；window 组合根只放游戏可执行文件，CLI `work --allow-executable` 可显式加程序 |
+| **执行 shell 命令** | 有 | `shell`，超时 120s、输出各 16 KB、拒绝模式清单；尾部摘要进上下文，全文落 artifact |
+| **写文件 / 编辑文件** | 有 | `writeFile` 整文件覆盖；另有 `applyPatch` 精确补丁（未命中/多处匹配拒绝、原子写）、`deletePath`、`movePath`、`makeDir` |
 | **写剪贴板** | 有 | `clipboardWrite`，上限 64 K 字符 |
 
 ### C. 控制流
@@ -47,17 +47,18 @@
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| Trace 落盘 | 有 | JSONL 追加 + 内容寻址帧 |
-| checkpoint / 恢复 | 部分 | CLI 生产链已读 checkpoint 恢复（`0960a61`）；GUI 服务层支持 `rebuilt`，渲染层重建入口仍缺（#62） |
-| 上下文压缩 | 部分 | 七层份额 + 确定性裁剪有；`ModelPort.summarize` 未接线（#47），历史摘要仍缺 |
-| Skill 注册表 / 版本 | 有 | 资产、相关性选择、Canary、进化；运行时只取 published 当前版本、只读选中正文，并写 `skill-selection.jsonl` 审计 |
+| Trace 落盘 | 有 | JSONL 追加 + 内容寻址帧；v2 写入，v1 只读 |
+| checkpoint / 恢复 | 部分 | CLI explore `--resume` 已接生产链；work checkpoint 的指纹是 workspace 摘要，恢复入口未接；GUI 重启重建入口 #62 在办 |
+| 多轮会话历史 | 有 | work 同一 session 的历史层（最近 3 轮 + 早期摘要）进 `DecisionPackage.history` 与模型 messages；窗口模式传空层 |
+| 上下文压缩 | 部分 | 七层份额 + 确定性裁剪有；历史层超预算先摘要后裁剪。阶段小结仍固定 `summaries: []`（#47） |
+| Skill 注册表 / 版本 | 有 | 资产、相关性选择、Canary、进化、运行时注入（published 版本 + 审计） |
 | **跨运行长期记忆** | 缺 | 每次运行都从零开始 |
 
 ### E. 安全
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| 工具白名单 | 有 | `TOOL_NAMES` 覆盖 7 个游戏动作 + 14 个通用执行动作，护栏按同一份名单检查 |
+| 工具白名单 | 有 | `TOOL_NAMES` 覆盖 7 个游戏动作 + 14 个通用执行动作；work 只开 14 + `done` |
 | 危险动作授权 | 有 | `AuthorizationGate`；`shell`/`writeFile`/`applyPatch`/`deletePath`/`movePath` 恒 `dangerous`，`launchApp`/`osClick`/`osKey` 逐次授权 |
 | 坐标边界检查 | 有 | 0–1 校验 |
 | **文件路径白名单** | 有 | 护栏词法预检 + 执行器 `realpath` 围栏 |
@@ -139,13 +140,14 @@
 3. 组合根：一个能真正跑起来的入口（模型 + 设备 + 循环 + 授权）。**已完成**：`src/app/bootstrap.ts`、`src/cli/composition.ts` 与 `test/app/bootstrap.test.ts`、`test/cli/composition.test.ts`。
 4. 系统级输入：`osClick` / `osKey`。**执行器已实现**（前台授权回调）；组合根在 `foreground=true` 时向 `WindowsHost` 注入 `foregroundConsent`，缺省/false 仍拒绝前台输入。
 5. 让结果对模型可用：**已完成** `readFile` 行范围、工具结果尾部保留 + artifact、`applyPatch`/删除/移动/`mkdir`、`searchFiles`（#46）。
-6. checkpoint 生产恢复（#40，CLI 已完成）与 Skill 运行时注入（#41，已完成）；GUI 重建入口 #62，摘要压缩 #47。
-7. work 模式与多轮历史（#44，PRD v3.0 G5）；electron-vite（#56）；之后再评估子任务、长期记忆、MCP（#48）。
+6. checkpoint 生产恢复（#40，CLI explore 已完成）与 Skill 运行时注入（#41，已完成）；GUI 重建入口 #62，摘要压缩 #47。
+7. work 模式已接 CLI（#44）：无窗口状态机、历史层、文件/命令工具；GUI 工作入口待渲染层补；electron-vite #56；之后再评估子任务、长期记忆、MCP（#48）。
 
 ## 6. 2026-12-11 复核记录
 
 - 旧版把“执行器有测试”写成“有”，已按“生产调用链可达且结果对模型可用”重判；`writeFile`、checkpoint/恢复、上下文压缩、Skill、模型调用记录、工具白名单六行改动。
 - 外部审计早期的两条判断已过时：`osClick`/`osKey` 的前台授权已在组合根按 `foreground=true` 注入；工具白名单已覆盖全部 21 个动作，不是“只覆盖游戏动作”。
-- **Phase A 收口后重判（#40/#41/#43/#46 已合并）**：文件编辑/搜索、工具结果尾部+artifact、Skill 运行时、CLI checkpoint、Radix/zustand 已从“缺/部分”改为“有”；仍余 GUI checkpoint 重建（#62）、摘要压缩（#47）、work 模式与历史（#44）、electron-vite（#56）、子任务/长期记忆/MCP（#48）。
+- **Phase A/B 收口后重判（#40/#41/#43/#44/#46 已合并）**：文件编辑/搜索、工具结果尾部+artifact、Skill 运行时、CLI explore checkpoint、Radix/zustand、work 模式与历史已从“缺/部分”改为“有”；仍余 GUI checkpoint 重建（#62）、摘要压缩（#47）、electron-vite（#56）、子任务/长期记忆/MCP（#48）。
+- #44（work 模式）：`RunMode=work`、无窗口观察、`workspace.ready`、历史层进 `DecisionPackage`/messages、`TraceStep.hostAction/toolResult`、`lingyi work` CLI；三轮同会话集成测试在 `test/integration/work-session.test.ts`。GUI 工作入口仍未接。
 - 已知边界：模型拿到的 artifact 只有相对 `dataRoot` 的 `relPath`，`readFile` 按进程 cwd 解析，回读完整结果不可靠（审计 #58）；在修复前不要把 artifact 当模型可读路径。
 - 历史章节的 PRD §x 引用保留；Phase A 前的“无 searchFiles/applyPatch/checkpoint 只写不读”等描述已由上文替换。

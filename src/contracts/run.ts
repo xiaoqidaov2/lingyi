@@ -261,7 +261,31 @@ export const traceRefSchema = z.strictObject({
 
 export type TraceRef = z.infer<typeof traceRefSchema>;
 
+/* --------------------------------------------------------- workspace (work) */
+
+/**
+ * The folder a `work` run operates in (TRD §3.9A). It is not part of the
+ * request: the composition root builds it from the run's allowed roots, so the
+ * path fence and the prompt get the same single source.
+ */
+export const workspaceContextSchema = z
+  .strictObject({
+    /** Workspace root: absolute, normalized, one of `allowedRoots`. */
+    root: z.string().min(1),
+    /** Start point for shell and relative paths; must live inside some root. */
+    cwd: z.string().min(1),
+    /** The only source of the path fence; at least `root`. */
+    allowedRoots: z.array(z.string().min(1)).min(1),
+  })
+  .refine((workspace) => workspace.allowedRoots.includes(workspace.root), {
+    message: 'workspace root must be one of the allowed roots',
+  });
+
+export type WorkspaceContext = z.infer<typeof workspaceContextSchema>;
+
 /* ------------------------------------------------------------- RunRequest */
+
+const WINDOW_RUN_MODES = ['explore', 'record', 'rerun', 'replay'] as const;
 
 export const runRequestSchema = z
   .strictObject({
@@ -272,12 +296,14 @@ export const runRequestSchema = z
       text: z.string().min(1),
       taskGoalType: z.string().min(1).optional(),
     }),
-    /** Required for `rerun`; absent for `explore` / `record`. */
+    /** Required for `rerun`; absent for `explore` / `record` / `work`. */
     workflowRef: workflowRefSchema.optional(),
-    gameProfileRef: gameProfileRefSchema,
-    windowBindingId: z.string().min(1),
+    /** Window modes require it; absent in `work` (TRD §3.9A). */
+    gameProfileRef: gameProfileRefSchema.optional(),
+    windowBindingId: z.string().min(1).optional(),
     params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
-    goalAssertions: z.array(assertionSchema).min(1),
+    /** Window modes require ≥1 assertion; absent in `work`. */
+    goalAssertions: z.array(assertionSchema).optional(),
     authorizationRefs: z.array(z.string().min(1)),
     budget: budgetPolicySchema,
     /** Local profile id only; never a vendor or model name (TRD §3.11). */
@@ -285,7 +311,11 @@ export const runRequestSchema = z
     foregroundConsent: foregroundConsentSchema.optional(),
   })
   .superRefine((request, ctx) => {
-    if (request.mode !== 'record' && request.goal.taskGoalType === undefined) {
+    if (
+      request.mode !== 'record' &&
+      request.mode !== 'work' &&
+      request.goal.taskGoalType === undefined
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['goal', 'taskGoalType'],
@@ -299,12 +329,68 @@ export const runRequestSchema = z
         message: 'workflowRef is required for rerun requests',
       });
     }
-    if (request.mode === 'explore' && request.modelProfileId === undefined) {
+    if (
+      (request.mode === 'explore' || request.mode === 'work') &&
+      request.modelProfileId === undefined
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['modelProfileId'],
-        message: 'modelProfileId is required for explore requests',
+        message: `modelProfileId is required for ${request.mode} requests`,
       });
+    }
+    if (request.mode === 'work') {
+      // TRD §3.9A rule 1: window fields are rejected, not silently ignored.
+      if (request.gameProfileRef !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gameProfileRef'],
+          message: 'work requests must not carry a game profile',
+        });
+      }
+      if (request.windowBindingId !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['windowBindingId'],
+          message: 'work requests must not carry a window binding',
+        });
+      }
+      if (request.goalAssertions !== undefined && request.goalAssertions.length > 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['goalAssertions'],
+          message: 'work requests must not carry goal assertions',
+        });
+      }
+      if (request.workflowRef !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['workflowRef'],
+          message: 'work requests must not carry a workflow reference',
+        });
+      }
+    } else if ((WINDOW_RUN_MODES as readonly string[]).includes(request.mode)) {
+      if (request.gameProfileRef === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gameProfileRef'],
+          message: `${request.mode} requests require a game profile`,
+        });
+      }
+      if (request.windowBindingId === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['windowBindingId'],
+          message: `${request.mode} requests require a window binding`,
+        });
+      }
+      if (request.goalAssertions === undefined || request.goalAssertions.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['goalAssertions'],
+          message: `${request.mode} requests require at least one goal assertion`,
+        });
+      }
     }
   });
 
@@ -345,6 +431,7 @@ export const CONTEXT_LAYERS = [
   'ledger',
   'observation',
   'trajectory',
+  'history',
 ] as const;
 
 export const layerTokensSchema = z.strictObject({
@@ -354,6 +441,8 @@ export const layerTokensSchema = z.strictObject({
   ledger: z.number().int().nonnegative(),
   observation: z.number().int().nonnegative(),
   trajectory: z.number().int().nonnegative(),
+  /** Session history layer; 0 when there are no earlier rounds (TRD §4.9). */
+  history: z.number().int().nonnegative(),
 });
 
 export type LayerTokens = z.infer<typeof layerTokensSchema>;
@@ -389,9 +478,21 @@ export const runStartedEventSchema = z.strictObject({
   workflowRef: workflowRefSchema.optional(),
   modelProfileId: z.string().min(1).optional(),
   budgetPolicy: budgetPolicySchema,
-  envFingerprint: envFingerprintSchema,
+  /** Window modes only; `work` carries `workspace` instead (TRD §3.9A). */
+  envFingerprint: envFingerprintSchema.optional(),
+  /** Present on a `work` run (TRD §3.9A rule 2). */
+  workspace: workspaceContextSchema.optional(),
   /** Present on a run rebuilt from a checkpoint: last committed Trace seq (§4.6). */
   resumedFrom: z.number().int().nonnegative().optional(),
+});
+
+/** Probing → Observing, only in `work`: the workspace precheck passed. */
+export const workspaceReadyEventSchema = z.strictObject({
+  ...baseEventFields,
+  type: z.literal('workspace.ready'),
+  root: z.string().min(1),
+  cwd: z.string().min(1),
+  allowedRoots: z.array(z.string().min(1)).min(1),
 });
 
 export const runStateEventSchema = z.strictObject({
@@ -443,7 +544,8 @@ export const probeCompletedEventSchema = z.strictObject({
 export const observeCompletedEventSchema = z.strictObject({
   ...baseEventFields,
   type: z.literal('observe.completed'),
-  frameRef: frameRefSchema,
+  /** Window modes capture a frame; `work` has none (TRD §3.9A rule 3). */
+  frameRef: frameRefSchema.optional(),
   assertions: z.array(assertionResultSchema),
   ledgerDiff: z.array(ledgerDiffSchema),
 });
@@ -478,7 +580,8 @@ export const authorizationRequiredEventSchema = z.strictObject({
 export const actionDispatchedEventSchema = z.strictObject({
   ...baseEventFields,
   type: z.literal('action.dispatched'),
-  inputMode: inputModeSchema,
+  /** Window modes carry the device input mode; `work` has no device input. */
+  inputMode: inputModeSchema.optional(),
   sideEffect: sideEffectLevelSchema,
   dispatchMs: z.number().int().nonnegative(),
 });
@@ -564,6 +667,7 @@ export const runEndedEventSchema = z.strictObject({
  */
 export const runEventSchema = z.discriminatedUnion('type', [
   runStartedEventSchema,
+  workspaceReadyEventSchema,
   runStateEventSchema,
   windowReadinessEventSchema,
   probeCompletedEventSchema,
@@ -602,49 +706,143 @@ export type RunStepCounts = z.infer<typeof runStepCountsSchema>;
  * committed step, on pause/resume and before the terminal event, so a service
  * can answer `run:snapshot` while the run is still going: it combines these
  * fields with the event stream (`lastSeq`, `recent`) and `traceRef`.
+ *
+ * v2 makes the window fields conditional: `work` has no game profile or env
+ * fingerprint and carries `workspace` instead (TRD §3.9A).
  */
-export const runProgressSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  runId: z.string().min(1),
-  sessionId: z.string().min(1),
-  mode: runModeSchema,
-  workflowRef: workflowRefSchema.optional(),
-  gameProfileRef: gameProfileRefSchema,
-  startedAt: z.iso.datetime(),
-  /** Current state, never a fabricated terminal. */
-  state: runStateSchema,
-  stepId: z.string(),
-  modelCalls: z.number().int().nonnegative(),
-  steps: runStepCountsSchema,
-  budget: budgetSnapshotSchema,
-  envFingerprint: envFingerprintSchema,
-  pendingSideEffects: z.array(pendingSideEffectSchema),
-});
+export const runProgressSchema = z
+  .strictObject({
+    schemaVersion: z.union([z.literal(1), z.literal(2)]),
+    runId: z.string().min(1),
+    sessionId: z.string().min(1),
+    mode: runModeSchema,
+    workflowRef: workflowRefSchema.optional(),
+    gameProfileRef: gameProfileRefSchema.optional(),
+    startedAt: z.iso.datetime(),
+    /** Current state, never a fabricated terminal. */
+    state: runStateSchema,
+    stepId: z.string(),
+    modelCalls: z.number().int().nonnegative(),
+    steps: runStepCountsSchema,
+    budget: budgetSnapshotSchema,
+    envFingerprint: envFingerprintSchema.optional(),
+    workspace: workspaceContextSchema.optional(),
+    pendingSideEffects: z.array(pendingSideEffectSchema),
+  })
+  .superRefine((progress, ctx) => {
+    if (progress.mode === 'work') {
+      if (progress.workspace === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['workspace'],
+          message: 'work progress requires the workspace context',
+        });
+      }
+      if (progress.gameProfileRef !== undefined || progress.envFingerprint !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gameProfileRef'],
+          message: 'work progress must not carry window fields',
+        });
+      }
+      return;
+    }
+    if (progress.gameProfileRef === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['gameProfileRef'],
+        message: `${progress.mode} progress requires the game profile`,
+      });
+    }
+    if (progress.envFingerprint === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['envFingerprint'],
+        message: `${progress.mode} progress requires the environment fingerprint`,
+      });
+    }
+    if (progress.workspace !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workspace'],
+        message: 'window progress must not carry a workspace',
+      });
+    }
+  });
 
 export type RunProgress = z.infer<typeof runProgressSchema>;
 
-export const runReportSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  runId: z.string().min(1),
-  sessionId: z.string().min(1),
-  mode: runModeSchema,
-  workflowRef: workflowRefSchema.optional(),
-  gameProfileRef: gameProfileRefSchema,
-  startedAt: z.iso.datetime(),
-  endedAt: z.iso.datetime().optional(),
-  /** Absent while the run is still going; `state` then carries the live phase. */
-  terminal: terminalStateSchema.optional(),
-  /** Live phase of an unfinished report; optional for finished reports. */
-  state: runStateSchema.optional(),
-  terminalReason: z.string().min(1).optional(),
-  /** Must be 0 for rerun (LY-07). */
-  modelCalls: z.number().int().nonnegative(),
-  steps: runStepCountsSchema,
-  budget: budgetSnapshotSchema,
-  envFingerprint: envFingerprintSchema,
-  traceRef: traceRefSchema,
-  pendingSideEffects: z.array(pendingSideEffectSchema),
-  errorCode: errorCodeSchema.optional(),
-});
+export const runReportSchema = z
+  .strictObject({
+    schemaVersion: z.union([z.literal(1), z.literal(2)]),
+    runId: z.string().min(1),
+    sessionId: z.string().min(1),
+    mode: runModeSchema,
+    workflowRef: workflowRefSchema.optional(),
+    gameProfileRef: gameProfileRefSchema.optional(),
+    startedAt: z.iso.datetime(),
+    endedAt: z.iso.datetime().optional(),
+    /** Absent while the run is still going; `state` then carries the live phase. */
+    terminal: terminalStateSchema.optional(),
+    /** Live phase of an unfinished report; optional for finished reports. */
+    state: runStateSchema.optional(),
+    terminalReason: z.string().min(1).optional(),
+    /** Must be 0 for rerun (LY-07). */
+    modelCalls: z.number().int().nonnegative(),
+    steps: runStepCountsSchema,
+    budget: budgetSnapshotSchema,
+    envFingerprint: envFingerprintSchema.optional(),
+    workspace: workspaceContextSchema.optional(),
+    traceRef: traceRefSchema,
+    pendingSideEffects: z.array(pendingSideEffectSchema),
+    errorCode: errorCodeSchema.optional(),
+  })
+  .superRefine((report, ctx) => {
+    if (report.mode === 'work') {
+      if (report.schemaVersion !== 2) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['schemaVersion'],
+          message: 'work runs write RunReport schemaVersion 2',
+        });
+      }
+      if (report.workspace === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['workspace'],
+          message: 'work reports require the workspace context',
+        });
+      }
+      if (report.gameProfileRef !== undefined || report.envFingerprint !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gameProfileRef'],
+          message: 'work reports must not carry window fields',
+        });
+      }
+      return;
+    }
+    if (report.gameProfileRef === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['gameProfileRef'],
+        message: `${report.mode} reports require the game profile`,
+      });
+    }
+    if (report.envFingerprint === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['envFingerprint'],
+        message: `${report.mode} reports require the environment fingerprint`,
+      });
+    }
+    if (report.workspace !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workspace'],
+        message: 'window reports must not carry a workspace',
+      });
+    }
+  });
 
 export type RunReport = z.infer<typeof runReportSchema>;

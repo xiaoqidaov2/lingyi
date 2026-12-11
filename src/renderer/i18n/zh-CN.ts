@@ -29,10 +29,12 @@ export const T = {
     record: '录制',
     rerun: '复跑',
     replay: '回放',
+    work: '工作',
     exploreHint: '模型决策，产出 Trace 与 Candidate',
     recordHint: '你操作，系统记录结构化动作',
     rerunHint: '按已发布 Workflow 执行',
     replayHint: '按录制的动作顺序复跑，不调用模型',
+    workHint: '在本地工作区连续多轮完成任务，不绑定游戏窗口',
   },
   titlebar: {
     round: '轮次',
