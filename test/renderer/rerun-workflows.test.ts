@@ -7,7 +7,6 @@ import {
   buildGoalSubmitRequest,
   selectPublishedWorkflows,
   type WorkflowChoice,
-  workflowChoices,
 } from '../../src/renderer/state/rerun-workflows.js';
 
 /**
@@ -53,10 +52,11 @@ test('只保留当前版本已发布的 Workflow', () => {
   const noPointer = asset({ assetId: 'no-pointer', currentVersion: undefined });
   const notWorkflow = asset({ assetId: 'a-skill', kind: 'skill' });
 
-  const choices = selectPublishedWorkflows(
-    [published, stale, candidate, noPointer, notWorkflow],
-    {},
-  );
+  const choices = selectPublishedWorkflows([published, stale, candidate, noPointer, notWorkflow], {
+    'daily-reward': [version('1.2.0', HASH_A, 'published')],
+    'stale-one': [version('1.0.0', HASH_B, 'stale')],
+    'candidate-one': [version('0.3.0', HASH_B, 'candidate')],
+  });
   assert.deepEqual(choices, [
     {
       assetId: 'daily-reward',
@@ -67,6 +67,11 @@ test('只保留当前版本已发布的 Workflow', () => {
   ]);
 });
 
+test('摘要说 published 但没有版本行时不列出，绝不回退摘要旧状态', () => {
+  const choices = selectPublishedWorkflows([asset()], {});
+  assert.deepEqual(choices, []);
+});
+
 test('当前指针指向的版本不是 published 时不列入', () => {
   const choices = selectPublishedWorkflows(
     [
@@ -75,7 +80,7 @@ test('当前指针指向的版本不是 published 时不列入', () => {
         currentVersion: '1.3.0',
       }),
     ],
-    {},
+    { 'daily-reward': [version('1.3.0', HASH_B, 'candidate')] },
   );
   assert.deepEqual(choices, []);
 });
@@ -106,24 +111,15 @@ test('列表按更新时间倒序，固定顺序便于选中', () => {
       asset({ assetId: 'older', updatedAt: '2026-12-01T00:00:00.000Z' }),
       asset({ assetId: 'newer', updatedAt: '2026-12-09T00:00:00.000Z' }),
     ],
-    {},
+    {
+      older: [version('1.2.0', HASH_A, 'published')],
+      newer: [version('1.2.0', HASH_B, 'published')],
+    },
   );
   assert.deepEqual(
     choices.map((choice) => choice.assetId),
     ['newer', 'older'],
   );
-});
-
-test('asset:list 返回的摘要也能独立生成选项', () => {
-  const choices = workflowChoices([asset()]);
-  assert.deepEqual(choices, [
-    {
-      assetId: 'daily-reward',
-      version: '1.2.0',
-      contentHash: HASH_A,
-      updatedAt: '2026-12-10T00:00:00.000Z',
-    },
-  ]);
 });
 
 test('rerun 提交载荷带 workflowRef，不带 explore 预算', () => {
@@ -178,6 +174,7 @@ test('选择器渲染：加载、空态、错误与服务错误码', () => {
     WorkflowPicker({
       status: 'loading',
       choices: [],
+      unknownCount: 0,
       selected: undefined,
       error: undefined,
       onSelect: () => undefined,
@@ -190,6 +187,7 @@ test('选择器渲染：加载、空态、错误与服务错误码', () => {
     WorkflowPicker({
       status: 'ready',
       choices: [],
+      unknownCount: 0,
       selected: undefined,
       error: undefined,
       onSelect: () => undefined,
@@ -198,10 +196,25 @@ test('选择器渲染：加载、空态、错误与服务错误码', () => {
   );
   assert.match(empty, /没有可用 Workflow/);
 
+  const unknown = renderToStaticMarkup(
+    WorkflowPicker({
+      status: 'ready',
+      choices: [],
+      unknownCount: 2,
+      selected: undefined,
+      error: undefined,
+      onSelect: () => undefined,
+      onRefresh: () => undefined,
+    }),
+  );
+  assert.match(unknown, /2 个 Workflow 的版本状态未知/);
+  assert.doesNotMatch(unknown, /没有可用 Workflow/);
+
   const failed = renderToStaticMarkup(
     WorkflowPicker({
       status: 'error',
       choices: [],
+      unknownCount: 0,
       selected: undefined,
       error: { code: 'STORE_VERSION_NOT_FOUND', message: 'Workflow 版本不存在' },
       onSelect: () => undefined,
@@ -221,6 +234,7 @@ test('选择器渲染：每个选项显示 id、版本与短哈希，选中项�
     WorkflowPicker({
       status: 'ready',
       choices,
+      unknownCount: 0,
       selected: choices[1],
       error: undefined,
       onSelect: () => undefined,

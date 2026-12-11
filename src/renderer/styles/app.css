@@ -240,6 +240,24 @@
   color: var(--rail-text);
 }
 
+/* 版本状态未知（Issue #66）：保留条目与重试，不显示旧 published 徽标。 */
+.workflow-item-unknown {
+  gap: var(--sp-2);
+  cursor: default;
+  border-color: #5b2a26;
+  background: #2a1714;
+}
+
+.workflow-item-unknown:hover {
+  background: #2a1714;
+  color: var(--rail-text-dim);
+}
+
+.workflow-item-unknown .ghost-button {
+  flex: none;
+  padding: 0 4px;
+}
+
 .rail-footer {
   margin-top: auto;
   display: flex;

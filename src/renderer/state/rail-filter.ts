@@ -21,10 +21,10 @@ export function filterSessions(
   return sessions.filter((session) => session.title.toLocaleLowerCase().includes(needle));
 }
 
-export function filterWorkflows(
-  workflows: readonly WorkflowChoice[],
+export function filterWorkflows<T extends Pick<WorkflowChoice, 'assetId' | 'version'>>(
+  workflows: readonly T[],
   query: string,
-): readonly WorkflowChoice[] {
+): readonly T[] {
   const needle = normalizeRailQuery(query);
   if (needle.length === 0) return workflows;
   return workflows.filter(

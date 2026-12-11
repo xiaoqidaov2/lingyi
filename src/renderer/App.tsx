@@ -63,9 +63,16 @@ import {
 } from './state/recording.js';
 import {
   buildGoalSubmitRequest,
-  selectPublishedWorkflows,
   type WorkflowChoice,
 } from './state/rerun-workflows.js';
+import {
+  collectWorkflowList,
+  loadWorkflowVersionResults,
+  readWorkflowVersions,
+  type UnknownWorkflow,
+  type WorkflowVersionsOutcome,
+  type WorkflowVersionsResults,
+} from './state/workflow-list.js';
 import {
   bindTargetFor,
   type WindowPickerError,
@@ -117,16 +124,22 @@ const INITIAL_WINDOW_PICKER: WindowPickerState = {
   probing: false,
 };
 
-/** 复跑选择器：列表、选中项与读取失败原因都留在界面，提交前可刷新。 */
+/**
+ * 复跑选择器：列表、选中项与读取失败原因都留在界面，提交前可刷新。
+ * `unknown` 是单条 `asset:versions` 失败、状态未验证的 Workflow（Issue #66），
+ * 与整体读取失败分开，绝不以摘要旧状态补成已发布。
+ */
 type WorkflowListState = {
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
   readonly choices: readonly WorkflowChoice[];
+  readonly unknown: readonly UnknownWorkflow[];
   readonly error: { readonly code: string; readonly message: string } | undefined;
 };
 
 const INITIAL_WORKFLOWS: WorkflowListState = {
   status: 'idle',
   choices: [],
+  unknown: [],
   error: undefined,
 };
 
@@ -226,6 +239,12 @@ export function App(): ReactNode {
   }));
   const [recording, setRecording] = useState<RecordingState>(IDLE_RECORDING);
   const [workflows, setWorkflows] = useState<WorkflowListState>(INITIAL_WORKFLOWS);
+  /** 正在重试版本状态的条目；同一时间只保留一次在途请求。 */
+  const [retryingWorkflows, setRetryingWorkflows] = useState<readonly string[]>([]);
+  /** 最近一次成功列出的资产与逐条版本结果；单条重试只合并这一条。 */
+  const workflowLoad = useRef<
+    { readonly assets: readonly AssetSummary[]; readonly results: WorkflowVersionsResults } | undefined
+  >(undefined);
   const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowChoice | undefined>(undefined);
   const [railQuery, setRailQuery] = useState('');
   const [sheet, setSheet] = useState<SheetKind | undefined>(undefined);
@@ -346,40 +365,55 @@ export function App(): ReactNode {
     if (saved.length > 0) void checkWorkspace(saved);
   }, [checkWorkspace]);
 
-  /** 复跑候选：先列 workflow，再用 `asset:versions` 补齐每个候选的权威哈希与状态。 */
+  /** 单条 `asset:versions` 的失败转成数据；渲染层不抛异常、不静默吞错。 */
+  const fetchWorkflowVersions = useCallback(
+    async (assetId: string): Promise<WorkflowVersionsOutcome> => {
+      if (bridge === undefined) {
+        return {
+          ok: false,
+          error: { code: 'BRIDGE_UNAVAILABLE', message: T.rail.workflowBridgeUnavailable },
+        };
+      }
+      const rows = await bridge.invoke('lingyi:asset:versions', { assetId });
+      if (!rows.ok) {
+        return { ok: false, error: { code: rows.code, message: rows.message } };
+      }
+      return { ok: true, versions: rows.data as AssetVersionSummary[] };
+    },
+    [bridge],
+  );
+
+  /** 复跑候选：先列 workflow，再用 `asset:versions` 逐条验证权威状态。 */
   const loadWorkflows = useCallback((): void => {
     if (bridge === undefined) return;
-    setWorkflows({ status: 'loading', choices: [], error: undefined });
+    setWorkflows({ status: 'loading', choices: [], unknown: [], error: undefined });
     void (async () => {
       const listed = await bridge.invoke('lingyi:asset:list', { kind: 'workflow' });
       if (!listed.ok) {
+        workflowLoad.current = undefined;
         setWorkflows({
           status: 'error',
           choices: [],
+          unknown: [],
           error: { code: listed.code, message: listed.message },
         });
         setSelectedWorkflow(undefined);
         return;
       }
       const assets = listed.data as AssetSummary[];
-      const published = assets.filter(
-        (asset) => asset.currentVersion !== undefined && asset.currentStatus === 'published',
-      );
-      const versions: Record<string, readonly AssetVersionSummary[]> = {};
-      await Promise.all(
-        published.map(async (asset) => {
-          const rows = await bridge.invoke('lingyi:asset:versions', {
-            assetId: asset.assetId,
-          });
-          if (rows.ok) versions[asset.assetId] = rows.data as AssetVersionSummary[];
-        }),
-      );
-      const choices = selectPublishedWorkflows(assets, versions);
-      setWorkflows({ status: 'ready', choices, error: undefined });
+      const results = await loadWorkflowVersionResults(assets, fetchWorkflowVersions);
+      workflowLoad.current = { assets, results };
+      const next = collectWorkflowList(assets, results);
+      setWorkflows({
+        status: 'ready',
+        choices: next.choices,
+        unknown: next.unknown,
+        error: undefined,
+      });
       setSelectedWorkflow((previous) =>
         previous === undefined
           ? undefined
-          : choices.find(
+          : next.choices.find(
               (choice) =>
                 choice.assetId === previous.assetId &&
                 choice.version === previous.version &&
@@ -387,7 +421,45 @@ export function App(): ReactNode {
             ),
       );
     })();
-  }, [bridge]);
+  }, [bridge, fetchWorkflowVersions]);
+
+  /** 单条重试：只重读该 Workflow 的版本行并合并；成功才恢复真实状态。 */
+  const retryWorkflow = useCallback(
+    (assetId: string): void => {
+      const loaded = workflowLoad.current;
+      if (loaded === undefined) {
+        loadWorkflows();
+        return;
+      }
+      if (retryingWorkflows.includes(assetId)) return;
+      setRetryingWorkflows((previous) => [...previous, assetId]);
+      void (async () => {
+        const outcome = await readWorkflowVersions(assetId, fetchWorkflowVersions);
+        setRetryingWorkflows((previous) => previous.filter((id) => id !== assetId));
+        const current = workflowLoad.current;
+        if (current === undefined || current.assets !== loaded.assets) return;
+        const results: WorkflowVersionsResults = { ...current.results, [assetId]: outcome };
+        workflowLoad.current = { assets: current.assets, results };
+        const next = collectWorkflowList(current.assets, results);
+        setWorkflows((previous) =>
+          previous.status === 'ready'
+            ? { ...previous, choices: next.choices, unknown: next.unknown }
+            : previous,
+        );
+        setSelectedWorkflow((previous) =>
+          previous === undefined
+            ? undefined
+            : next.choices.find(
+                (choice) =>
+                  choice.assetId === previous.assetId &&
+                  choice.version === previous.version &&
+                  choice.contentHash === previous.contentHash,
+              ),
+        );
+      })();
+    },
+    [fetchWorkflowVersions, loadWorkflows, retryingWorkflows],
+  );
 
   useEffect(() => {
     loadWorkflows();
@@ -1006,7 +1078,9 @@ export function App(): ReactNode {
     mode !== 'rerun' || selectedWorkflow !== undefined
       ? undefined
       : workflows.status === 'ready' && workflows.choices.length === 0
-        ? T.workflowPicker.empty
+        ? workflows.unknown.length > 0
+          ? T.workflowPicker.unknownOnly
+          : T.workflowPicker.empty
         : T.workflowPicker.selectFirst;
 
   const submit = (text: string): void => {
@@ -1366,11 +1440,13 @@ export function App(): ReactNode {
         currentSessionId={state.gui.session.currentSessionId}
         workflows={workflows}
         selectedWorkflow={selectedWorkflow}
+        retryingWorkflows={retryingWorkflows}
         query={railQuery}
         onQuery={setRailQuery}
         onSelectSession={openSession}
         onSelectWorkflow={chooseWorkflow}
         onRefreshWorkflows={loadWorkflows}
+        onRetryWorkflow={retryWorkflow}
         onOpenEntry={openRailEntry}
       />
 
@@ -1469,6 +1545,7 @@ export function App(): ReactNode {
                       : 'loading'
                 }
                 choices={workflows.choices}
+                unknownCount={workflows.unknown.length}
                 selected={selectedWorkflow}
                 error={workflows.error}
                 onSelect={setSelectedWorkflow}
