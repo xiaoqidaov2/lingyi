@@ -1,7 +1,7 @@
 # 灵弈 0.1 发版说明（候选稿）
 
 状态：**未发布**。0.1 安装包与 tag 暂缓；本文件描述 0.1 的实际能力与边界，发布前按文末清单复核。
-核对基线：`main` @ `531f813`（2026-12-11）。适用平台：Windows 10/11 x64。
+核对基线：`main` @ `f82395e`（2026-12-12）。适用平台：Windows 10/11 x64。
 
 ## 0.1 包含（均有代码与验收证据）
 
@@ -10,6 +10,8 @@
 3. **可回放诊断**：动作、断言、模型调用、证据帧与预算都落 Trace；事件流可按 `seq` 重放，运行报告落盘。
 4. **危险动作授权**：`shell`、`writeFile`、`applyPatch`、`deletePath`、`movePath` 恒为危险动作，逐次确认；无人值守运行遇到危险或未确认步骤直接拒绝，不静默放行。
 5. **work 模式**：不绑定游戏窗口即可跑文件/命令任务；同一会话多轮，历史进模型；进程中断后可从 checkpoint 续跑（`work --resume`）。G5 真机三轮已通过（#74）；checkpoint 恢复有 CLI（explore/work）与 GUI explore 重建入口的证据（#40/#62/#65）。
+6. **定时任务复跑**：绑定已发布 Workflow 的定时任务按 `workflowRef` 构建 rerun，`modelCalls=0`；重启后恢复步骤，危险步骤仍由 `findUnattendedViolation` 拦截（#106）。
+7. **发布前自动验证**：候选发布前自动连续 ≥3 次 rerun，逐次记录 `validation.attempts`；发布门只认 `status=passed`、`runs≥3`、`passRate=1`，手填 `--runs/--pass-rate` 不再可用（#107）。
 
 ## 0.1 不包含 / 不作宣称
 
@@ -17,8 +19,6 @@
 - **不宣称“毫秒级”或“快 N 倍”**：10 步设置浏览 Workflow 实测 p50 2.59s/步、p95 2.62s/步（#108）；确定性复跑只保证 `modelCalls=0`，不保证毫秒级。
 - 不含子任务/子 agent、跨运行长期记忆、MCP/插件（#48）。
 - GUI 录制后仍需走 CLI `lingyi compile`，录制直达编译未接线。
-- 定时任务到点仍以 `goalText` 的探索模式执行；绑定 Workflow 只做资格校验，未接复跑执行器（#106）。
-- 候选发布的 3 次复跑验证尚未由执行器自动完成：`runs` / `passRate` 目前由 `lingyi review --runs --pass-rate` 提供，发布门按该记录拦截（#107）。
 
 ## 环境与安装
 
@@ -36,9 +36,9 @@
 
 ## 发布前检查
 
-- [ ] `npm run verify` 与 CI（Windows + Ubuntu）全绿
+- [x] `npm run verify` 与 CI（Windows + Ubuntu）全绿
 - [x] 延迟报告 `docs/g4-evidence/latency-0.1.md`（#108）已完成，README 与本说明的速度表述与实测一致
 - [ ] Windows 10 干净机“安装 → 冒烟 → 卸载”走查
-- [ ] Authenticode 签名，或在本说明中明确未签名
+- [x] Authenticode 签名，或在本说明中明确未签名（本版未签名，见上）
 - [ ] 法务确认 Apache-2.0 与 LGPL-3.0 动态链接边界
-- [ ] 确认发布说明与 README/CONTRIBUTING 不含未实现能力、G3 自进化或毫秒级宣称
+- [x] 确认发布说明与 README/CONTRIBUTING 不含未实现能力、G3 自进化或毫秒级宣称
